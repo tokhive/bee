@@ -452,6 +452,27 @@ func TestDetectOffersALiveClaudeSignInEvenWhenAnthropicDoesNotAnswer(t *testing.
 	}
 }
 
+func TestAddedLocalClaudeAccountIsRenewedByBee(t *testing.T) {
+	hive := newAccountsHive(t)
+	r := newAccountsRunner(t, hive.URL)
+	signedInClaude(r, liveClaudeCredential(time.Now().Add(time.Hour)))
+	if found := r.detect(context.Background(), "claude"); !found.Available || found.claude == nil || !found.claude.Refresh {
+		t.Fatalf("detect = %+v", found)
+	}
+	record, err := r.addAccount(context.Background(), addAccountRequest{Platform: "claude", Source: "local"})
+	if err != nil || record.Source != accountSourceLocal {
+		t.Fatalf("record = %+v, err = %v", record, err)
+	}
+	claude := egressFields(t, r)["claude"].(map[string]any)
+	if claude["store"] != "file" || claude["refresh"] != true || claude["capabilities"] != true {
+		t.Fatalf("claude = %v", claude)
+	}
+	if _, err := readEgress(context.Background(), defaultEgressPath(r.configPath)); err != nil {
+		t.Fatalf("written egress does not read back: %v", err)
+	}
+	waitUntil(t, "platform resumed", func() bool { return hive.called("PUT claude paused=false") })
+}
+
 func TestIdentityIsCompletedOnceTheSignInSaysWhoItIs(t *testing.T) {
 	r := newAccountsRunner(t, "http://127.0.0.1:1")
 	signedInClaude(r, liveClaudeCredential(time.Now().Add(time.Hour)))

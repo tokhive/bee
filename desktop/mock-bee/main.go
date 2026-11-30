@@ -142,6 +142,8 @@ type world struct {
 	// after it starts, "manual" once an address is pasted, or "other" with
 	// another account than the one signed in again.
 	authorizeWith string
+	// stats is how the dashboard's figures come back (see stats.go).
+	stats string
 	// state maps a platform to its sharing state and reason.
 	state  map[string][2]string
 	paused map[string]bool
@@ -178,7 +180,7 @@ func baseWorld() world {
 var scenarios = map[string]func(*world){
 	"sharing":  func(w *world) {},
 	"unpaired": func(w *world) { w.binding, w.connection, w.accounts = "unpaired", "disconnected", nil },
-	"empty":    func(w *world) { w.accounts = nil },
+	"empty":    func(w *world) { w.accounts, w.stats = nil, "zero" },
 	"syncing": func(w *world) {
 		w.accounts = w.accounts[:1]
 		w.state["claude"] = [2]string{"syncing", "capabilities_unknown"}
@@ -215,12 +217,16 @@ var scenarios = map[string]func(*world){
 	},
 	"restricted": func(w *world) { w.state["openai"] = [2]string{"restricted", "banned"} },
 	"reconnect": func(w *world) {
-		w.connection, w.problem = "connecting", &problem{"BEE-HIVE-UNREACHABLE", "Bee cannot connect to Hive"}
+		w.connection, w.problem, w.stats = "connecting", &problem{"BEE-HIVE-UNREACHABLE", "Bee cannot connect to Hive"}, "stale"
 	},
-	"replaced": func(w *world) { w.binding, w.connection = "replaced", "disconnected" },
-	"invalid":  func(w *world) { w.binding, w.connection = "invalid", "disconnected" },
-	"opfail":   func(w *world) { w.failOps = true },
-	"cli":      func(w *world) { w.mode = "cli" },
+	// The dashboard with a Hive too old to give figures, and with none yet
+	// while Hive cannot be reached.
+	"statsold":  func(w *world) { w.stats = "unsupported" },
+	"statsdown": func(w *world) { w.stats = "down" },
+	"replaced":  func(w *world) { w.binding, w.connection = "replaced", "disconnected" },
+	"invalid":   func(w *world) { w.binding, w.connection = "invalid", "disconnected" },
+	"opfail":    func(w *world) { w.failOps = true },
+	"cli":       func(w *world) { w.mode = "cli" },
 	"pairexpired": func(w *world) {
 		w.binding, w.connection, w.accounts, w.pairWith = "unpaired", "disconnected", nil, "expire"
 	},
@@ -827,6 +833,7 @@ func (m *mock) handler() http.Handler {
 		}
 		writeJSON(w, 200, result)
 	})
+	mux.HandleFunc("GET /v1/stats/{kind}", m.stats)
 	mux.HandleFunc("GET /v1/explanations", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, bee.ExplanationCatalog())
 	})

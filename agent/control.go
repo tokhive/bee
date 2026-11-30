@@ -222,6 +222,8 @@ type controlServer struct {
 	egress  *egressConfig
 	status  *runStatus
 	client  *http.Client
+	// statsCache keeps the dashboard's last figures from Hive.
+	statsCache *statsCache
 	// keepalive is how often an idle event stream sends a comment.
 	keepalive time.Duration
 }
@@ -540,6 +542,7 @@ func (c *controlServer) handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(raw)
 	})
+	mux.HandleFunc("GET /v1/stats/{kind}", c.stats)
 	mux.HandleFunc("GET /v1/events", c.events)
 	return mux
 }
@@ -672,7 +675,7 @@ func serveControl(configPath string, egress *egressConfig, status *runStatus, pa
 		notify(out, slog.LevelWarn, "control", "local control interface unavailable; the desktop app cannot manage this Bee", "path", path, "error", err.Error())
 		return func() {}
 	}
-	server := &http.Server{Handler: (&controlServer{configPath: configPath, pairer: pairer, manager: managerOf(pairer), egress: egress, status: status, client: httpClient(), keepalive: 15 * time.Second}).handler(), ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Handler: (&controlServer{configPath: configPath, pairer: pairer, manager: managerOf(pairer), egress: egress, status: status, client: httpClient(), statsCache: newStatsCache(), keepalive: 15 * time.Second}).handler(), ReadHeaderTimeout: 5 * time.Second}
 	slog.Info("local control interface listening", "module", "control", "path", path)
 	served := make(chan struct{})
 	go func() {

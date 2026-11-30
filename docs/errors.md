@@ -182,6 +182,10 @@ Hive rejected this device's credential with HTTP 401 or 403. Make sure this conf
 
 Hive returned an unexpected error. Try again later. If it keeps happening, report the error code, the HTTP status and the time to the marketplace administrator.
 
+### BEE-STATS-UNSUPPORTED
+
+The desktop app's dashboard asked for earnings or shared-token statistics, and the Hive this Bee is paired with does not have the endpoints that provide them (`/api/bee/stats/earnings` and `/api/bee/stats/tokens` answered HTTP 404). The Hive is older than the dashboard. Nothing on this computer needs fixing: see earnings in the TokHive web console until the Hive is updated.
+
 ## Local authorization
 
 Errors from `bee doctor` while it reads each platform's official login named in the egress configuration.

@@ -352,6 +352,10 @@ func init() {
 		say("Linked to another computer", "账号已绑定到另一台电脑"),
 		say("Your TokHive account was linked to another computer, so this one stopped.", "你的 TokHive 账号绑定了另一台电脑，所以这台已停止。"),
 		say("Link this computer again if you want it to share instead.", "如果想改用这台电脑共享，请重新绑定。"))
+	explain("BEE-STATS-UNSUPPORTED", categoryError, "",
+		say("Earnings not available here yet", "这里暂时看不到收益"),
+		say("The TokHive service this computer is linked to is older and cannot send earnings to the app.", "这台电脑连接的 TokHive 服务版本较旧，还不能把收益发给应用。"),
+		say("See your earnings in the TokHive web console.", "请在 TokHive 网页控制台查看收益。"))
 	explain("BEE-HIVE-ERROR", categoryError, actionRetry,
 		say("TokHive error", "TokHive 出错"),
 		say("TokHive answered with an unexpected error.", "TokHive 返回了意外的错误。"),

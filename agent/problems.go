@@ -164,6 +164,10 @@ var problems = map[string]problem{
 		"Hive returned an unexpected error",
 		"retry; if it persists, report the code and time to the market administrator",
 	},
+	"BEE-STATS-UNSUPPORTED": {
+		"this Hive does not provide earnings and token statistics to Bee",
+		"see earnings in the TokHive web console; the dashboard shows them once Hive is updated",
+	},
 	"BEE-CODEX-SOURCE": {
 		"Bee cannot read the official Codex sign-in",
 		"sign in with the official Codex client, and check codex.home and codex.store in the egress configuration",

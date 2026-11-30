@@ -541,6 +541,22 @@
    }
   },
   {
+   "code": "BEE-STATS-UNSUPPORTED",
+   "category": "error",
+   "title": {
+    "en": "Earnings not available here yet",
+    "zh": "这里暂时看不到收益"
+   },
+   "cause": {
+    "en": "The TokHive service this computer is linked to is older and cannot send earnings to the app.",
+    "zh": "这台电脑连接的 TokHive 服务版本较旧，还不能把收益发给应用。"
+   },
+   "fix": {
+    "en": "See your earnings in the TokHive web console.",
+    "zh": "请在 TokHive 网页控制台查看收益。"
+   }
+  },
+  {
    "code": "account_not_admitted",
    "category": "restricted",
    "action": "contact_support",

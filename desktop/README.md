@@ -79,10 +79,19 @@ how it was added, plan, the quota window closest to running out, state, and
 pause or resume. Opening a row shows why it is in that state and what fixes
 it, every quota window (a Google account's in a Gemini and a Claude group),
 the account number and when it was added. Rows that need the person come
-first and open by themselves. Each provider takes one account; Bee signs a
-Google account in itself in the browser (`/v1/platforms/google/authorize`),
-both to add it and to renew its sign-in, and the window asks for the address
-the browser ended on when it cannot come back to Bee.
+first and open by themselves. Each provider takes one account.
+
+Adding an account is a dialog in two steps: the provider, then how. Bee can
+sign any of the three in itself in the browser
+(`/v1/platforms/{platform}/authorize`), with no official client installed;
+OpenAI and Claude can also share the official client's sign-in on this
+computer (chosen first when one is found), or import its credential file,
+folded away under other ways. During the first-run setup the same steps fill
+the window. While the browser is awaited the window asks for the address it
+ended on when it cannot come back to Bee, or for Claude the code Anthropic's
+page shows. The browser also renews a sign-in: a row's Sign in again keeps the
+account and refuses another one, offering to replace the shared account with
+it; an account read from the official client can move to a browser sign-in.
 
 The tray menu starts with how sharing goes, then a line per account with its
 state and one action: pause sharing, resume it, or open Bee when the account
@@ -147,10 +156,14 @@ confirmed five seconds after pairing starts), `pairexpired` and `pairoffline`
 imported), `switched` (the official client changed accounts), `inuse`,
 `restricted`, `opfail` (pause, resume, remove and switch fail), `reconnect`,
 `replaced`, `invalid` and `cli` (a Bee run from the command line). A Google
-account signs in in the browser: `nogoogle` has none yet, and the sign-in
-finishes six seconds after it starts; `authmanual` waits for the address to be
-pasted (any text with `code=` in it); `googleauth` has the sign-in to renew,
-and `authother` renews it with another account, which is refused. The mock
+account signs in in the browser, and so can an OpenAI or Claude one: the
+sign-in finishes six seconds after it starts. `nogoogle` has no Google account
+yet, and `noclients` no account and no official client signed in here, so the
+browser comes first; `authmanual` waits for the address to be pasted (any text
+with `code=` in it, or for Claude `code#state`); `googleauth` and `authoauth`
+have a browser sign-in to renew (Google, OpenAI), `auth` a Claude Code sign-in
+that can move to the browser, and `authother` renews with another account,
+which is refused. The mock
 answers `/v1/explanations` with Bee's own catalog. An import is judged by the
 file's name: `auth.json` or `.credentials.json` imports, a name containing
 `expired` or `scope` fails as such, and any other name is not a credential

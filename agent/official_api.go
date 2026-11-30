@@ -27,8 +27,11 @@ type officialAPIPlatform struct {
 	// page is the address of one page of the key's model listing, cursor
 	// naming the page after the first; read takes a page apart into the
 	// model IDs on it and the cursor of the next, empty after the last.
-	page     func(origin, cursor string) string
-	read     func(body io.Reader) (ids []string, next string, ok bool)
+	page func(origin, cursor string) string
+	read func(body io.Reader) (ids []string, next string, ok bool)
+	// probe, for a key that may not read a listing, is the address at which
+	// a selected model counts the tokens of a short request instead.
+	probe    func(origin, model string) string
 	register func(r *beewire.CredentialRegistration, k *beewire.OfficialAPIKey)
 }
 
@@ -82,6 +85,23 @@ var (
 		read:     readGeminiListing,
 		register: func(r *beewire.CredentialRegistration, k *beewire.OfficialAPIKey) { r.GeminiAPI = k },
 	}
+	// vertexAPI is a Vertex AI API key: an express-mode key, or a Google Cloud
+	// API key bound to a service account. Google takes it bare in
+	// x-goog-api-key on the global endpoint, which names no project. Vertex AI
+	// lists publisher models to OAuth callers only, so each selected model is
+	// probed with countTokens instead, which Google does not charge for.
+	vertexAPI = officialAPIPlatform{
+		name: "vertex_api", label: "Vertex AI API", code: "BEE-CONFIG-VERTEX-API",
+		target: "aiplatform.googleapis.com:443", origin: "https://aiplatform.googleapis.com", statusPath: "/api/bee/vertex-api/status",
+		secret: func(key string) tee.Secret { return tee.Secret{Header: "x-goog-api-key", Token: key} },
+		listing: func(req *http.Request, key string) {
+			req.Header.Set("X-Goog-Api-Key", key)
+		},
+		probe: func(origin, model string) string {
+			return origin + "/v1/publishers/google/models/" + url.PathEscape(model) + ":countTokens"
+		},
+		register: func(r *beewire.CredentialRegistration, k *beewire.OfficialAPIKey) { r.VertexAPI = k },
+	}
 )
 
 // readDataListing reads OpenAI's and Anthropic's listing: models under data,
@@ -127,7 +147,7 @@ func readGeminiListing(body io.Reader) ([]string, string, bool) {
 }
 
 // officialAPISource contributes one official Platform key (Hive ADR 0033,
-// 0037, 0050).
+// 0037, 0050, 0051).
 // The key file is read again on every cycle, so replacing it needs no restart.
 type officialAPISource struct {
 	LocalURL                       string   `json:"local_url,omitempty"`
@@ -138,6 +158,11 @@ type officialAPISource struct {
 	registeredLease, registeredKey string
 	reportedAt                     time.Time
 	lastState                      string
+	// probed is the last probe's answer for the key probedKey, kept for a
+	// minute.
+	probed    []string
+	probedKey string
+	probedAt  time.Time
 }
 
 // openaiAPISource is the name the OpenAI source was first introduced under.
@@ -186,6 +211,10 @@ func (cfg *egressConfig) synchronizeClaudeAPI(ctx context.Context, state localSt
 
 func (cfg *egressConfig) synchronizeGeminiAPI(ctx context.Context, state localState, lease string, out io.Writer, force bool) error {
 	return cfg.GeminiAPI.synchronize(ctx, state, lease, out, force, cfg.InboxKeyID)
+}
+
+func (cfg *egressConfig) synchronizeVertexAPI(ctx context.Context, state localState, lease string, out io.Writer, force bool) error {
+	return cfg.VertexAPI.synchronize(ctx, state, lease, out, force, cfg.InboxKeyID)
 }
 
 func (s *officialAPISource) synchronize(ctx context.Context, state localState, lease string, out io.Writer, force bool, inboxKeyID string) error {
@@ -240,7 +269,8 @@ func (s *officialAPISource) synchronize(ctx context.Context, state localState, l
 // listModels returns the selected models the key's official listing shows,
 // or nil when the listing cannot be read. The Claude and Gemini listings are
 // paged; a listing may name an unpinned alias by its dated snapshot, which
-// counts as the alias the Provider selected.
+// counts as the alias the Provider selected. A Vertex AI key, which may not
+// read a listing, probes the selected models instead.
 func (s *officialAPISource) listModels(ctx context.Context, key string) []string {
 	p := s.spec()
 	observe, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -250,6 +280,9 @@ func (s *officialAPISource) listModels(ctx context.Context, key string) []string
 		origin = s.LocalURL
 	}
 	client := &http.Client{Transport: s.transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if p.probe != nil {
+		return s.probeModels(observe, client, origin, key)
+	}
 	found := []string{}
 	cursor := ""
 	for page := 0; page < 10; page++ {
@@ -279,6 +312,42 @@ func (s *officialAPISource) listModels(ctx context.Context, key string) []string
 		}
 		cursor = next
 	}
+	return found
+}
+
+// probeRequest is the request a probe counts the tokens of.
+const probeRequest = `{"contents":[{"role":"user","parts":[{"text":"ping"}]}]}`
+
+// probeModels returns the selected models that count probeRequest's tokens
+// for the key, or nil when none does. A rate-limited model counts: the limit
+// is the key's quota, not a refusal of the model, and Hive reads it when the
+// key serves. The answer is kept for a minute so the probes do not run on
+// every cycle; a probe that cannot reach Google is not kept.
+func (s *officialAPISource) probeModels(ctx context.Context, client *http.Client, origin, key string) []string {
+	p := s.spec()
+	print := fingerprint(key)
+	if s.probedKey == print && time.Since(s.probedAt) < time.Minute {
+		return s.probed
+	}
+	found := []string{}
+	for _, model := range s.Models {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, p.probe(origin, model), strings.NewReader(probeRequest))
+		req.Header.Set("Content-Type", "application/json")
+		p.listing(req, key)
+		res, err := client.Do(req)
+		if err != nil {
+			return nil
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
+		res.Body.Close()
+		if res.StatusCode == http.StatusOK || res.StatusCode == http.StatusTooManyRequests {
+			found = append(found, model)
+		}
+	}
+	if len(found) == 0 {
+		found = nil
+	}
+	s.probed, s.probedKey, s.probedAt = found, print, time.Now()
 	return found
 }
 

@@ -163,7 +163,11 @@ browser comes first; `authmanual` waits for the address to be pasted (any text
 with `code=` in it, or for Claude `code#state`); `googleauth` and `authoauth`
 have a browser sign-in to renew (Google, OpenAI), `auth` a Claude Code sign-in
 that can move to the browser, and `authother` renews with another account,
-which is refused. The mock
+which is refused. The dashboard's earnings and tokens are made up
+for any range and time zone: `empty` has earned nothing yet, `reconnect`
+shows the last figures marked stale, `statsdown` has none to show while Hive
+cannot be reached, and `statsold` is a Hive too old to give them
+(`BEE-STATS-UNSUPPORTED`). The mock
 answers `/v1/explanations` with Bee's own catalog. An import is judged by the
 file's name: `auth.json` or `.credentials.json` imports, a name containing
 `expired` or `scope` fails as such, and any other name is not a credential

@@ -26,6 +26,7 @@ var menuProblemsZH = map[string]problem{
 	"BEE-ANTIGRAVITY-SIGNIN":         {"Google 已不再接受已保存的 Antigravity 登录", "运行 bee antigravity-login 重新登录；运行中的 Bee 会自动同步。"},
 	"BEE-ANTIGRAVITY-EXPIRED":        {"Antigravity 访问令牌已过期", "保持 Bee 在线以等待 Hive 调度刷新；仍未恢复时运行 bee antigravity-login。"},
 	"BEE-ANTIGRAVITY-LOGIN":          {"Google 登录未完成", "重新运行 bee antigravity-login 并在浏览器中完成登录；使用 --no-browser 时请粘贴浏览器跳转到的完整地址。"},
+	"BEE-ANTIGRAVITY-OTHER-ACCOUNT":  {"浏览器登录的是另一个 Google 账号", "请用正在共享的账号重新登录；要共享别的账号，先删除这个账号再添加。"},
 	"BEE-ANTIGRAVITY-STORE":          {"无法保存 Antigravity 登录", "确认设备配置所在目录属于运行 Bee 的用户，且其中的 accounts 目录不是链接，然后重新运行 bee antigravity-login。"},
 	"BEE-ANTIGRAVITY-TIER":           {"该 Google 账号的 Antigravity 方案不在供给范围内", "请使用免费版、Google AI Pro 或 Google AI Ultra 的个人 Google 账号登录。"},
 	"BEE-ANTIGRAVITY-INELIGIBLE":     {"Google 不允许该账号使用 Antigravity", "请在 Antigravity 客户端中检查该账号；Google 不接纳的账号无法供给。"},

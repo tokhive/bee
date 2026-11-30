@@ -87,6 +87,12 @@ type desktopRunner struct {
 	attempt int
 	// rebound is signalled when a new device configuration is saved.
 	rebound chan struct{}
+
+	// authorizing is the latest browser sign-in; authorizeListen is where it
+	// awaits the browser, antigravityListen unless a test takes a free port.
+	authMu          sync.Mutex
+	authorizing     *authorizeRun
+	authorizeListen string
 }
 
 func newDesktopRunner(configPath string, egress *egressConfig, status *runStatus, out io.Writer) *desktopRunner {

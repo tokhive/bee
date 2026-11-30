@@ -38,6 +38,20 @@ type antigravityLogin struct {
 	out   io.Writer
 	// manual has the person carry the return address back by hand.
 	manual bool
+	// carried takes an address the person copied from the browser while
+	// the browser's return is still awaited: the desktop app's way back when
+	// the browser does not come back by itself. Each paste is answered on
+	// its reply channel; one that is not this sign-in's leaves it waiting.
+	carried <-chan carriedReply
+	// sameAccount refuses to store a sign-in of another account than the
+	// stored one: signing an account in again must not swap it.
+	sameAccount bool
+}
+
+// carriedReply is one address or code the person copied back.
+type carriedReply struct {
+	text  string
+	reply chan<- error
 }
 
 // run signs in and stores the result. It returns the stored sign-in and the
@@ -67,7 +81,9 @@ func (l antigravityLogin) run(ctx context.Context) (credential, previous antigra
 	var code string
 	if listener != nil {
 		fmt.Fprintln(l.out, "Waiting for the sign-in to finish in the browser...")
-		code, err = antigravityReturn(ctx, listener, state)
+		code, err = antigravityReturn(ctx, listener, state, l.carried)
+	} else if l.carried != nil {
+		code, err = antigravityCarried(ctx, l.carried, state)
 	} else {
 		fmt.Fprintf(l.out, "After signing in, the browser is sent to an address beginning %s that does not load.\nCopy that whole address from the browser and paste it here: ", antigravityRedirect)
 		code, err = antigravityPasted(ctx, l.paste, state)
@@ -114,6 +130,9 @@ func (l antigravityLogin) run(ctx context.Context) (credential, previous antigra
 	}
 	defer unlock()
 	previous, _ = l.store.read()
+	if l.sameAccount && previous.UserID != "" && previous.UserID != credential.UserID {
+		return antigravityCredential{}, previous, fail("BEE-ANTIGRAVITY-OTHER-ACCOUNT", "the browser signed in to a different Google account than the one being shared")
+	}
 	if err := l.store.write(credential); err != nil {
 		return antigravityCredential{}, previous, failCause("BEE-ANTIGRAVITY-STORE", err)
 	}
@@ -138,7 +157,7 @@ func antigravityReply(query url.Values, state string) (string, error) {
 
 // antigravityReturn serves the one request Google sends the browser back
 // with, answers it with a page, and stops listening.
-func antigravityReturn(ctx context.Context, listener net.Listener, state string) (string, error) {
+func antigravityReturn(ctx context.Context, listener net.Listener, state string, carried <-chan carriedReply) (string, error) {
 	type reply struct {
 		code string
 		err  error
@@ -150,9 +169,9 @@ func antigravityReturn(ctx context.Context, listener net.Listener, state string)
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
-			io.WriteString(w, "The sign-in did not complete. Return to the terminal running bee antigravity-login.\n")
+			io.WriteString(w, "The sign-in did not complete. Return to Bee to see why.\n")
 		} else {
-			io.WriteString(w, "Signed in. You can close this tab and return to the terminal.\n")
+			io.WriteString(w, "Signed in. You can close this tab and return to Bee.\n")
 		}
 		select {
 		case replies <- reply{code, err}:
@@ -168,11 +187,36 @@ func antigravityReturn(ctx context.Context, listener net.Listener, state string)
 		server.Shutdown(closing)
 		server.Close()
 	}()
-	select {
-	case <-ctx.Done():
-		return "", fail("BEE-ANTIGRAVITY-LOGIN", "the browser did not come back before the sign-in ended")
-	case got := <-replies:
-		return got.code, got.err
+	for {
+		select {
+		case <-ctx.Done():
+			return "", fail("BEE-ANTIGRAVITY-LOGIN", "the browser did not come back before the sign-in ended")
+		case got := <-replies:
+			return got.code, got.err
+		case paste := <-carried:
+			code, err := antigravityPastedText(paste.text, state)
+			paste.reply <- err
+			if err == nil {
+				return code, nil
+			}
+		}
+	}
+}
+
+// antigravityCarried waits for the person to carry the address back, when
+// nothing listens for the browser.
+func antigravityCarried(ctx context.Context, carried <-chan carriedReply, state string) (string, error) {
+	for {
+		select {
+		case <-ctx.Done():
+			return "", fail("BEE-ANTIGRAVITY-LOGIN", "nothing was pasted before the sign-in ended")
+		case paste := <-carried:
+			code, err := antigravityPastedText(paste.text, state)
+			paste.reply <- err
+			if err == nil {
+				return code, nil
+			}
+		}
 	}
 }
 
@@ -190,6 +234,12 @@ func antigravityPasted(ctx context.Context, paste func() (string, error), state 
 		return "", fail("BEE-ANTIGRAVITY-LOGIN", "nothing was pasted before the sign-in ended")
 	case line = <-lines:
 	}
+	return antigravityPastedText(line, state)
+}
+
+// antigravityPastedText reads one paste: the whole address the browser was
+// sent to, or the authorization code alone.
+func antigravityPastedText(line, state string) (string, error) {
 	line = strings.Trim(strings.TrimSpace(line), `"'`)
 	if _, query, address := strings.Cut(line, "?"); address {
 		query, _, _ = strings.Cut(query, "#")

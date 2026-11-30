@@ -232,6 +232,10 @@ The stored access token has run out. This is a warning while a refresh token is 
 
 `bee antigravity-login` did not finish. The detail says where it stopped: the browser never came back, the reply carried a different `state` than the sign-in began with, Google answered with an error such as `access_denied`, or Google did not accept the authorization code. Run the command again. With `--no-browser`, or when port 51121 is in use, paste the whole address the browser was sent to, not only part of it.
 
+### BEE-ANTIGRAVITY-OTHER-ACCOUNT
+
+The desktop app signed a Google account in again, and the browser signed in to a different account than the one being shared. Bee kept the earlier sign-in. Sign in with the account being shared; to share another account, remove this one first and add the new one.
+
 ### BEE-ANTIGRAVITY-STORE
 
 The sign-in succeeded but could not be saved. The directory of the device configuration must belong to the user running Bee, and `accounts/antigravity` inside it must be a real directory, not a link. Fix that and sign in again.

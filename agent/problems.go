@@ -196,6 +196,10 @@ var problems = map[string]problem{
 		"the Google sign-in did not complete",
 		"run bee antigravity-login again and finish the sign-in in the browser; with --no-browser, paste the whole address the browser was sent to",
 	},
+	"BEE-ANTIGRAVITY-OTHER-ACCOUNT": {
+		"the browser signed in to a different Google account than the one being shared",
+		"sign in again with the account being shared; to share another account, remove this one first and add the new one",
+	},
 	"BEE-ANTIGRAVITY-STORE": {
 		"Bee could not save the Antigravity sign-in",
 		"check that the directory of the device configuration belongs to the user running Bee and that its accounts directory is not a link, then run bee antigravity-login again",

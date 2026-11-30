@@ -80,6 +80,9 @@ describe("the sidebar", () => {
     expect(await screen.findByRole("heading", { name: "设置" })).toBeInTheDocument();
     act(() => shell.menu("accounts"));
     expect(await screen.findByRole("heading", { name: "共享账号" })).toBeInTheDocument();
+    // The tray's "Add account…".
+    act(() => shell.menu("add"));
+    expect(await screen.findByRole("heading", { name: "添加 AI 账号" })).toBeInTheDocument();
   });
 });
 

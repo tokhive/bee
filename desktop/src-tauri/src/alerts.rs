@@ -89,10 +89,14 @@ impl History {
 /// The notification's title and body for an alert, from Bee's explanation of
 /// its code in the person's language, with words of our own when Bee has none.
 pub fn message(alert: &Alert, explanations: &BTreeMap<String, Value>, language: &str) -> (String, String) {
-    let platform = alert.platform.as_deref().map(|p| if p == "openai" { "ChatGPT" } else { "Claude" });
+    let platform = alert.platform.as_deref().map(crate::tray::platform_name);
     if let Some(e) = explanations.get(&alert.code) {
         let title = e["title"][language].as_str().unwrap_or_default();
-        let body = e["fix"][language].as_str().unwrap_or_default();
+        let mut body = e["fix"][language].as_str().unwrap_or_default();
+        // Bee signs a Google account in itself; here the window does it, not a terminal.
+        if alert.platform.as_deref() == Some("google") && e["action"] == "relogin" {
+            body = if language == "zh" { "打开 Bee，点“重新授权”，在浏览器里重新登录同一个 Google 账号。" } else { "Open Bee, choose Sign in again and sign in to the same Google account in the browser." };
+        }
         if !title.is_empty() {
             let title = match platform {
                 Some(p) => format!("{p} · {title}"),
@@ -154,6 +158,11 @@ mod tests {
         let alert = Alert { key: "k".into(), code: "claude_authorization_rejected".into(), platform: Some("claude".into()) };
         assert_eq!(message(&alert, &catalog, "zh"), ("Claude · 登录已失效".to_string(), "重新登录".to_string()));
         let unknown = Alert { key: "k".into(), code: "new_code".into(), platform: Some("openai".into()) };
-        assert_eq!(message(&unknown, &catalog, "en").0, "ChatGPT needs you");
+        assert_eq!(message(&unknown, &catalog, "en").0, "OpenAI needs you");
+        catalog.insert("antigravity_authorization_rejected".to_string(), json!({"action": "relogin", "title": {"zh": "登录已失效", "en": "Sign-in expired"}, "fix": {"zh": "打开终端运行 bee antigravity-login", "en": "run bee antigravity-login"}}));
+        let google = Alert { key: "k".into(), code: "antigravity_authorization_rejected".into(), platform: Some("google".into()) };
+        let (title, body) = message(&google, &catalog, "zh");
+        assert_eq!(title, "Google · 登录已失效");
+        assert!(body.contains("重新授权") && !body.contains("bee antigravity-login"), "{body}");
     }
 }

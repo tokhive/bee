@@ -48,12 +48,12 @@ function Window() {
     }
   }, [binding, onboarding]);
 
-  // The app menu's page items (⌘1–⌘4, ⌘,) open a page, outside the setup.
+  // The app menu's page items (⌘1–⌘4, ⌘,) and the tray's open a page, outside the setup.
   React.useEffect(
     () =>
       shell.onMenu((action) => {
         if (action === "refresh" || onboarding) return;
-        setScreen({ name: action } as Screen);
+        setScreen(action === "add" ? { name: "add", step: "platform" } : ({ name: action } as Screen));
       }),
     [shell, onboarding],
   );

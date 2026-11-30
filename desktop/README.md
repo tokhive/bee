@@ -84,6 +84,14 @@ Google account in itself in the browser (`/v1/platforms/google/authorize`),
 both to add it and to renew its sign-in, and the window asks for the address
 the browser ended on when it cannot come back to Bee.
 
+The tray menu starts with how sharing goes, then a line per account with its
+state and one action: pause sharing, resume it, or open Bee when the account
+needs the person. Pausing and resuming go to Bee as the window's buttons do; a
+failure is told in a notification. With no account it offers to add one, and
+without TokHive the lines only say the account is not connected. Then come
+Open Bee, Settings… and Quit Bee. The words change in place, so an open menu
+follows the states.
+
 ## Logs
 
 The app keeps the output of the `bee` it starts in `bee.log` (rotated at 5 MB

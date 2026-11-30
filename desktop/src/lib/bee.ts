@@ -158,8 +158,8 @@ export type LogTail = {
   own: boolean;
 };
 
-/** What the app menu asks of the window. */
-export type MenuAction = "dashboard" | "accounts" | "logs" | "settings" | "refresh";
+/** What the app menu or the tray menu asks of the window. */
+export type MenuAction = "dashboard" | "accounts" | "logs" | "settings" | "refresh" | "add";
 
 export type AppInfo = { version: string; config: string; logs: string };
 

@@ -201,6 +201,18 @@ var scenarios = map[string]func(*world){
 	"authother": func(w *world) {
 		w.state["google"], w.authorizeWith = [2]string{"action", "antigravity_authorization_rejected"}, "other"
 	},
+	// No official client signed in here and no account yet: the browser is
+	// the way to add one.
+	"noclients": func(w *world) {
+		w.accounts = nil
+		w.logins["claude"] = login{Platform: "claude", Problem: &problem{"BEE-CLAUDE-SOURCE", "no Claude Code sign-in found"}}
+	},
+	// An OpenAI account Bee signed in to in the browser, whose sign-in OpenAI
+	// no longer accepts.
+	"authoauth": func(w *world) {
+		w.accounts[1].Source = "oauth"
+		w.state["openai"] = [2]string{"action", "codex_authorization_rejected"}
+	},
 	"restricted": func(w *world) { w.state["openai"] = [2]string{"restricted", "banned"} },
 	"reconnect": func(w *world) {
 		w.connection, w.problem = "connecting", &problem{"BEE-HIVE-UNREACHABLE", "Bee cannot connect to Hive"}
@@ -243,6 +255,7 @@ type authorization struct {
 	URL         string    `json:"url,omitempty"`
 	ExpiresAt   time.Time `json:"expires_at"`
 	Manual      bool      `json:"manual"`
+	CodeURL     string    `json:"code_url,omitempty"`
 	AccountID   string    `json:"account_id,omitempty"`
 	Email       string    `json:"email,omitempty"`
 	Plan        string    `json:"plan,omitempty"`
@@ -372,27 +385,33 @@ func refuse(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, map[string]any{"error": problem{code, message}})
 }
 
-// finishAuthorize ends a pending sign-in as the scenario says: a new Google
-// account is added, or the one signed in again shares again.
+// finishAuthorize ends a pending sign-in as the scenario says: a new account
+// is added, or the one signed in again shares again.
 func (m *mock) finishAuthorize(a *authorization) {
 	m.mu.Lock()
 	if m.authorizing != a || a.Status != "pending" {
 		m.mu.Unlock()
 		return
 	}
-	email, plan, fingerprint := "h.lin@gmail.com", "ultra", "9e7d5a31"+strings.Repeat("0", 56)
+	email, plan, fingerprint := "h.lin@gmail.com", map[string]string{"openai": "pro", "claude": "max", "google": "ultra"}[a.Platform], "9e7d5a31"+strings.Repeat("0", 56)
 	switch {
 	case m.w.authorizeWith == "other" && a.AccountID != "":
-		a.Status, a.Problem = "failed", &problem{"BEE-ANTIGRAVITY-OTHER-ACCOUNT", "mock: the browser signed in to a different Google account"}
+		code := "BEE-OAUTH-OTHER-ACCOUNT"
+		if a.Platform == "google" {
+			code = "BEE-ANTIGRAVITY-OTHER-ACCOUNT"
+		}
+		a.Status, a.Problem = "failed", &problem{code, "mock: the browser signed in to a different account"}
 	case a.AccountID != "":
+		// The same account: it keeps its id, and Bee keeps its sign-in now.
 		i := slices.IndexFunc(m.w.accounts, func(x account) bool { return x.ID == a.AccountID })
 		if i >= 0 {
 			email, plan, fingerprint = m.w.accounts[i].Email, m.w.accounts[i].Plan, m.w.accounts[i].Fingerprint
+			m.w.accounts[i].Source = "oauth"
 		}
 		a.Status = "completed"
 		m.w.state[a.Platform] = [2]string{"syncing", "capabilities_unknown"}
 	default:
-		record := account{ID: fmt.Sprintf("acc_google%d", time.Now().Unix()), Platform: a.Platform, Source: "oauth", Email: email, Plan: plan, Fingerprint: fingerprint, AddedAt: time.Now().UTC()}
+		record := account{ID: fmt.Sprintf("acc_%s%d", a.Platform, time.Now().Unix()), Platform: a.Platform, Source: "oauth", Email: email, Plan: plan, Fingerprint: fingerprint, AddedAt: time.Now().UTC()}
 		m.w.accounts = append(m.w.accounts, record)
 		a.Status, a.AccountID = "completed", record.ID
 		m.w.state[a.Platform] = [2]string{"syncing", "capabilities_unknown"}
@@ -659,8 +678,13 @@ func (m *mock) handler() http.Handler {
 		}
 		json.NewDecoder(r.Body).Decode(&input)
 		platform := r.PathValue("platform")
-		if platform != "google" {
-			refuse(w, 422, "authorize_unsupported", "this Bee signs in to Google accounts only")
+		link, ok := map[string]string{
+			"openai": "https://auth.openai.com/oauth/authorize?mock=1",
+			"claude": "https://claude.com/cai/oauth/authorize?mock=1",
+			"google": "http://localhost:51121/mock-google-sign-in",
+		}[platform]
+		if !ok {
+			refuse(w, 404, "unknown_platform", "platform must be openai, claude or google")
 			return
 		}
 		time.Sleep(300 * time.Millisecond)
@@ -675,11 +699,14 @@ func (m *mock) handler() http.Handler {
 		}
 		if input.AccountID != "" && !has {
 			m.mu.Unlock()
-			refuse(w, 404, "not_found", "no google account with this id")
+			refuse(w, 404, "not_found", "no "+platform+" account with this id")
 			return
 		}
 		a := &authorization{ID: fmt.Sprintf("auth_%d", time.Now().UnixNano()), Platform: platform, Status: "pending", AccountID: input.AccountID,
-			URL: "http://localhost:51121/mock-google-sign-in", ExpiresAt: time.Now().Add(10 * time.Minute).UTC(), Manual: m.w.authorizeWith == "manual"}
+			URL: link, ExpiresAt: time.Now().Add(10 * time.Minute).UTC(), Manual: m.w.authorizeWith == "manual"}
+		if platform == "claude" {
+			a.CodeURL = "https://claude.com/cai/oauth/authorize?mock=1&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback"
+		}
 		m.authorizing = a
 		with := m.w.authorizeWith
 		snapshot := *a
@@ -722,9 +749,14 @@ func (m *mock) handler() http.Handler {
 			refuse(w, 409, "authorize_finished", "this authorization has already ended")
 			return
 		}
-		// The address the browser ended on carries code=; so does nothing else.
-		if !strings.Contains(input.Code, "code=") {
-			refuse(w, 422, "BEE-ANTIGRAVITY-LOGIN", "mock: what was pasted is neither the address nor an authorization code")
+		// The address the browser ended on carries code=, and Claude's page
+		// shows code#state; nothing else is a reply.
+		if !strings.Contains(input.Code, "code=") && !(a.Platform == "claude" && strings.Contains(input.Code, "#")) {
+			code := "BEE-OAUTH-LOGIN"
+			if a.Platform == "google" {
+				code = "BEE-ANTIGRAVITY-LOGIN"
+			}
+			refuse(w, 422, code, "mock: what was pasted is neither the address nor an authorization code")
 			return
 		}
 		m.finishAuthorize(a)

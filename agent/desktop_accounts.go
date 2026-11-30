@@ -44,6 +44,9 @@ type addAccountRequest struct {
 	// File is the credential file to import: Codex's auth.json or Claude
 	// Code's .credentials.json.
 	File string `json:"file,omitempty"`
+	// signedIn is the browser sign-in of an OpenAI or Claude account to add
+	// with source "oauth"; the control interface never sets it.
+	signedIn *oauthResult
 }
 
 // accountError is a refusal the control interface answers with its status.
@@ -282,37 +285,31 @@ func (r *desktopRunner) addAccount(ctx context.Context, request addAccountReques
 			return accountRecord{}, err
 		}
 	case accountSourceOAuth:
-		// Bee's own browser sign-in, which only a Google account has yet.
-		if request.Platform != beewire.GooglePlatform {
-			return accountRecord{}, refuse(http.StatusBadRequest, "invalid_request", `source "oauth" is for a Google account; add this platform's account from "local" or "import"`)
-		}
-		if found = r.detect(ctx, request.Platform); !found.Available {
-			return accountRecord{}, &accountError{status: http.StatusUnprocessableEntity, problem: *found.Problem}
+		// Bee's own browser sign-in: Google's is kept where bee
+		// antigravity-login keeps it, the others in the account's directory.
+		switch {
+		case request.Platform == beewire.GooglePlatform:
+			if found = r.detect(ctx, request.Platform); !found.Available {
+				return accountRecord{}, &accountError{status: http.StatusUnprocessableEntity, problem: *found.Problem}
+			}
+		case request.signedIn != nil:
+			if found, err = r.keepSignIn(record.ID, request.Platform, *request.signedIn); err != nil {
+				return accountRecord{}, err
+			}
+		default:
+			return accountRecord{}, refuse(http.StatusBadRequest, "invalid_request", `an account with source "oauth" is added by signing in to it in the browser: POST /v1/platforms/{platform}/authorize`)
 		}
 	default:
 		return accountRecord{}, refuse(http.StatusBadRequest, "invalid_request", `source must be "local", "import" or "oauth"`)
 	}
 	record.Email, record.Plan, record.Fingerprint = found.Email, found.Plan, found.Fingerprint
 	undo := func() {
-		if record.Source == accountSourceImport {
+		if ownsDirectory(record) {
 			os.RemoveAll(importDirectory(r.configPath, record.ID))
 		}
 	}
 
-	// The running source is a separate configuration holding only this
-	// account, so nothing the connection already uses changes under it.
-	sub := &egressConfig{Targets: platformUpstreams(request.Platform), ConnectProxy: r.egress.ConnectProxy}
-	var setting any
-	if found.codex != nil {
-		sub.Codex, sub.Capabilities = &codexSource{Home: found.codex.Home, Store: found.codex.Store}, &capabilitySource{}
-		setting = codexSource{Home: found.codex.Home, Store: found.codex.Store}
-	} else if found.antigravity != nil {
-		sub.Antigravity = &antigravitySource{Capabilities: true}
-		setting = antigravitySetting{Capabilities: true}
-	} else {
-		sub.Claude = &claudeSource{Store: found.claude.Store, ConfigDir: found.claude.ConfigDir, Refresh: found.claude.Refresh, Capabilities: true}
-		setting = claudeSetting{Store: found.claude.Store, ConfigDir: found.claude.ConfigDir, Refresh: found.claude.Refresh, Capabilities: true}
-	}
+	sub, setting := accountSource(request.Platform, found, r.egress.ConnectProxy)
 	if err := sub.validate(); err != nil {
 		undo()
 		return accountRecord{}, err
@@ -327,16 +324,73 @@ func (r *desktopRunner) addAccount(ctx context.Context, request addAccountReques
 		undo()
 		return accountRecord{}, err
 	}
-	for _, source := range sub.fileSources() {
-		source.targets = sub.Targets
-		if err := r.egress.sources().add(source); err != nil {
-			slog.Warn("account source already running", "module", "accounts", "platform", request.Platform, "error", err.Error())
-		}
-	}
+	r.startSources(request.Platform, sub)
 	slog.Info("account added", "module", "accounts", "platform", record.Platform, "source", record.Source, "email", maskEmail(record.Email))
 	r.status.publish(controlEvent{Name: "accounts", Data: map[string]string{"added": record.ID}})
 	go r.startSharing(record)
 	return record, nil
+}
+
+// accountSource is the source that shares an account: a separate
+// configuration holding only it, so nothing the connection already uses
+// changes under it, and the setting the egress configuration keeps for it.
+func accountSource(platform string, found accountDetection, connectProxy string) (*egressConfig, any) {
+	sub := &egressConfig{Targets: platformUpstreams(platform), ConnectProxy: connectProxy}
+	switch {
+	case found.codex != nil:
+		sub.Codex, sub.Capabilities = &codexSource{Home: found.codex.Home, Store: found.codex.Store}, &capabilitySource{}
+		return sub, codexSource{Home: found.codex.Home, Store: found.codex.Store}
+	case found.antigravity != nil:
+		sub.Antigravity = &antigravitySource{Capabilities: true}
+		return sub, antigravitySetting{Capabilities: true}
+	default:
+		sub.Claude = &claudeSource{Store: found.claude.Store, ConfigDir: found.claude.ConfigDir, Refresh: found.claude.Refresh, Capabilities: true}
+		return sub, claudeSetting{Store: found.claude.Store, ConfigDir: found.claude.ConfigDir, Refresh: found.claude.Refresh, Capabilities: true}
+	}
+}
+
+// startSources runs an account's source on the live connection.
+func (r *desktopRunner) startSources(platform string, sub *egressConfig) {
+	for _, source := range sub.fileSources() {
+		source.targets = sub.Targets
+		if err := r.egress.sources().add(source); err != nil {
+			slog.Warn("account source already running", "module", "accounts", "platform", platform, "error", err.Error())
+		}
+	}
+}
+
+// ownsDirectory reports whether the account keeps its sign-in in its own
+// directory under accounts/: an imported one, or one Bee signed in to in the
+// browser other than Google, whose sign-in bee antigravity-login keeps.
+func ownsDirectory(record accountRecord) bool {
+	return record.Source == accountSourceImport || record.Source == accountSourceOAuth && record.Platform != beewire.GooglePlatform
+}
+
+// keepSignIn stores a browser sign-in in the account's directory, the way
+// the official client writes it, so the readers and the renewal of an
+// imported sign-in serve it.
+func (r *desktopRunner) keepSignIn(id, platform string, signedIn oauthResult) (accountDetection, error) {
+	found := accountDetection{Platform: platform, Available: true, Email: signedIn.email, Plan: signedIn.plan, Fingerprint: signedIn.fingerprint}
+	directory := importDirectory(r.configPath, id)
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return found, failCause("BEE-OAUTH-STORE", err)
+	}
+	for _, dir := range []string{filepath.Dir(directory), directory} {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return found, failCause("BEE-OAUTH-STORE", err)
+		}
+	}
+	if err := writePrivateFile(filepath.Join(directory, signedIn.file), signedIn.raw, ".signin-*"); err != nil {
+		return found, failCause("BEE-OAUTH-STORE", err)
+	}
+	switch platform {
+	case "openai":
+		found.codex = &codexSource{Home: directory, Store: "file"}
+	case "claude":
+		// Nothing else renews Bee's own sign-in, so Bee does.
+		found.claude = &claudeSource{Store: claudeStoreFile, ConfigDir: &directory, Refresh: true, Capabilities: true}
+	}
+	return found, nil
 }
 
 // startSharing resumes the platform in Hive, which a removed account left
@@ -495,7 +549,7 @@ func (r *desktopRunner) removeAccount(ctx context.Context, id string) error {
 	if err := writeAccounts(r.configPath, slices.Delete(records, i, i+1)); err != nil {
 		return err
 	}
-	if record.Source == accountSourceImport {
+	if ownsDirectory(record) {
 		if err := os.RemoveAll(importDirectory(r.configPath, record.ID)); err != nil {
 			slog.Warn("imported credential copy not removed", "module", "accounts", "error", err.Error())
 		}

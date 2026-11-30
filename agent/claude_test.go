@@ -357,3 +357,24 @@ func TestClaudeCLIValidationNeedsNoHivePairing(t *testing.T) {
 		}
 	}
 }
+
+// The profile also names the organization's plan, which Bee stores for a
+// sign-in of its own the way Claude Code does.
+func TestClaudeProfileNamesThePlan(t *testing.T) {
+	credential, _ := parseClaudeCredential(claudeSample(time.Now().Add(time.Hour)))
+	for _, c := range []struct{ profile, plan, tier string }{
+		{strings.Replace(claudeTestProfile, `"uuid":"22222222-2222-4222-8222-222222222222"`, `"uuid":"22222222-2222-4222-8222-222222222222","organization_type":"claude_max","rate_limit_tier":"default_claude_max_20x"`, 1), "max", "default_claude_max_20x"},
+		{strings.Replace(claudeTestProfile, `"uuid":"22222222-2222-4222-8222-222222222222"`, `"uuid":"22222222-2222-4222-8222-222222222222","organization_type":"claude_pro","rate_limit_tier":null`, 1), "pro", ""},
+		{claudeTestProfile, "", ""},
+	} {
+		transport := claudeTransport(func(*http.Request) (*http.Response, error) { return claudeProfileResponse(200, c.profile), nil })
+		identity, err := queryClaudeProfile(context.Background(), credential, transport)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := identity.subscriptionType()
+		if (plan == nil) != (c.plan == "") || plan != nil && *plan != c.plan || identity.rateLimitTier != c.tier {
+			t.Fatalf("%s: plan %v tier %q", c.profile, plan, identity.rateLimitTier)
+		}
+	}
+}

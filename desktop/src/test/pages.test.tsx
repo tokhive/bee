@@ -36,7 +36,7 @@ describe("the dashboard", () => {
     const main = screen.getByRole("main");
     expect(await within(main).findByText("还没有账号")).toBeInTheDocument();
     await userEvent.click(within(main).getByRole("button", { name: /共享账号/ }));
-    expect(await screen.findByRole("heading", { name: "添加 AI 账号" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "添加账号" })).toBeInTheDocument();
   });
 
   it("says when Bee is reconnecting", async () => {
@@ -82,7 +82,7 @@ describe("the sidebar", () => {
     expect(await screen.findByRole("heading", { name: "共享账号" })).toBeInTheDocument();
     // The tray's "Add account…".
     act(() => shell.menu("add"));
-    expect(await screen.findByRole("heading", { name: "添加 AI 账号" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "添加账号" })).toBeInTheDocument();
   });
 });
 

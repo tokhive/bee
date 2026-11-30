@@ -8,7 +8,7 @@ import { Welcome, Bind, Wait, Done } from "../screens/Onboarding";
 import { Dashboard } from "../screens/Dashboard";
 import { Home } from "../screens/Home";
 import { Logs } from "../screens/Logs";
-import { AddAccount } from "../screens/AddAccount";
+import { AddAccount, AddDialog } from "../screens/AddAccount";
 import { SettingsPage } from "../screens/Settings";
 import { BeeGlyph } from "../components/ui/bits";
 import { applyTheme } from "../lib/theme";
@@ -24,6 +24,8 @@ export function App({ shell }: { shell: Shell }) {
 function Window() {
   const { snapshot, t, toastText, explanationsReady, settings, shell } = useApp();
   const [screen, setScreen] = React.useState<Screen>({ name: "dashboard" });
+  // The page the add-account dialog opens over, and returns to.
+  const [behind, setBehind] = React.useState<Screen>({ name: "dashboard" });
   const [onboarding, setOnboarding] = React.useState(false);
   const binding = snapshot?.overview?.binding;
   const mainRef = React.useRef<HTMLElement>(null);
@@ -53,14 +55,20 @@ function Window() {
     () =>
       shell.onMenu((action) => {
         if (action === "refresh" || onboarding) return;
-        setScreen(action === "add" ? { name: "add", step: "platform" } : ({ name: action } as Screen));
+        go(action === "add" ? { name: "add", step: "platform" } : ({ name: action } as Screen));
       }),
-    [shell, onboarding],
+    [shell, onboarding, screen],
   );
+
+  function go(next: Screen) {
+    if (next.name === "add" && screen.name !== "add") setBehind(screen);
+    setScreen(next);
+  }
 
   const nav: Nav = {
     screen,
-    go: setScreen,
+    behind,
+    go,
     onboarding,
     finishOnboarding: () => {
       setOnboarding(false);
@@ -83,6 +91,8 @@ function Window() {
   }
 
   const flow = screen.name === "welcome" || screen.name === "bind" || screen.name === "wait" || screen.name === "done" || (screen.name === "add" && onboarding);
+  // Outside the setup, adding an account is a dialog over the page it opened from.
+  const adding = screen.name === "add" && !onboarding ? screen : null;
   return (
     <NavContext.Provider value={nav}>
       <div className="relative flex h-full bg-page">
@@ -97,8 +107,9 @@ function Window() {
             <Sidebar />
             <main ref={mainRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
               <Banner />
-              {renderScreen(screen)}
+              {renderScreen(adding ? behind : screen)}
             </main>
+            <AddDialog screen={adding} onClose={() => setScreen(behind)} />
           </>
         )}
         <QuitDialog />

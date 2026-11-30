@@ -138,8 +138,11 @@ describe("account conclusions", () => {
     await show(snapshot({ platforms: { claude: platform("sharing"), openai: platform("action", "codex_authorization_rejected") } }));
     const c = await screen.findByRole("article", { name: /OpenAI/ });
     expect(within(c).getByText(/在导出文件的那台电脑上重新登录/)).toBeInTheDocument();
+    // Signing in in the browser gives Bee a sign-in of its own; a new file is the other way.
+    expect(within(c).getAllByRole("button", { name: "重新授权" })[0]).toBeInTheDocument();
     await userEvent.click(within(c).getByRole("button", { name: "重新导入凭证文件" }));
-    expect(await screen.findByRole("heading", { name: "导入 OpenAI 凭证文件" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "添加 OpenAI 账号" })).toBeInTheDocument();
+    expect(screen.getByText("其他方式：从文件导入").closest("details")).toHaveAttribute("open");
   });
 
   it("client switched accounts: names the new one and confirms the switch", async () => {
@@ -205,7 +208,7 @@ describe("account conclusions", () => {
     await show(snapshot({ overview: overview({ accounts: undefined }), platforms: {} }));
     expect(await screen.findByRole("heading", { name: "还没有添加 AI 账号" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "+ 添加 AI 账号" }));
-    expect(await screen.findByRole("heading", { name: "添加 AI 账号" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "添加账号" })).toBeInTheDocument();
   });
 });
 
@@ -294,7 +297,8 @@ describe("pause, resume, remove", () => {
     within(c).getByRole("button", { name: "更多操作" }).focus();
     await userEvent.keyboard("{Enter}");
     expect(await screen.findByRole("menu")).toBeInTheDocument();
-    await userEvent.keyboard("{ArrowDown}{Enter}");
+    // Sign in in the browser instead, copy the number, remove.
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}{Enter}");
     expect(await screen.findByRole("dialog", { name: "删除 Claude 账号？" })).toBeInTheDocument();
   });
 });

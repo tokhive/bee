@@ -31,6 +31,10 @@
    "fix": {
     "en": "Keep Bee running. If it does not recover, run bee antigravity-login again.",
     "zh": "请保持 Bee 运行；如果一直没恢复，请重新运行 bee antigravity-login。"
+   },
+   "fix_oauth": {
+    "en": "Choose Sign in again and sign in to the same account in the browser.",
+    "zh": "点“重新授权”，在浏览器里登录同一个账号。"
    }
   },
   {
@@ -133,6 +137,10 @@
    "fix": {
     "en": "Open a terminal, run bee antigravity-login and sign in again.",
     "zh": "打开终端运行 bee antigravity-login，重新登录。"
+   },
+   "fix_oauth": {
+    "en": "Choose Sign in again and sign in to the same account in the browser.",
+    "zh": "点“重新授权”，在浏览器里登录同一个账号。"
    }
   },
   {
@@ -150,6 +158,10 @@
    "fix": {
     "en": "Open a terminal, run bee antigravity-login and sign in to your Google account, then check again.",
     "zh": "打开终端运行 bee antigravity-login 登录你的 Google 账号，然后重新检测。"
+   },
+   "fix_oauth": {
+    "en": "Choose Sign in again and sign in to the same account in the browser.",
+    "zh": "点“重新授权”，在浏览器里登录同一个账号。"
    }
   },
   {
@@ -235,6 +247,10 @@
    "fix": {
     "en": "Open Claude Code once so it renews the sign-in.",
     "zh": "打开一次 Claude Code，让它自动续期。"
+   },
+   "fix_oauth": {
+    "en": "Choose Sign in again and sign in to the same account in the browser.",
+    "zh": "点“重新授权”，在浏览器里登录同一个账号。"
    }
   },
   {
@@ -252,6 +268,10 @@
    "fix": {
     "en": "Run claude and sign in again with your subscription account.",
     "zh": "运行 claude，用订阅账号重新登录。"
+   },
+   "fix_oauth": {
+    "en": "Choose Sign in again and sign in to the same account in the browser.",
+    "zh": "点“重新授权”，在浏览器里登录同一个账号。"
    }
   },
   {
@@ -269,6 +289,10 @@
    "fix": {
     "en": "Install Claude Code, open a terminal, run claude and sign in to your subscription, then check again. On a Mac, allow Bee when macOS asks about the keychain.",
     "zh": "安装 Claude Code，打开终端运行 claude 登录你的订阅账号，然后重新检测。Mac 上系统询问钥匙串权限时，请选择“始终允许”。"
+   },
+   "fix_oauth": {
+    "en": "Choose Sign in again and sign in to the same account in the browser.",
+    "zh": "点“重新授权”，在浏览器里登录同一个账号。"
    }
   },
   {
@@ -302,6 +326,10 @@
    "fix": {
     "en": "Keep Bee running. If it does not recover, run codex login again.",
     "zh": "请保持 Bee 运行；如果一直没恢复，请重新运行 codex login。"
+   },
+   "fix_oauth": {
+    "en": "Choose Sign in again and sign in to the same account in the browser.",
+    "zh": "点“重新授权”，在浏览器里登录同一个账号。"
    }
   },
   {
@@ -319,6 +347,10 @@
    "fix": {
     "en": "Open a terminal, run codex login and sign in with your ChatGPT account, then check again.",
     "zh": "打开终端运行 codex login，用 ChatGPT 账号登录，然后重新检测。"
+   },
+   "fix_oauth": {
+    "en": "Choose Sign in again and sign in to the same account in the browser.",
+    "zh": "点“重新授权”，在浏览器里登录同一个账号。"
    }
   },
   {
@@ -407,6 +439,91 @@
    }
   },
   {
+   "code": "BEE-OAUTH-ACCOUNT",
+   "category": "error",
+   "action": "retry",
+   "title": {
+    "en": "Account cannot be shared",
+    "zh": "这个账号不能共享"
+   },
+   "cause": {
+    "en": "The account you signed in to has no subscription that can be shared, or it did not grant the permissions sharing needs.",
+    "zh": "授权的账号没有可共享的订阅，或者没有给出共享需要的权限。"
+   },
+   "fix": {
+    "en": "Authorize again with a ChatGPT or Claude subscription account, and allow everything the page asks for.",
+    "zh": "请换用订阅了 ChatGPT 或 Claude 的账号重新授权，并同意页面请求的全部权限。"
+   }
+  },
+  {
+   "code": "BEE-OAUTH-LOGIN",
+   "category": "error",
+   "action": "retry",
+   "title": {
+    "en": "Authorization not finished",
+    "zh": "授权没有完成"
+   },
+   "cause": {
+    "en": "The sign-in in the browser did not finish, or it was not accepted.",
+    "zh": "浏览器里的授权没有完成，或者没有被接受。"
+   },
+   "fix": {
+    "en": "Try again and finish signing in in the browser. If the browser does not come back, paste the address it ends on, or the code the page shows.",
+    "zh": "请重试，并在浏览器里完成授权。浏览器没有跳回时，把它最后停留页面的地址或页面上的授权码粘贴回来。"
+   }
+  },
+  {
+   "code": "BEE-OAUTH-OTHER-ACCOUNT",
+   "category": "error",
+   "action": "retry",
+   "title": {
+    "en": "A different account",
+    "zh": "这是另一个账号"
+   },
+   "cause": {
+    "en": "The browser signed in to a different account than the one being shared. Nothing was changed.",
+    "zh": "浏览器里授权的账号和正在共享的不是同一个，什么都没有改。"
+   },
+   "fix": {
+    "en": "Authorize again with the account being shared. To share the other account instead, remove this one first, then add it.",
+    "zh": "请用正在共享的账号重新授权。要改为共享另一个账号，先删除这个账号，再添加新账号。"
+   }
+  },
+  {
+   "code": "BEE-OAUTH-STORE",
+   "category": "error",
+   "action": "retry",
+   "title": {
+    "en": "Authorization not saved",
+    "zh": "授权没能保存"
+   },
+   "cause": {
+    "en": "The sign-in succeeded, but Bee could not save it on this computer.",
+    "zh": "授权成功了，但 Bee 没能把它保存到这台电脑上。"
+   },
+   "fix": {
+    "en": "Export a diagnostic report from Settings and contact TokHive support.",
+    "zh": "请在设置里导出诊断报告，并联系 TokHive 客服。"
+   }
+  },
+  {
+   "code": "BEE-OAUTH-UPSTREAM",
+   "category": "error",
+   "action": "check_network",
+   "title": {
+    "en": "Cannot be reached",
+    "zh": "连不上服务"
+   },
+   "cause": {
+    "en": "Bee could not reach OpenAI or Anthropic to finish the sign-in.",
+    "zh": "Bee 连不上 OpenAI 或 Anthropic，没能完成授权。"
+   },
+   "fix": {
+    "en": "Check the network or the proxy in Settings, then try again.",
+    "zh": "检查网络，或在设置里配置代理，然后重试。"
+   }
+  },
+  {
    "code": "BEE-SETUP-CODEX-NOT-FOUND",
    "category": "action",
    "action": "relogin",
@@ -488,6 +605,10 @@
    "fix": {
     "en": "Open a terminal, run bee antigravity-login and sign in to the same account again.",
     "zh": "打开终端运行 bee antigravity-login，重新登录同一个账号。"
+   },
+   "fix_oauth": {
+    "en": "Choose Sign in again and sign in to the same account in the browser.",
+    "zh": "点“重新授权”，在浏览器里登录同一个账号。"
    }
   },
   {
@@ -522,6 +643,10 @@
    "fix": {
     "en": "Open a terminal, run bee antigravity-login and sign in to the same account. Bee picks it up by itself.",
     "zh": "打开终端运行 bee antigravity-login，重新登录同一个账号，Bee 会自动识别。"
+   },
+   "fix_oauth": {
+    "en": "Choose Sign in again and sign in to the same account in the browser.",
+    "zh": "点“重新授权”，在浏览器里登录同一个账号。"
    }
   },
   {
@@ -572,22 +697,6 @@
    "fix": {
     "en": "Start the sign-in again.",
     "zh": "请重新开始登录。"
-   }
-  },
-  {
-   "code": "authorize_unsupported",
-   "category": "error",
-   "title": {
-    "en": "Not available",
-    "zh": "暂不支持"
-   },
-   "cause": {
-    "en": "This version signs in to Google accounts in the browser only.",
-    "zh": "这个版本只能在浏览器里登录 Google 账号。"
-   },
-   "fix": {
-    "en": "Add this account from its official client on this computer.",
-    "zh": "请通过这台电脑上的官方客户端添加这个账号。"
    }
   },
   {
@@ -659,6 +768,10 @@
    "fix_import": {
     "en": "Sign in again on the computer the file came from, export the credential file again and import it here.",
     "zh": "在导出文件的那台电脑上重新登录，重新导出凭证文件后，在这里重新导入。"
+   },
+   "fix_oauth": {
+    "en": "Choose Sign in again and sign in to the same account in the browser.",
+    "zh": "点“重新授权”，在浏览器里登录同一个账号。"
    }
   },
   {
@@ -697,6 +810,10 @@
    "fix_import": {
     "en": "Sign in again on the computer the file came from, export the credential file again and import it here.",
     "zh": "在导出文件的那台电脑上重新登录，重新导出凭证文件后，在这里重新导入。"
+   },
+   "fix_oauth": {
+    "en": "Choose Sign in again and sign in to the same account in the browser.",
+    "zh": "点“重新授权”，在浏览器里登录同一个账号。"
    }
   },
   {
@@ -735,6 +852,10 @@
    "fix_import": {
     "en": "Sign in again on the computer the file came from, export the credential file again and import it here.",
     "zh": "在导出文件的那台电脑上重新登录，重新导出凭证文件后，在这里重新导入。"
+   },
+   "fix_oauth": {
+    "en": "Choose Sign in again and sign in to the same account in the browser.",
+    "zh": "点“重新授权”，在浏览器里登录同一个账号。"
    }
   },
   {
@@ -773,6 +894,10 @@
    "fix_import": {
     "en": "Sign in again on the computer the file came from, export the credential file again and import it here.",
     "zh": "在导出文件的那台电脑上重新登录，重新导出凭证文件后，在这里重新导入。"
+   },
+   "fix_oauth": {
+    "en": "Choose Sign in again and sign in to the same account in the browser.",
+    "zh": "点“重新授权”，在浏览器里登录同一个账号。"
    }
   },
   {

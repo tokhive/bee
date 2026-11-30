@@ -18,6 +18,29 @@ type claudeIdentity struct {
 	organization string
 	// email is shown to the provider only; it is not part of the fingerprint.
 	email string
+	// organizationType and rateLimitTier are the organization's plan as the
+	// profile names it, which a sign-in of Bee's own stores the way Claude
+	// Code does.
+	organizationType, rateLimitTier string
+}
+
+// subscriptionType is the subscriptionType Claude Code stores for the
+// organization type the profile names; nil for any it does not map.
+func (identity claudeIdentity) subscriptionType() *string {
+	var plan string
+	switch identity.organizationType {
+	case "claude_max":
+		plan = "max"
+	case "claude_pro":
+		plan = "pro"
+	case "claude_team":
+		plan = "team"
+	case "claude_enterprise":
+		plan = "enterprise"
+	default:
+		return nil
+	}
+	return &plan
 }
 
 var errClaudeProfileRejected = errors.New("official Claude rejected the current access authorization; update the login in Claude Code")
@@ -91,7 +114,9 @@ func queryClaudeProfile(ctx context.Context, credential claudeCredential, transp
 			Email string `json:"email"`
 		} `json:"account"`
 		Organization struct {
-			UUID string `json:"uuid"`
+			UUID          string  `json:"uuid"`
+			Type          string  `json:"organization_type"`
+			RateLimitTier *string `json:"rate_limit_tier"`
 		} `json:"organization"`
 	}
 	if err := json.Unmarshal(raw, &profile); err != nil {
@@ -111,5 +136,9 @@ func queryClaudeProfile(ctx context.Context, credential claudeCredential, transp
 	if strings.TrimSpace(profile.Account.Email) == "" {
 		return empty, errors.New("official Claude profile account.email rejected: actual=empty; required=nonempty email")
 	}
-	return claudeIdentity{account: strings.ToLower(profile.Account.UUID), organization: strings.ToLower(profile.Organization.UUID), email: strings.TrimSpace(profile.Account.Email)}, nil
+	identity = claudeIdentity{account: strings.ToLower(profile.Account.UUID), organization: strings.ToLower(profile.Organization.UUID), email: strings.TrimSpace(profile.Account.Email), organizationType: profile.Organization.Type}
+	if profile.Organization.RateLimitTier != nil {
+		identity.rateLimitTier = *profile.Organization.RateLimitTier
+	}
+	return identity, nil
 }

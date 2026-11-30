@@ -268,6 +268,30 @@ Google answered an account query with 403 without saying why in a way Bee recogn
 
 A request to Google failed or was not understood while Bee read the account behind a sign-in. Check the network. Bee's own requests to Google follow `HTTPS_PROXY`, and `connect_proxy` in the egress configuration when `HTTPS_PROXY` is unset.
 
+## OpenAI and Claude browser sign-in
+
+The desktop app can sign an OpenAI or Claude account in without the official client: Bee starts the same browser sign-in Codex or Claude Code starts, with their public client identities, and keeps the result in the account's own directory under `accounts/` beside the device configuration, written the way the official client writes it (`auth.json`, `.credentials.json`). Bee renews it itself; the official client's own sign-in is a separate one and is not touched.
+
+### BEE-OAUTH-LOGIN
+
+The browser sign-in did not finish. The detail says where it stopped: the browser never came back before the 10 minutes ran out, the reply carried a different `state` than the sign-in began with, the provider answered with an error such as `access_denied`, or the token endpoint did not accept the authorization code. Start the sign-in again. OpenAI returns only to `localhost:1455`; when that port is taken, for example by a `codex login` that is still waiting, the browser stops on an address that does not load: copy the whole address back into the app. For Claude, the app can instead open a page that shows a code to copy back.
+
+### BEE-OAUTH-OTHER-ACCOUNT
+
+An account was signed in again, and the browser signed in to a different OpenAI or Claude account than the one being shared (the account fingerprints differ). Bee kept the earlier sign-in. Sign in with the account being shared; to share another account, remove this one first and add the new one.
+
+### BEE-OAUTH-ACCOUNT
+
+The sign-in succeeded but cannot be shared. For OpenAI, the sign-in is not a ChatGPT subscription sign-in Bee understands (the detail names what is missing, such as an unknown plan). For Claude, the sign-in lacks `user:inference` or `user:profile`, usually because the consent page was changed before it was accepted. Sign in with a subscription account and accept every permission the page asks for.
+
+### BEE-OAUTH-UPSTREAM
+
+A request to OpenAI or Anthropic failed while Bee finished the sign-in: the token endpoint could not be reached or answered with a server error, or Anthropic's account profile could not be read. Check the network. These requests follow `HTTPS_PROXY`, and `connect_proxy` in the egress configuration when `HTTPS_PROXY` is unset.
+
+### BEE-OAUTH-STORE
+
+The sign-in succeeded but could not be saved. The directory of the device configuration must belong to the user running Bee, and `accounts` inside it must be a real directory, not a link. Fix that and sign in again.
+
 ## Egress connections
 
 When `bee run` fails to open a connection to an upstream platform on behalf of the TEE, it logs a `WARN` line with an error code at the default log level, so `BEE_DEBUG` is not needed. The line carries `code`, `host` and `fix`. A network outage makes every connection fail, so the same code and address are logged at most once a minute; the next line reports how many were left out in its `repeated` attribute. These failures are not tied to a particular buyer request.

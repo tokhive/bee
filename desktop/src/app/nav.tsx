@@ -2,7 +2,8 @@ import * as React from "react";
 import type { Account, PlatformId } from "../lib/bee";
 
 export type BindMode = "onboarding" | "switch" | "rebind";
-export type AddStep = "platform" | "method" | "import" | "confirm" | "authorize";
+/** "import" is the method step with the file import open. */
+export type AddStep = "platform" | "method" | "import" | "authorize";
 
 export type Screen =
   | { name: "welcome" }
@@ -20,7 +21,8 @@ export type Screen =
 export const PAGES = ["dashboard", "accounts", "logs", "settings"] as const;
 export type Page = (typeof PAGES)[number];
 
-export type Nav = { screen: Screen; go: (screen: Screen) => void; onboarding: boolean; finishOnboarding: () => void };
+/** behind is the page the add-account dialog opened over. */
+export type Nav = { screen: Screen; behind: Screen; go: (screen: Screen) => void; onboarding: boolean; finishOnboarding: () => void };
 
 export const NavContext = React.createContext<Nav | null>(null);
 

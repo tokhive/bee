@@ -146,11 +146,12 @@ type CredentialRegistration struct {
 	Antigravity *Authorization `json:"antigravity,omitempty"`
 	// Reseller registers an API reseller key instead of a subscription
 	// account; it carries no authorization and no maintenance task.
-	// OpenAIAPI, ClaudeAPI and GeminiAPI register a Provider's official
-	// Platform key, each separately from every other credential.
+	// OpenAIAPI, ClaudeAPI, GeminiAPI and VertexAPI register a Provider's
+	// official Platform key, each separately from every other credential.
 	OpenAIAPI *OfficialAPIKey `json:"openai_api,omitempty"`
 	ClaudeAPI *OfficialAPIKey `json:"claude_api,omitempty"`
 	GeminiAPI *OfficialAPIKey `json:"gemini_api,omitempty"`
+	VertexAPI *OfficialAPIKey `json:"vertex_api,omitempty"`
 	Reseller  *ResellerKey    `json:"reseller,omitempty"`
 	TaskID    string          `json:"task_id,omitempty"`
 }

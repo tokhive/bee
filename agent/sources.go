@@ -298,6 +298,9 @@ func (cfg *egressConfig) fileSources() []syncSource {
 	if cfg.GeminiAPI != nil {
 		sources = append(sources, syncSource{name: "gemini_api", synchronize: cfg.synchronizeGeminiAPI, report: cfg.GeminiAPI.message})
 	}
+	if cfg.VertexAPI != nil {
+		sources = append(sources, syncSource{name: "vertex_api", synchronize: cfg.synchronizeVertexAPI, report: cfg.VertexAPI.message})
+	}
 	if cfg.Reseller != nil {
 		sources = append(sources, syncSource{name: cfg.Reseller.Reseller, synchronize: cfg.synchronizeReseller, report: cfg.Reseller.message})
 	}

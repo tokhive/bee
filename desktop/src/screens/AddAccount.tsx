@@ -1,5 +1,6 @@
 // Adding an AI account: choose the platform, then share the official client's
-// sign-in on this computer or import a credential file, then confirm.
+// sign-in on this computer or import a credential file, then confirm. A
+// Google account is signed in to in the browser instead.
 import * as React from "react";
 import { useApp } from "../app/context";
 import { useNav, type AddStep } from "../app/nav";
@@ -8,8 +9,9 @@ import { Callout, Kbd, PlatformMark } from "../components/ui/bits";
 import { toBeeError, type Account, type Detection, type PlatformId } from "../lib/bee";
 import { describeError } from "../lib/errors";
 import { localize, maskEmail, planLabel } from "../lib/format";
-import { accountsOf, PLATFORMS } from "../lib/model";
+import { accountsOf, BROWSER_SIGN_IN, PLATFORMS } from "../lib/model";
 import { cn, isMac } from "../lib/utils";
+import { Authorize } from "./Authorize";
 import { BackButton, Flow, FlowTitle, StepLabel } from "./Onboarding";
 
 /** Detection problems that mean "not signed in here", answered with sign-in steps. */
@@ -17,9 +19,9 @@ const NOT_SIGNED_IN = ["BEE-SETUP-CODEX-NOT-FOUND", "BEE-CLAUDE-SOURCE", "BEE-CO
 
 const basename = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
-type Props = { initialStep: AddStep; platform?: PlatformId; replacing?: Account };
+type Props = { initialStep: AddStep; platform?: PlatformId; replacing?: Account; again?: Account };
 
-export function AddAccount({ initialStep, platform: initialPlatform, replacing: initialReplacing }: Props) {
+export function AddAccount({ initialStep, platform: initialPlatform, replacing: initialReplacing, again }: Props) {
   const { t, snapshot, shell, explain, language } = useApp();
   const { go, onboarding } = useNav();
   const [step, setStep] = React.useState<AddStep>(initialPlatform ? initialStep : "platform");
@@ -77,7 +79,7 @@ export function AddAccount({ initialStep, platform: initialPlatform, replacing: 
       <Flow>
         {top(onboarding ? t.add.first : t.add.title, onboarding ? undefined : leave)}
         <p className="m-0 text-muted">{t.add.pickPlatform}</p>
-        <div className="grid max-w-[640px] grid-cols-2 gap-3">
+        <div className="grid max-w-[720px] grid-cols-3 gap-3">
           {PLATFORMS.map((p) => {
             const taken = accounts.some((a) => a.platform === p);
             return (
@@ -94,7 +96,7 @@ export function AddAccount({ initialStep, platform: initialPlatform, replacing: 
                   setPlatform(p);
                   setMethod("local");
                   setDetection(null);
-                  setStep("method");
+                  setStep(BROWSER_SIGN_IN.includes(p) ? "authorize" : "method");
                 }}
               >
                 <span className="flex items-center gap-2 font-semibold">
@@ -110,6 +112,10 @@ export function AddAccount({ initialStep, platform: initialPlatform, replacing: 
         <div className="mt-auto flex w-full max-w-[640px] justify-end gap-2.5 pt-2">{later}</div>
       </Flow>
     );
+  }
+
+  if (step === "authorize") {
+    return <Authorize platform={platform} again={again} onBack={again ? leave : () => setStep("platform")} />;
   }
 
   if (step === "method") {

@@ -33,10 +33,15 @@ export function monthDay(iso: string | undefined): string {
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
-export function windowName(window: QuotaWindow, t: Messages): string {
+/**
+ * A quota window's name: its length, and the models it limits when it is
+ * scoped. A Google account's unscoped windows limit the Gemini models.
+ */
+export function windowName(window: QuotaWindow, t: Messages, platform?: string): string {
   const s = window.seconds;
   let name = t.quota.windows[s];
   if (!name) name = s % 86400 === 0 ? t.quota.days(s / 86400) : t.quota.hours(Math.round(s / 3600));
+  if (platform === "google") return t.quota.scoped(name, window.scope === "claude" ? t.card.quotaGroups.claude : t.card.quotaGroups.gemini);
   return window.scope ? t.quota.scoped(name, planLabel(window.scope)) : name;
 }
 

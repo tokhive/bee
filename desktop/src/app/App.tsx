@@ -48,12 +48,12 @@ function Window() {
     }
   }, [binding, onboarding]);
 
-  // The app menu's page items (⌘1–⌘4, ⌘,) open a page, outside the setup.
+  // The app menu's page items (⌘1–⌘4, ⌘,) and the tray's open a page, outside the setup.
   React.useEffect(
     () =>
       shell.onMenu((action) => {
         if (action === "refresh" || onboarding) return;
-        setScreen({ name: action } as Screen);
+        setScreen(action === "add" ? { name: "add", step: "platform" } : ({ name: action } as Screen));
       }),
     [shell, onboarding],
   );
@@ -125,7 +125,7 @@ function renderScreen(screen: Screen) {
     case "accounts":
       return <Home />;
     case "add":
-      return <AddAccount key={screen.replacing?.id ?? "add"} initialStep={screen.step} platform={screen.platform} replacing={screen.replacing} />;
+      return <AddAccount key={screen.again?.id ?? screen.replacing?.id ?? "add"} initialStep={screen.step} platform={screen.platform} replacing={screen.replacing} again={screen.again} />;
     default:
       return <Dashboard />;
   }

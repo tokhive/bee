@@ -379,7 +379,7 @@ func (c *controlServer) handler() http.Handler {
 		decoder := json.NewDecoder(io.LimitReader(r.Body, 8192))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&input); err != nil {
-			writeControlError(w, http.StatusBadRequest, "invalid_request", `body must be {"platform": "openai"|"claude"|"google", "source": "local"|"import", "file": "..."}`)
+			writeControlError(w, http.StatusBadRequest, "invalid_request", `body must be {"platform": "openai"|"claude"|"google", "source": "local"|"import"|"oauth", "file": "..."}`)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
@@ -415,6 +415,74 @@ func (c *controlServer) handler() http.Handler {
 			return
 		}
 		writeControlJSON(w, http.StatusOK, account)
+	})
+	mux.HandleFunc("POST /v1/platforms/{platform}/authorize", func(w http.ResponseWriter, r *http.Request) {
+		platform, ok := controlPlatformName(w, r)
+		if !ok || !c.canManage(w) {
+			return
+		}
+		var input struct {
+			AccountID string `json:"account_id"`
+		}
+		decoder := json.NewDecoder(io.LimitReader(r.Body, 1024))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&input); err != nil && !errors.Is(err, io.EOF) {
+			writeControlError(w, http.StatusBadRequest, "invalid_request", `body must be {} or {"account_id": "..."} to sign an account in again`)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		started, err := c.authorizer().startAuthorize(ctx, platform, input.AccountID)
+		if err != nil {
+			writeAccountError(w, err)
+			return
+		}
+		writeControlJSON(w, http.StatusOK, started)
+	})
+	mux.HandleFunc("GET /v1/platforms/{platform}/authorize/{id}", func(w http.ResponseWriter, r *http.Request) {
+		platform, ok := controlPlatformName(w, r)
+		if !ok || !c.canManage(w) {
+			return
+		}
+		status, err := c.authorizer().authorizeStatus(platform, r.PathValue("id"))
+		if err != nil {
+			writeAccountError(w, err)
+			return
+		}
+		writeControlJSON(w, http.StatusOK, status)
+	})
+	mux.HandleFunc("POST /v1/platforms/{platform}/authorize/{id}/code", func(w http.ResponseWriter, r *http.Request) {
+		platform, ok := controlPlatformName(w, r)
+		if !ok || !c.canManage(w) {
+			return
+		}
+		var input struct {
+			Code string `json:"code"`
+		}
+		decoder := json.NewDecoder(io.LimitReader(r.Body, 8192))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&input); err != nil || input.Code == "" {
+			writeControlError(w, http.StatusBadRequest, "invalid_request", `body must be {"code": "..."}: the address the browser ended on, or the code it shows`)
+			return
+		}
+		status, err := c.authorizer().carryAuthorize(r.Context(), platform, r.PathValue("id"), input.Code)
+		if err != nil {
+			writeAccountError(w, err)
+			return
+		}
+		writeControlJSON(w, http.StatusOK, status)
+	})
+	mux.HandleFunc("DELETE /v1/platforms/{platform}/authorize/{id}", func(w http.ResponseWriter, r *http.Request) {
+		platform, ok := controlPlatformName(w, r)
+		if !ok || !c.canManage(w) {
+			return
+		}
+		status, err := c.authorizer().cancelAuthorize(platform, r.PathValue("id"))
+		if err != nil {
+			writeAccountError(w, err)
+			return
+		}
+		writeControlJSON(w, http.StatusOK, status)
 	})
 	mux.HandleFunc("GET /v1/network", func(w http.ResponseWriter, r *http.Request) {
 		network, err := c.network()
@@ -474,6 +542,11 @@ func (c *controlServer) handler() http.Handler {
 	})
 	mux.HandleFunc("GET /v1/events", c.events)
 	return mux
+}
+
+// authorizer signs accounts in; canManage has answered that it exists.
+func (c *controlServer) authorizer() authorizer {
+	return c.manager.(authorizer)
 }
 
 func (c *controlServer) canManage(w http.ResponseWriter) bool {

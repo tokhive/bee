@@ -81,13 +81,14 @@ func TestAddGoogleAccountFromTheStoredSignIn(t *testing.T) {
 	}
 }
 
+// The sign-in is Bee's own, so the adopted account is a browser sign-in.
 func TestDesktopAdoptsAConfiguredGoogleAccount(t *testing.T) {
 	r := newAccountsRunner(t, "https://hive.example")
 	r.egress.Antigravity = &antigravitySource{Capabilities: true}
 	if err := r.adoptConfiguredAccounts(); err != nil {
 		t.Fatal(err)
 	}
-	if records := r.accounts(); len(records) != 1 || records[0].Platform != beewire.GooglePlatform || records[0].Source != accountSourceLocal {
+	if records := r.accounts(); len(records) != 1 || records[0].Platform != beewire.GooglePlatform || records[0].Source != accountSourceOAuth {
 		t.Fatalf("records = %+v", records)
 	}
 }

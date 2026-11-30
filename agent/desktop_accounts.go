@@ -84,7 +84,9 @@ func (r *desktopRunner) adoptConfiguredAccounts() error {
 			return
 		}
 		source := accountSourceLocal
-		if home != "" && strings.HasPrefix(filepath.Clean(home)+string(filepath.Separator), filepath.Join(filepath.Dir(r.configPath), "accounts")+string(filepath.Separator)) {
+		if platform == beewire.GooglePlatform {
+			source = accountSourceOAuth
+		} else if home != "" && strings.HasPrefix(filepath.Clean(home)+string(filepath.Separator), filepath.Join(filepath.Dir(r.configPath), "accounts")+string(filepath.Separator)) {
 			source = accountSourceImport
 		}
 		records = append(records, accountRecord{ID: newAccountID(), Platform: platform, Source: source, AddedAt: time.Now().UTC()})
@@ -279,8 +281,16 @@ func (r *desktopRunner) addAccount(ctx context.Context, request addAccountReques
 		if found, err = r.importCredential(ctx, record.ID, request); err != nil {
 			return accountRecord{}, err
 		}
+	case accountSourceOAuth:
+		// Bee's own browser sign-in, which only a Google account has yet.
+		if request.Platform != beewire.GooglePlatform {
+			return accountRecord{}, refuse(http.StatusBadRequest, "invalid_request", `source "oauth" is for a Google account; add this platform's account from "local" or "import"`)
+		}
+		if found = r.detect(ctx, request.Platform); !found.Available {
+			return accountRecord{}, &accountError{status: http.StatusUnprocessableEntity, problem: *found.Problem}
+		}
 	default:
-		return accountRecord{}, refuse(http.StatusBadRequest, "invalid_request", `source must be "local" or "import"`)
+		return accountRecord{}, refuse(http.StatusBadRequest, "invalid_request", `source must be "local", "import" or "oauth"`)
 	}
 	record.Email, record.Plan, record.Fingerprint = found.Email, found.Plan, found.Fingerprint
 	undo := func() {

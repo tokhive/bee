@@ -187,9 +187,9 @@ describe("adding an account", () => {
     show(onlyCodex());
     await openAccounts();
     await userEvent.click(await screen.findByRole("button", { name: "+ 添加账号" }));
-    const taken = screen.getByRole("button", { name: /ChatGPT（Codex）/ });
+    const taken = screen.getByRole("button", { name: /^OpenAI/ });
     expect(taken).toHaveAttribute("aria-disabled", "true");
-    expect(within(taken).getByText(/已添加 · 当前版本每个平台支持一个账号/)).toBeInTheDocument();
+    expect(within(taken).getByText(/已添加，每个厂商只能添加一个账号/)).toBeInTheDocument();
     await userEvent.click(taken);
     expect(screen.getByRole("heading", { name: "添加 AI 账号" })).toBeInTheDocument();
   });
@@ -199,7 +199,7 @@ describe("adding an account", () => {
     shell.answer(() => ({ platform: "openai", available: false, problem: { code: "BEE-SETUP-CODEX-NOT-FOUND", message: "" } }));
     await openAccounts();
     await userEvent.click(await screen.findByRole("button", { name: "+ 添加账号" }));
-    await userEvent.click(screen.getByRole("button", { name: /ChatGPT（Codex）/ }));
+    await userEvent.click(screen.getByRole("button", { name: /^OpenAI/ }));
     expect(await screen.findByText("没有检测到 Codex 的登录。")).toBeInTheDocument();
     expect(screen.getByText("codex login")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "下一步" })).toBeDisabled();
@@ -265,10 +265,10 @@ describe("adding an account", () => {
     shell.answer((method) => (method === "POST" ? refuse(422, "import_invalid") : { available: false }));
     await openAccounts();
     await userEvent.click(await screen.findByRole("button", { name: "+ 添加账号" }));
-    await userEvent.click(screen.getByRole("button", { name: /ChatGPT（Codex）/ }));
+    await userEvent.click(screen.getByRole("button", { name: /^OpenAI/ }));
     await userEvent.click(screen.getByRole("radio", { name: "导入凭证文件" }));
     await userEvent.click(screen.getByRole("button", { name: "下一步" }));
-    expect(screen.getByRole("heading", { name: "导入 ChatGPT 凭证文件" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "导入 OpenAI 凭证文件" })).toBeInTheDocument();
     expect(screen.getByText(/如果这个账号还在其他电脑或客户端上使用，其中一方可能会掉线/)).toBeInTheDocument();
     expect(screen.getByText("所有系统：用户目录下的 .codex/auth.json")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "选择文件" }));
@@ -276,7 +276,7 @@ describe("adding an account", () => {
     await userEvent.click(screen.getByRole("button", { name: "添加并开始共享" }));
     expect(shell.calls).toContainEqual({ method: "POST", path: "/v1/accounts", body: { platform: "openai", source: "import", file: "/home/a/config.toml" } });
     expect(await screen.findByRole("alert")).toHaveTextContent("config.toml · 这个文件不是这个平台可用的登录。Codex 用的是 auth.json，Claude Code 用的是 .credentials.json。请选择这个平台对应的文件。");
-    expect(screen.getByRole("heading", { name: "导入 ChatGPT 凭证文件" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "导入 OpenAI 凭证文件" })).toBeInTheDocument();
 
     shell.answer(() => codex);
     act(() => shell.drop("/home/a/.codex/auth.json"));
@@ -292,7 +292,7 @@ describe("adding an account", () => {
     vi.mocked(shell.pickFile).mockResolvedValue("/home/a/auth.json");
     shell.answer(() => ({}));
     await openAccounts();
-    await userEvent.click(await within(await screen.findByRole("article", { name: /ChatGPT/ })).findByRole("button", { name: "重新导入凭证文件" }));
+    await userEvent.click(await within(await screen.findByRole("article", { name: /OpenAI/ })).findByRole("button", { name: "重新导入凭证文件" }));
     await userEvent.click(screen.getByRole("button", { name: "选择文件" }));
     await userEvent.click(screen.getByRole("button", { name: "添加并开始共享" }));
     await waitFor(() => expect(shell.calls.filter((c) => c.method !== "GET").map((c) => `${c.method} ${c.path}`)).toEqual(["DELETE /v1/accounts/acc_codex", "POST /v1/accounts"]));

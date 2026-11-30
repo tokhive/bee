@@ -213,10 +213,59 @@ func init() {
 		say("Plan not supported", "套餐暂不支持"),
 		say("This Google account's Antigravity plan is not one that can be shared.", "这个 Google 账号的 Antigravity 套餐暂时不能共享。"),
 		say("Use a personal Google account on the free plan, Google AI Pro or Google AI Ultra.", "请换用免费版、Google AI Pro 或 Google AI Ultra 的个人 Google 账号。"))
+	// A browser sign-in the desktop app started.
+	explain("BEE-ANTIGRAVITY-LOGIN", categoryError, actionRetry,
+		say("Sign-in not finished", "登录没有完成"),
+		say("The Google sign-in in the browser did not finish, or Google did not accept it.", "浏览器里的 Google 登录没有完成，或者 Google 没有接受这次登录。"),
+		say("Try again and finish signing in in the browser. If the browser does not come back, paste the address it ends on.", "请重试，并在浏览器里完成登录。浏览器没有跳回时，把它最后停留页面的地址粘贴回来。"))
+	explain("BEE-ANTIGRAVITY-OTHER-ACCOUNT", categoryError, actionRetry,
+		say("A different account", "这是另一个账号"),
+		say("The browser signed in to a different Google account than the one being shared. Nothing was changed.", "浏览器登录的 Google 账号和正在共享的不是同一个，什么都没有改。"),
+		say("Sign in again with the account being shared. To share the other account, remove this one first, then add it.", "请用正在共享的账号重新登录。要改为共享另一个账号，先删除这个账号，再添加新账号。"))
+	explain("BEE-ANTIGRAVITY-INELIGIBLE", categoryError, actionRetry,
+		say("Account not admitted", "账号不能使用 Antigravity"),
+		say("Google does not let this account use Antigravity.", "Google 不允许这个账号使用 Antigravity。"),
+		say("Check the account in the Antigravity app, or sign in with another Google account.", "请在 Antigravity 客户端里检查这个账号，或者换一个 Google 账号登录。"))
+	explain("BEE-ANTIGRAVITY-PROJECT", categoryError, actionRetry,
+		say("Account not set up", "账号还没有初始化"),
+		say("Google has not finished setting this account up for Antigravity.", "Google 还没有为这个账号完成 Antigravity 的初始化。"),
+		say("Open the Antigravity app once with this account, then try again.", "用这个账号打开一次 Antigravity 客户端，然后重试。"))
+	explain("BEE-ANTIGRAVITY-VERIFY", categoryAction, actionRetry,
+		say("Verification needed", "需要先验证账号"),
+		say("Google asks you to verify this account before it can use Antigravity.", "Google 要求先验证这个账号，才能使用 Antigravity。"),
+		say("Finish the verification in a browser signed in to this account, then try again.", "在登录了这个账号的浏览器里完成验证，然后重试。"))
+	explain("BEE-ANTIGRAVITY-DISABLED", categoryRestricted, actionRemoveAccount,
+		say("Disabled by Google", "已被 Google 停用"),
+		say("Google has disabled Antigravity for this account.", "Google 停用了这个账号的 Antigravity。"),
+		say("The account cannot be shared while it stays disabled. Use another Google account.", "停用期间这个账号不能共享，请换用其他 Google 账号。"))
+	explain("BEE-ANTIGRAVITY-FORBIDDEN", categoryError, actionRetry,
+		say("Refused by Google", "Google 拒绝了请求"),
+		say("Google refused this account's Antigravity request.", "Google 拒绝了这个账号的 Antigravity 请求。"),
+		say("Check that the account works in the Antigravity app, then try again.", "确认这个账号能在 Antigravity 客户端里正常使用，然后重试。"))
+	explain("BEE-ANTIGRAVITY-UPSTREAM", categoryError, actionCheckNetwork,
+		say("Google cannot be reached", "连不上 Google"),
+		say("Bee could not reach Google to finish the sign-in.", "Bee 连不上 Google，没能完成登录。"),
+		say("Check the network or the proxy in Settings, then try again.", "检查网络，或在设置里配置代理，然后重试。"))
+	explain("BEE-ANTIGRAVITY-STORE", categoryError, actionRetry,
+		say("Sign-in not saved", "登录没能保存"),
+		say("The sign-in succeeded, but Bee could not save it on this computer.", "登录成功了，但 Bee 没能把它保存到这台电脑上。"),
+		say("Export a diagnostic report from Settings and contact TokHive support.", "请在设置里导出诊断报告，并联系 TokHive 客服。"))
+	explain("authorize_expired", categoryError, actionRetry,
+		say("Sign-in timed out", "登录超时"),
+		say("The browser sign-in was not finished within 10 minutes.", "10 分钟内没有在浏览器里完成登录。"),
+		say("Try again.", "请重试。"))
+	explain("authorize_unsupported", categoryError, "",
+		say("Not available", "暂不支持"),
+		say("This version signs in to Google accounts in the browser only.", "这个版本只能在浏览器里登录 Google 账号。"),
+		say("Add this account from its official client on this computer.", "请通过这台电脑上的官方客户端添加这个账号。"))
+	explain("authorize_finished", categoryError, actionRetry,
+		say("Sign-in already ended", "这次登录已经结束"),
+		say("This sign-in has already ended.", "这次登录已经结束了。"),
+		say("Start the sign-in again.", "请重新开始登录。"))
 	explain("import_unsupported", categoryError, actionRelogin,
 		say("Cannot be imported", "不支持导入"),
 		say("A Google account has no credential file to import; Bee signs in to it directly.", "Google 账号没有可导入的凭证文件，Bee 需要直接登录。"),
-		say("Open a terminal on this computer, run bee antigravity-login, then add the account from its sign-in.", "在这台电脑上打开终端运行 bee antigravity-login，然后从本机登录添加账号。"))
+		say("Add the account by signing in to Google in the browser.", "请通过浏览器登录 Google 来添加账号。"))
 	explain("login_scope", categoryAction, actionRelogin,
 		say("Sign-in cannot be shared", "这个登录不能用于共享"),
 		say("This Claude Code sign-in lacks a permission sharing needs.", "这个 Claude Code 登录缺少共享所需的权限。"),

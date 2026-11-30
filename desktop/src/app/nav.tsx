@@ -2,7 +2,7 @@ import * as React from "react";
 import type { Account, PlatformId } from "../lib/bee";
 
 export type BindMode = "onboarding" | "switch" | "rebind";
-export type AddStep = "platform" | "method" | "import" | "confirm";
+export type AddStep = "platform" | "method" | "import" | "confirm" | "authorize";
 
 export type Screen =
   | { name: "welcome" }
@@ -13,7 +13,8 @@ export type Screen =
   | { name: "accounts" }
   | { name: "logs" }
   | { name: "settings" }
-  | { name: "add"; step: AddStep; platform?: PlatformId; replacing?: Account };
+  /** replacing is removed once the new account is added; again is signed in again in the browser. */
+  | { name: "add"; step: AddStep; platform?: PlatformId; replacing?: Account; again?: Account };
 
 /** The pages the sidebar lists, in order. */
 export const PAGES = ["dashboard", "accounts", "logs", "settings"] as const;

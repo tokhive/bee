@@ -26,6 +26,16 @@ export const codex: Account = {
   added_at: "2026-11-22T08:00:00Z",
 };
 
+export const google: Account = {
+  id: "acc_google",
+  platform: "google",
+  source: "oauth",
+  email: "g.zhao@gmail.com",
+  plan: "pro",
+  fingerprint: "c41e9b72" + "0".repeat(56),
+  added_at: "2026-11-24T08:00:00Z",
+};
+
 export function overview(change: Partial<Overview> = {}): Overview {
   return {
     version: "1.2.3",

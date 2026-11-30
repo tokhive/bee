@@ -24,7 +24,11 @@ func TestEveryCodeIsExplained(t *testing.T) {
 		"BEE-SETUP-CODEX-NOT-FOUND", "BEE-CODEX-SOURCE", "BEE-CODEX-EXPIRED", "BEE-CLAUDE-SOURCE",
 		"BEE-CLAUDE-EXPIRED", "BEE-CLAUDE-SCOPE", "BEE-CLAUDE-UNSUPPORTED", "BEE-HIVE-UNREACHABLE",
 		"BEE-HIVE-CREDENTIAL", "BEE-DEVICE-REPLACED", "BEE-HIVE-ERROR", "BEE-DEVICE-CONFIG",
-		"pairing_rejected", "pairing_expired", "pairing_failed")
+		"pairing_rejected", "pairing_expired", "pairing_failed",
+		// A browser sign-in.
+		"BEE-ANTIGRAVITY-LOGIN", "BEE-ANTIGRAVITY-OTHER-ACCOUNT", "BEE-ANTIGRAVITY-INELIGIBLE", "BEE-ANTIGRAVITY-PROJECT",
+		"BEE-ANTIGRAVITY-VERIFY", "BEE-ANTIGRAVITY-DISABLED", "BEE-ANTIGRAVITY-FORBIDDEN", "BEE-ANTIGRAVITY-UPSTREAM",
+		"BEE-ANTIGRAVITY-STORE", "BEE-ANTIGRAVITY-TIER", "authorize_expired", "authorize_unsupported", "authorize_finished")
 	for _, code := range codes {
 		if _, ok := explanations[code]; !ok {
 			t.Errorf("%s has no explanation", code)

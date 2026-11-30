@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../app/App";
@@ -133,6 +133,8 @@ describe("a card with no quota", () => {
       const shell = fakeShell(snapshot({ platforms: { claude: platform("sharing", undefined, { status: "unknown", windows: [] }), openai: platform("sharing") } }));
       render(<App shell={shell} />);
       await userEvent.click(await screen.findByRole("button", { name: "共享账号" }));
+      const row = await screen.findByRole("article", { name: /Claude/ });
+      await userEvent.click(within(row).getByRole("button", { name: "展开详情" }));
       await screen.findAllByText(/额度/);
       expect(screen.queryByText(/一直查不到额度/)).not.toBeInTheDocument();
       await act(async () => {

@@ -10,6 +10,7 @@ mod power;
 mod service;
 mod settings;
 mod state;
+mod tray;
 mod updates;
 
 use hyper::Method;
@@ -38,9 +39,8 @@ struct Shared {
     service: Arc<Service>,
     snapshot: Mutex<Snapshot>,
     refresh: Notify,
-    status_item: Mutex<Option<MenuItem<tauri::Wry>>>,
-    /// The tray menu's fixed items, whose words follow the language setting.
-    menu_items: Mutex<Option<(MenuItem<tauri::Wry>, MenuItem<tauri::Wry>)>>,
+    /// The tray menu as built, so its words change in place.
+    tray_menu: Mutex<Option<tray::TrayMenu>>,
     settings: Mutex<Settings>,
     store: Mutex<Option<Store>>,
     history: Mutex<Option<alerts::History>>,
@@ -193,10 +193,8 @@ async fn refresh(app: &AppHandle, shared: &Shared) {
             let _ = tray.set_icon_as_template(true);
             let _ = tray.set_tooltip(Some(format!("Bee · {}", snapshot.summary)));
         }
-        if let Some(item) = shared.status_item.lock().unwrap().as_ref() {
-            let _ = item.set_text(&snapshot.summary);
-        }
     }
+    tray::show(app, &mut shared.tray_menu.lock().unwrap(), &tray::model(&snapshot, language));
     let _ = app.emit("bee://state", &snapshot);
 }
 
@@ -446,34 +444,13 @@ fn set_settings(app: AppHandle, shared: tauri::State<'_, Arc<Shared>>, change: S
         shared.refresh.notify_one();
     }
     if change.language.is_some() {
-        // The tray's words follow the language: the fixed items now, the
-        // summary with the next read, which this asks for.
-        if let Some((open, quit)) = shared.menu_items.lock().unwrap().as_ref() {
-            let words = menu_words(updated.resolved_language());
-            let _ = open.set_text(words.open);
-            let _ = quit.set_text(words.quit);
-        }
+        // The tray's words follow the language with the next read, which this asks for.
         set_app_menu(&app, updated.resolved_language());
         shared.refresh.notify_one();
     }
     Ok(settings_view(&shared))
 }
 
-struct MenuWords {
-    starting: &'static str,
-    open: &'static str,
-    quit: &'static str,
-}
-
-fn menu_words(language: &str) -> MenuWords {
-    if language == "en" {
-        MenuWords { starting: "Starting the background service…", open: "Open Bee", quit: "Quit" }
-    } else {
-        MenuWords { starting: "正在启动后台服务…", open: "打开 Bee", quit: "退出" }
-    }
-}
-
-/// The words of the app menu.
 struct AppMenuWords {
     settings: &'static str,
     edit: &'static str,
@@ -578,6 +555,53 @@ fn app_menu_event(app: &AppHandle, id: &str) {
     let _ = app.emit("bee://menu", action);
 }
 
+/// The tray menu's items. Pausing and resuming go to Bee as the window's
+/// buttons do; a failure is told in a notification, without opening a window.
+fn tray_menu_event(app: &AppHandle, id: &str) {
+    let Some(request) = tray::request(id) else { return };
+    let page = |page: &str| {
+        show_main(app);
+        let _ = app.emit("bee://menu", page);
+    };
+    match request {
+        tray::Request::Open => show_main(app),
+        tray::Request::Settings => page("settings"),
+        tray::Request::Add => page("add"),
+        tray::Request::Quit => request_quit(app),
+        tray::Request::Account(_, tray::Action::Open) => page("accounts"),
+        tray::Request::Account(platform, action) => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move { tray_supply(&app, &platform, action == tray::Action::Pause).await });
+        }
+    }
+}
+
+async fn tray_supply(app: &AppHandle, platform: &str, paused: bool) {
+    let shared = app.state::<Arc<Shared>>().inner().clone();
+    let body = serde_json::json!({ "paused": paused });
+    let result = shared.service.control.request(Method::PUT, &format!("/v1/platforms/{platform}/supply"), Some(&body)).await;
+    shared.refresh.notify_one();
+    let Err(err) = result else { return };
+    let language = shared.settings.lock().unwrap().resolved_language().to_string();
+    let name = tray::platform_name(platform);
+    let title = match (language.as_str(), paused) {
+        ("en", true) => format!("Could not pause {name}"),
+        ("en", false) => format!("Could not resume {name}"),
+        (_, true) => format!("暂停 {name} 失败"),
+        (_, false) => format!("恢复 {name} 失败"),
+    };
+    let known = shared.explanations.lock().unwrap().get(&err.code).and_then(|e| e["cause"][language.as_str()].as_str().map(String::from));
+    let body = known.unwrap_or_else(|| {
+        if err.status == 0 {
+            if language == "en" { "Cannot reach the background service; nothing changed.".into() } else { "无法连接后台服务，状态没有改变。".into() }
+        } else {
+            err.message.clone()
+        }
+    });
+    eprintln!("[bee-desktop] tray {platform} paused={paused}: {err}");
+    notify(app, &title, &body);
+}
+
 /// Closing the window: keep Bee in the tray, minimise where there is no tray,
 /// or quit when the person chose not to keep it.
 fn close_window(window: &tauri::Window) {
@@ -614,8 +638,7 @@ fn main() {
         snapshot: Mutex::new(Snapshot::new(ServiceState::Starting, None, BTreeMap::new())),
         service,
         refresh: Notify::new(),
-        status_item: Mutex::new(None),
-        menu_items: Mutex::new(None),
+        tray_menu: Mutex::new(None),
         settings: Mutex::new(Settings::default()),
         store: Mutex::new(None),
         history: Mutex::new(None),
@@ -680,24 +703,15 @@ fn main() {
                 show_main(app.handle());
             }
             set_app_menu(app.handle(), shared.settings.lock().unwrap().resolved_language());
-            let words = menu_words(shared.settings.lock().unwrap().resolved_language());
-            let status = MenuItem::with_id(app, "status", words.starting, false, None::<&str>)?;
-            let open = MenuItem::with_id(app, "open", words.open, true, None::<&str>)?;
-            let exit = MenuItem::with_id(app, "quit", words.quit, true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&status, &open, &exit])?;
-            *shared.status_item.lock().unwrap() = Some(status);
-            *shared.menu_items.lock().unwrap() = Some((open.clone(), exit.clone()));
             TrayIconBuilder::with_id("main")
                 .icon(tray_icon(TrayState::Off))
                 .icon_as_template(true)
                 .tooltip("Bee")
-                .menu(&menu)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "open" => show_main(app),
-                    "quit" => request_quit(app),
-                    _ => {}
-                })
+                .on_menu_event(|app, event| tray_menu_event(app, event.id.as_ref()))
                 .build(app)?;
+            let language = shared.settings.lock().unwrap().resolved_language().to_string();
+            let starting = Snapshot::in_language(ServiceState::Starting, None, BTreeMap::new(), &language);
+            tray::show(app.handle(), &mut shared.tray_menu.lock().unwrap(), &tray::model(&starting, &language));
             let service = shared.service.clone();
             tauri::async_runtime::spawn(async move { service.run().await });
             watch(app.handle().clone(), shared.clone());

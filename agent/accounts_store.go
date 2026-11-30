@@ -25,8 +25,8 @@ type accountRecord struct {
 	ID       string `json:"id"`
 	Platform string `json:"platform"`
 	// Source is "local" for the official client's own sign-in on this
-	// machine, or "import" for a credential file copied into Bee's
-	// accounts directory.
+	// machine, "import" for a credential file copied into Bee's accounts
+	// directory, or "oauth" for Bee's own browser sign-in.
 	Source      string    `json:"source"`
 	Email       string    `json:"email,omitempty"`
 	Plan        string    `json:"plan,omitempty"`
@@ -37,6 +37,9 @@ type accountRecord struct {
 const (
 	accountSourceLocal  = "local"
 	accountSourceImport = "import"
+	// accountSourceOAuth is an account Bee signed in to itself in the
+	// browser. Bee keeps and renews the sign-in.
+	accountSourceOAuth = "oauth"
 )
 
 type accountsFile struct {

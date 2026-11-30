@@ -15,6 +15,7 @@ var menuProblemsZH = map[string]problem{
 	"BEE-HIVE-CREDENTIAL":            {"Hive 拒绝了当前设备的配对凭证", "检查 Hive 地址；设备已删除或被替换时，选择「设备配对 → 重新配对」。"},
 	"BEE-HIVE-UNREACHABLE":           {"无法连接 Hive", "检查网络、Hive 地址和 Hive 服务状态。"},
 	"BEE-HIVE-ERROR":                 {"Hive 返回了错误", "根据错误码处理；持续失败时，将错误码和发生时间提供给 Hive 管理员。"},
+	"BEE-STATS-UNSUPPORTED":          {"当前 Hive 不向 Bee 提供收益和 token 统计", "在 TokHive 网页控制台查看收益；Hive 更新后仪表盘会显示。"},
 	"BEE-CODEX-SOURCE":               {"无法读取 Codex 登录信息", "运行 codex login 完成官方登录；检查供给配置中的 codex.home 和 codex.store，再重新检测。"},
 	"BEE-SETUP-CODEX-NOT-FOUND":      {"未找到 Codex 官方配置目录", "先运行 codex login；使用自定义目录时检查 CODEX_HOME。"},
 	"BEE-CODEX-EXPIRED":              {"Codex 访问令牌已过期", "保持 Bee 在线以等待 Hive 调度刷新；仍未恢复时运行 codex login 重新登录。"},

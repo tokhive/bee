@@ -182,13 +182,8 @@ func TestAuthorizeAgainKeepsTheSameAccount(t *testing.T) {
 	}
 }
 
-func TestAuthorizeCanBeCancelledAndOnlyGoogleSignsIn(t *testing.T) {
+func TestAuthorizeCanBeCancelled(t *testing.T) {
 	f := newAuthorizeFixture(t)
-	for _, platform := range []string{"openai", "claude"} {
-		if _, err := f.runner.startAuthorize(context.Background(), platform, ""); refusalCode(err) != "authorize_unsupported" {
-			t.Fatalf("%s: %v", platform, err)
-		}
-	}
 	first, err := f.runner.startAuthorize(context.Background(), beewire.GooglePlatform, "")
 	if err != nil {
 		t.Fatal(err)
@@ -233,10 +228,6 @@ func TestAuthorizeRoutes(t *testing.T) {
 	var started authorization
 	if code := call("POST", "/v1/platforms/google/authorize", "", &started); code != http.StatusOK || started.Status != authorizePending {
 		t.Fatalf("start: %d %+v", code, started)
-	}
-	var failure struct{ Error controlProblem }
-	if code := call("POST", "/v1/platforms/openai/authorize", "{}", &failure); code != http.StatusUnprocessableEntity || failure.Error.Code != "authorize_unsupported" {
-		t.Fatalf("openai: %d %+v", code, failure)
 	}
 	if code := call("POST", "/v1/platforms/google/authorize/"+started.ID+"/code", `{"code": ""}`, nil); code != http.StatusBadRequest {
 		t.Fatalf("empty code: %d", code)

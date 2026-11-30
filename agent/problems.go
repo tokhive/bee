@@ -200,6 +200,26 @@ var problems = map[string]problem{
 		"the browser signed in to a different Google account than the one being shared",
 		"sign in again with the account being shared; to share another account, remove this one first and add the new one",
 	},
+	"BEE-OAUTH-LOGIN": {
+		"the browser sign-in did not complete",
+		"start the sign-in again and finish it in the browser; if the browser does not come back, paste the whole address it ends on, or the code the page shows",
+	},
+	"BEE-OAUTH-OTHER-ACCOUNT": {
+		"the browser signed in to a different account than the one being shared",
+		"sign in again with the account being shared; to share another account, remove this one first and add the new one",
+	},
+	"BEE-OAUTH-ACCOUNT": {
+		"the account signed in to cannot be shared",
+		"sign in with an account on a ChatGPT or Claude subscription; the detail says what the sign-in lacks",
+	},
+	"BEE-OAUTH-UPSTREAM": {
+		"Bee could not reach OpenAI or Anthropic to finish the sign-in",
+		"check the network, HTTPS_PROXY or the connect_proxy of the egress configuration, then sign in again",
+	},
+	"BEE-OAUTH-STORE": {
+		"Bee could not save the sign-in",
+		"check that the directory of the device configuration belongs to the user running Bee and that its accounts directory is not a link, then sign in again",
+	},
 	"BEE-ANTIGRAVITY-STORE": {
 		"Bee could not save the Antigravity sign-in",
 		"check that the directory of the device configuration belongs to the user running Bee and that its accounts directory is not a link, then run bee antigravity-login again",

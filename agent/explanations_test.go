@@ -28,7 +28,8 @@ func TestEveryCodeIsExplained(t *testing.T) {
 		// A browser sign-in.
 		"BEE-ANTIGRAVITY-LOGIN", "BEE-ANTIGRAVITY-OTHER-ACCOUNT", "BEE-ANTIGRAVITY-INELIGIBLE", "BEE-ANTIGRAVITY-PROJECT",
 		"BEE-ANTIGRAVITY-VERIFY", "BEE-ANTIGRAVITY-DISABLED", "BEE-ANTIGRAVITY-FORBIDDEN", "BEE-ANTIGRAVITY-UPSTREAM",
-		"BEE-ANTIGRAVITY-STORE", "BEE-ANTIGRAVITY-TIER", "authorize_expired", "authorize_unsupported", "authorize_finished")
+		"BEE-ANTIGRAVITY-STORE", "BEE-ANTIGRAVITY-TIER", "authorize_expired", "authorize_finished",
+		"BEE-OAUTH-LOGIN", "BEE-OAUTH-OTHER-ACCOUNT", "BEE-OAUTH-ACCOUNT", "BEE-OAUTH-UPSTREAM", "BEE-OAUTH-STORE")
 	for _, code := range codes {
 		if _, ok := explanations[code]; !ok {
 			t.Errorf("%s has no explanation", code)

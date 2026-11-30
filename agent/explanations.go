@@ -25,6 +25,9 @@ type explanation struct {
 	// FixImport replaces Fix for an imported account, which no official
 	// client on this machine can repair.
 	FixImport *localized `json:"fix_import,omitempty"`
+	// FixOAuth replaces Fix for an account Bee signed in to in the browser,
+	// which the official client neither holds nor renews.
+	FixOAuth *localized `json:"fix_oauth,omitempty"`
 }
 
 type localized struct {
@@ -250,14 +253,31 @@ func init() {
 		say("Sign-in not saved", "登录没能保存"),
 		say("The sign-in succeeded, but Bee could not save it on this computer.", "登录成功了，但 Bee 没能把它保存到这台电脑上。"),
 		say("Export a diagnostic report from Settings and contact TokHive support.", "请在设置里导出诊断报告，并联系 TokHive 客服。"))
+	// A browser sign-in of an OpenAI or Claude account.
+	explain("BEE-OAUTH-LOGIN", categoryError, actionRetry,
+		say("Authorization not finished", "授权没有完成"),
+		say("The sign-in in the browser did not finish, or it was not accepted.", "浏览器里的授权没有完成，或者没有被接受。"),
+		say("Try again and finish signing in in the browser. If the browser does not come back, paste the address it ends on, or the code the page shows.", "请重试，并在浏览器里完成授权。浏览器没有跳回时，把它最后停留页面的地址或页面上的授权码粘贴回来。"))
+	explain("BEE-OAUTH-OTHER-ACCOUNT", categoryError, actionRetry,
+		say("A different account", "这是另一个账号"),
+		say("The browser signed in to a different account than the one being shared. Nothing was changed.", "浏览器里授权的账号和正在共享的不是同一个，什么都没有改。"),
+		say("Authorize again with the account being shared. To share the other account instead, remove this one first, then add it.", "请用正在共享的账号重新授权。要改为共享另一个账号，先删除这个账号，再添加新账号。"))
+	explain("BEE-OAUTH-ACCOUNT", categoryError, actionRetry,
+		say("Account cannot be shared", "这个账号不能共享"),
+		say("The account you signed in to has no subscription that can be shared, or it did not grant the permissions sharing needs.", "授权的账号没有可共享的订阅，或者没有给出共享需要的权限。"),
+		say("Authorize again with a ChatGPT or Claude subscription account, and allow everything the page asks for.", "请换用订阅了 ChatGPT 或 Claude 的账号重新授权，并同意页面请求的全部权限。"))
+	explain("BEE-OAUTH-UPSTREAM", categoryError, actionCheckNetwork,
+		say("Cannot be reached", "连不上服务"),
+		say("Bee could not reach OpenAI or Anthropic to finish the sign-in.", "Bee 连不上 OpenAI 或 Anthropic，没能完成授权。"),
+		say("Check the network or the proxy in Settings, then try again.", "检查网络，或在设置里配置代理，然后重试。"))
+	explain("BEE-OAUTH-STORE", categoryError, actionRetry,
+		say("Authorization not saved", "授权没能保存"),
+		say("The sign-in succeeded, but Bee could not save it on this computer.", "授权成功了，但 Bee 没能把它保存到这台电脑上。"),
+		say("Export a diagnostic report from Settings and contact TokHive support.", "请在设置里导出诊断报告，并联系 TokHive 客服。"))
 	explain("authorize_expired", categoryError, actionRetry,
 		say("Sign-in timed out", "登录超时"),
 		say("The browser sign-in was not finished within 10 minutes.", "10 分钟内没有在浏览器里完成登录。"),
 		say("Try again.", "请重试。"))
-	explain("authorize_unsupported", categoryError, "",
-		say("Not available", "暂不支持"),
-		say("This version signs in to Google accounts in the browser only.", "这个版本只能在浏览器里登录 Google 账号。"),
-		say("Add this account from its official client on this computer.", "请通过这台电脑上的官方客户端添加这个账号。"))
 	explain("authorize_finished", categoryError, actionRetry,
 		say("Sign-in already ended", "这次登录已经结束"),
 		say("This sign-in has already ended.", "这次登录已经结束了。"),
@@ -405,4 +425,22 @@ func sharingOf(supply beewire.PlatformSupply) sharingState {
 		return sharingState{State: categorySharing}
 	}
 	return sharingState{State: categorySyncing}
+}
+
+// An account Bee signed in to in the browser is signed in again the same
+// way, whatever the platform: the official client has nothing to do with it.
+func init() {
+	for _, code := range []string{
+		"codex_source_unavailable", "codex_authorization_rejected", "claude_source_unavailable", "claude_authorization_rejected",
+		"antigravity_source_unavailable", "antigravity_authorization_rejected",
+		"BEE-CODEX-SOURCE", "BEE-CODEX-EXPIRED", "BEE-CLAUDE-SOURCE", "BEE-CLAUDE-EXPIRED", "BEE-CLAUDE-SCOPE",
+		"BEE-ANTIGRAVITY-SOURCE", "BEE-ANTIGRAVITY-SIGNIN", "BEE-ANTIGRAVITY-EXPIRED",
+	} {
+		e, ok := explanations[code]
+		if !ok {
+			panic("bee: no explanation to give a browser fix: " + code)
+		}
+		e.FixOAuth = &localized{"Choose Sign in again and sign in to the same account in the browser.", "点“重新授权”，在浏览器里登录同一个账号。"}
+		explanations[code] = e
+	}
 }

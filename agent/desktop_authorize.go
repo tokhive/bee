@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -35,6 +36,9 @@ type authorization struct {
 	// Manual is set when nothing listens for the browser's return, so the
 	// person must copy the address the browser ends on back to the app.
 	Manual bool `json:"manual"`
+	// CodeURL opens the same sign-in ending on a page that shows a code to
+	// paste back, for a platform that has one (Claude).
+	CodeURL string `json:"code_url,omitempty"`
 	// AccountID is the account signed in again, or the one the sign-in added.
 	AccountID   string          `json:"account_id,omitempty"`
 	Email       string          `json:"email,omitempty"`
@@ -59,19 +63,30 @@ type authorizer interface {
 	cancelAuthorize(platform, id string) (authorization, error)
 }
 
-func (r *desktopRunner) authorizeListenAddress() string {
-	if r.authorizeListen != "" {
+// authorizeListenAddress is where a sign-in awaits the browser; "" leaves it
+// to the platform's official client.
+func (r *desktopRunner) authorizeListenAddress(platform string) string {
+	if r.authorizeListen != "" || platform != beewire.GooglePlatform {
 		return r.authorizeListen
 	}
 	return antigravityListen
+}
+
+// signedIn is a sign-in that finished in the browser.
+type signedIn struct {
+	email, plan, fingerprint string
+	// google is Google's, which bee antigravity-login's store keeps; oauth
+	// is an OpenAI or Claude one, which the account's directory keeps.
+	google *antigravityCredential
+	oauth  *oauthResult
 }
 
 // startAuthorize begins a browser sign-in for platform: a new account, or
 // accountID's again. A sign-in still pending for the platform ends first, so
 // there is never more than one.
 func (r *desktopRunner) startAuthorize(ctx context.Context, platform, accountID string) (authorization, error) {
-	if platform != beewire.GooglePlatform {
-		return authorization{}, refuse(http.StatusUnprocessableEntity, "authorize_unsupported", "this Bee signs in to Google accounts only; add this platform's account from its official client")
+	if !supplyPlatform(platform) {
+		return authorization{}, refuse(http.StatusNotFound, "unknown_platform", "platform must be openai, claude or google")
 	}
 	records := r.accounts()
 	current := slices.IndexFunc(records, func(a accountRecord) bool { return a.Platform == platform })
@@ -95,19 +110,37 @@ func (r *desktopRunner) startAuthorize(ctx context.Context, platform, accountID 
 	r.authorizing = run
 	r.authMu.Unlock()
 
-	login, opened := r.antigravityLogin(filepath.Dir(r.configPath), accountID != "")
-	login.carried = run.carried
+	var opened <-chan openedLink
 	done := make(chan error, 1)
-	go func() {
-		credential, _, err := login.run(signIn)
-		cancel()
-		done <- err
-		r.finishAuthorize(run, credential, err)
-	}()
+	if platform == beewire.GooglePlatform {
+		login, links := r.antigravityLogin(filepath.Dir(r.configPath), accountID != "")
+		login.carried = run.carried
+		opened = links
+		go func() {
+			credential, _, err := login.run(signIn)
+			cancel()
+			done <- err
+			r.finishAuthorize(run, signedIn{email: credential.Email, plan: credential.Plan, fingerprint: credential.fingerprint(), google: &credential}, err)
+		}()
+	} else {
+		links := make(chan openedLink, 1)
+		opened = links
+		client, _ := oauthClientOf(platform)
+		directory := filepath.Dir(r.configPath)
+		login := oauthSignIn{client: client, transport: antigravityTransport(context.Background(), directory), listen: r.authorizeListenAddress(platform), carried: run.carried,
+			profile: r.claudeProfile,
+			opened:  func(found oauthLinks) { links <- openedLink{url: found.url, manual: found.manual, code: found.codeURL} }}
+		go func() {
+			result, err := login.run(signIn)
+			cancel()
+			done <- err
+			r.finishAuthorize(run, signedIn{email: result.email, plan: result.plan, fingerprint: result.fingerprint, oauth: &result}, err)
+		}()
+	}
 	select {
 	case link := <-opened:
 		r.authMu.Lock()
-		run.status.URL, run.status.Manual = link.url, link.manual
+		run.status.URL, run.status.Manual, run.status.CodeURL = link.url, link.manual, link.code
 		status := run.status
 		r.authMu.Unlock()
 		slog.Info("authorization started", "module", "accounts", "platform", platform, "id", status.ID, "manual", status.Manual)
@@ -128,13 +161,15 @@ func (r *desktopRunner) startAuthorize(ctx context.Context, platform, accountID 
 type openedLink struct {
 	url    string
 	manual bool
+	// code is the address ending on a page that shows a code to paste.
+	code string
 }
 
 // antigravityLogin is a sign-in for the desktop app: it shows nothing, and
 // reports the address to open instead.
 func (r *desktopRunner) antigravityLogin(directory string, sameAccount bool) (antigravityLogin, <-chan openedLink) {
 	opened := make(chan openedLink, 1)
-	login := antigravityLogin{store: antigravityStoreIn(directory), transport: antigravityTransport(context.Background(), directory), listen: r.authorizeListenAddress(), out: io.Discard, sameAccount: sameAccount}
+	login := antigravityLogin{store: antigravityStoreIn(directory), transport: antigravityTransport(context.Background(), directory), listen: r.authorizeListenAddress(beewire.GooglePlatform), out: io.Discard, sameAccount: sameAccount}
 	login.open = func(link string) error {
 		// The redirect names the loopback address only when it listens there.
 		opened <- openedLink{url: link, manual: !antigravityListening(link)}
@@ -151,26 +186,32 @@ func antigravityListening(link string) bool {
 }
 
 // finishAuthorize records how the sign-in ended. A new account is added and
-// starts sharing; an account signed in again takes the new sign-in, which
-// its running source reads by itself.
-func (r *desktopRunner) finishAuthorize(run *authorizeRun, credential antigravityCredential, err error) {
+// starts sharing; an account signed in again takes the new sign-in and keeps
+// its id.
+func (r *desktopRunner) finishAuthorize(run *authorizeRun, credential signedIn, err error) {
 	r.authMu.Lock()
 	status := run.status
 	cancelled := run.cancelled
 	r.authMu.Unlock()
-	if err == nil && status.AccountID == "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		var record accountRecord
-		record, err = r.addAccount(ctx, addAccountRequest{Platform: status.Platform, Source: accountSourceOAuth})
+	if err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		switch {
+		case status.AccountID == "":
+			var record accountRecord
+			record, err = r.addAccount(ctx, addAccountRequest{Platform: status.Platform, Source: accountSourceOAuth, signedIn: credential.oauth})
+			status.AccountID = record.ID
+		case credential.google != nil:
+			// The running source reads Google's new sign-in by itself.
+			r.refreshAccountIdentity(status.AccountID, *credential.google)
+		default:
+			err = r.signInAgain(ctx, status.AccountID, *credential.oauth)
+		}
 		cancel()
-		status.AccountID = record.ID
-	} else if err == nil {
-		r.refreshAccountIdentity(status.AccountID, credential)
 	}
 	switch {
 	case err == nil:
 		status.Status = authorizeCompleted
-		status.Email, status.Plan, status.Fingerprint = credential.Email, credential.Plan, credential.fingerprint()
+		status.Email, status.Plan, status.Fingerprint = credential.email, credential.plan, credential.fingerprint
 	case cancelled:
 		status.Status = authorizeCancelled
 	case !time.Now().Before(status.ExpiresAt):
@@ -190,6 +231,60 @@ func (r *desktopRunner) finishAuthorize(run *authorizeRun, credential antigravit
 	r.authMu.Unlock()
 	slog.Info("authorization ended", "module", "accounts", "platform", status.Platform, "id", status.ID, "status", status.Status, "email", maskEmail(status.Email))
 	r.status.publish(controlEvent{Name: "authorize", Data: status})
+}
+
+// signInAgain gives an OpenAI or Claude account the sign-in the browser
+// finished, which must be the same account. The sign-in is kept in the
+// account's directory, so an account read from the official client on this
+// computer becomes one Bee keeps and renews itself; the id stays.
+func (r *desktopRunner) signInAgain(ctx context.Context, id string, credential oauthResult) error {
+	r.accountsMu.Lock()
+	defer r.accountsMu.Unlock()
+	records, err := readAccounts(r.configPath)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(records, func(a accountRecord) bool { return a.ID == id })
+	if i < 0 {
+		return refuse(http.StatusNotFound, "not_found", "the account was removed while it was being signed in again")
+	}
+	record := records[i]
+	if record.Fingerprint != "" && record.Fingerprint != credential.fingerprint {
+		return fail("BEE-OAUTH-OTHER-ACCOUNT", "the browser signed in to "+maskEmail(credential.email))
+	}
+	directory := importDirectory(r.configPath, id)
+	_, statErr := os.Stat(directory)
+	created := errors.Is(statErr, os.ErrNotExist)
+	undo := func() {
+		if created {
+			os.RemoveAll(directory)
+		}
+	}
+	found, err := r.keepSignIn(id, record.Platform, credential)
+	if err != nil {
+		undo()
+		return err
+	}
+	sub, setting := accountSource(record.Platform, found, r.egress.ConnectProxy)
+	if err := sub.validate(); err != nil {
+		undo()
+		return err
+	}
+	sub.useStateDirectory(filepath.Dir(r.configPath))
+	if err := addEgressSource(ctx, defaultEgressPath(r.configPath), record.Platform, setting); err != nil {
+		undo()
+		return err
+	}
+	records[i].Source, records[i].Email, records[i].Plan, records[i].Fingerprint = accountSourceOAuth, credential.email, credential.plan, credential.fingerprint
+	if err := writeAccounts(r.configPath, records); err != nil {
+		return err
+	}
+	// The source restarts on the new sign-in, which may live elsewhere now.
+	r.egress.sources().remove(sourceName(record.Platform))
+	r.startSources(record.Platform, sub)
+	slog.Info("account signed in again", "module", "accounts", "platform", record.Platform, "previous_source", record.Source, "email", maskEmail(credential.email))
+	r.status.publish(controlEvent{Name: "accounts", Data: map[string]string{"signed_in": id}})
+	return nil
 }
 
 // refreshAccountIdentity keeps an account's record in step with the sign-in

@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../app/App";
 import { parseLine } from "../screens/Logs";
-import { claude, codex, fakeShell, overview, platform, snapshot } from "./fakeShell";
+import { claude, codex, earningsAnswer, fakeShell, overview, platform, refuse, snapshot } from "./fakeShell";
+import { clock } from "../lib/stats";
 import type { Settings, Snapshot } from "../lib/bee";
 
 function show(first: Snapshot, settings: Partial<Settings> = {}) {
@@ -44,6 +45,124 @@ describe("the dashboard", () => {
     await screen.findByRole("heading", { name: "仪表盘" });
     const main = screen.getByRole("main");
     expect(await within(main).findByText("正在连接 TokHive")).toBeInTheDocument();
+  });
+});
+
+describe("the dashboard's figures", () => {
+  const statsCalls = (shell: ReturnType<typeof show>, kind: string) => shell.calls.filter((c) => c.path.startsWith(`/v1/stats/${kind}`)).map((c) => c.path);
+
+  it("shows the account's earnings, where they came from and the shared tokens", async () => {
+    const shell = show(snapshot());
+    const earnings = await screen.findByRole("region", { name: "收益" });
+    expect(await within(earnings).findByTestId("earnings-total")).toHaveTextContent(/^78\.25\s*USDT$/);
+    expect(within(earnings).getByTestId("earnings-month")).toHaveTextContent(/^73\.12\s*USDT$/);
+    expect(within(earnings).getByText("TokHive 账号合计")).toBeInTheDocument();
+    const trend = screen.getByRole("region", { name: "收益趋势" });
+    expect(within(trend).getByText("收益来源 · 按订阅类型 · 近 7 天")).toBeInTheDocument();
+    for (const [name, amount] of [["OpenAI Pro", "35.00 USDT"], ["Claude Max", "15.00 USDT"], ["Claude API", "2.50 USDT"]]) {
+      expect(within(trend).getByText(name).parentElement).toHaveTextContent(amount);
+    }
+    expect(within(trend).getByRole("img", { name: /收益趋势柱状图，近 7 天合计 52\.51 USDT/ })).toBeInTheDocument();
+    // Only the highest and the latest bar carry their amount.
+    expect(within(trend).getByText("30.31")).toBeInTheDocument();
+    expect(within(trend).getByText("0.96")).toBeInTheDocument();
+    expect(within(trend).queryByText("8.10")).toBeNull();
+
+    const tokens = screen.getByRole("region", { name: "Token 共享趋势" });
+    expect(within(tokens).getByText("10.2M")).toHaveAttribute("title", "10,150,000");
+    expect(within(tokens).getByText("800K")).toBeInTheDocument();
+    expect(within(tokens).getByText("9M")).toBeInTheDocument();
+    // 9M read of 9.85M input.
+    expect(within(tokens).getByText("91.4%")).toBeInTheDocument();
+    expect(screen.getByText(`更新于 ${clock("2026-11-30T06:32:00Z")}`)).toBeInTheDocument();
+    // The ranges the page opens with, in this computer's time zone.
+    const zone = encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    expect(statsCalls(shell, "earnings")).toEqual([`/v1/stats/earnings?range=7d&tz=${zone}`]);
+    expect(statsCalls(shell, "tokens")).toEqual([`/v1/stats/tokens?range=24h&tz=${zone}`]);
+  });
+
+  it("switches each chart's range on its own", async () => {
+    const shell = show(snapshot());
+    const trend = await screen.findByRole("region", { name: "收益趋势" });
+    await userEvent.click(within(trend).getByRole("radio", { name: "近 30 天" }));
+    await waitFor(() => expect(statsCalls(shell, "earnings").at(-1)).toMatch(/range=30d/));
+    expect(await within(trend).findByText("收益来源 · 按订阅类型 · 近 30 天")).toBeInTheDocument();
+    await userEvent.click(within(trend).getByRole("radio", { name: "今日" }));
+    await waitFor(() => expect(statsCalls(shell, "earnings").at(-1)).toMatch(/range=today/));
+    const tokens = screen.getByRole("region", { name: "Token 共享趋势" });
+    await userEvent.click(within(tokens).getByRole("radio", { name: "7 天" }));
+    await waitFor(() => expect(statsCalls(shell, "tokens").at(-1)).toMatch(/range=7d/));
+    expect(statsCalls(shell, "tokens")).toHaveLength(2);
+  });
+
+  it("hides a token line from the legend, but never the last one", async () => {
+    show(snapshot());
+    const tokens = await screen.findByRole("region", { name: "Token 共享趋势" });
+    const read = await within(tokens).findByRole("button", { name: "缓存读取" });
+    await userEvent.click(read);
+    expect(read).toHaveAttribute("aria-pressed", "false");
+    for (const name of ["输入", "输出", "缓存写入"]) await userEvent.click(within(tokens).getByRole("button", { name }));
+    expect(within(tokens).getAllByRole("button", { pressed: true })).toHaveLength(1);
+  });
+
+  it("keeps the last figures when Bee cannot update them, and says so", async () => {
+    const shell = fakeShell(snapshot());
+    shell.answer((_method, path) => {
+      if (path.startsWith("/v1/stats/earnings")) return { ...earningsAnswer(), stale: true, fetched_at: "2026-11-30T06:05:00Z", problem: { code: "BEE-HIVE-UNREACHABLE", message: "" } };
+      return undefined;
+    });
+    render(<App shell={shell} />);
+    expect(await screen.findByText(`暂时无法更新 · 显示 ${clock("2026-11-30T06:05:00Z")} 的数据`)).toBeInTheDocument();
+    expect(screen.getByTestId("earnings-total")).toHaveTextContent(/^78\.25\s*USDT$/);
+  });
+
+  it("never shows zeros it does not have", async () => {
+    const shell = fakeShell(snapshot());
+    shell.answer((_method, path) => (path.startsWith("/v1/stats/") ? refuse(502, "BEE-HIVE-UNREACHABLE") : undefined));
+    render(<App shell={shell} />);
+    const trend = await screen.findByRole("region", { name: "收益趋势" });
+    expect(await within(trend).findByText("还没有拿到数据")).toBeInTheDocument();
+    expect(within(trend).getByText("无法连接 TokHive")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "收益" })).not.toHaveTextContent(/0\.00/);
+    expect(within(screen.getByRole("region", { name: "Token 共享趋势" })).getByText("还没有拿到数据")).toBeInTheDocument();
+  });
+
+  it("links to the web when the Hive is too old to give figures", async () => {
+    const shell = fakeShell(snapshot());
+    shell.answer((_method, path) => (path.startsWith("/v1/stats/") ? refuse(404, "BEE-STATS-UNSUPPORTED") : undefined));
+    render(<App shell={shell} />);
+    // Earnings and tokens each show only the way to the web.
+    const links = await screen.findAllByRole("button", { name: "在网页查看收益 ↗" });
+    expect(links).toHaveLength(2);
+    expect(screen.queryByRole("region", { name: "收益趋势" })).toBeNull();
+    await userEvent.click(links[0]);
+    expect(shell.openUrl).toHaveBeenCalledWith("https://console.tokhive.ai/earnings");
+  });
+
+  it("asks again on ⌘R and from the refresh button", async () => {
+    const shell = show(snapshot());
+    await screen.findByTestId("earnings-total");
+    act(() => shell.menu("refresh"));
+    await waitFor(() => expect(statsCalls(shell, "earnings")).toHaveLength(2));
+    await userEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() => expect(statsCalls(shell, "tokens")).toHaveLength(3));
+  });
+
+  it("names the TokHive server unless it is the production one", async () => {
+    show(snapshot({ overview: overview({ hive: "https://dev.tokhive.ai" }) }));
+    await screen.findByRole("heading", { name: "仪表盘" });
+    expect(await within(screen.getByRole("main")).findByText("dev.tokhive.ai")).toBeInTheDocument();
+  });
+
+  it("shows hours for today, with an empty bucket as an empty bar", async () => {
+    const shell = fakeShell(snapshot());
+    shell.answer((_method, path) => (path.includes("range=today") ? earningsAnswer("today", {}, [0, 0.004]) : undefined));
+    render(<App shell={shell} />);
+    const trend = await screen.findByRole("region", { name: "收益趋势" });
+    await userEvent.click(within(trend).getByRole("radio", { name: "今日" }));
+    expect(await within(trend).findByText("00:00")).toBeInTheDocument();
+    // Less than a cent shows as such, not as zero.
+    expect(within(trend).getByRole("img", { name: /今日合计 < 0\.01 USDT/ })).toBeInTheDocument();
   });
 });
 

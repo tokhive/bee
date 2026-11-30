@@ -39,6 +39,15 @@
   --info-bg: #e5eef8;
   --bar: #3b3d41;
   --bar-track: #ebebe6;
+  /* Charts: earnings is one series (light: deep olive; dark: Volt); the four
+     token series are told apart in both modes and under colour-vision
+     deficiency, and the legend names them. */
+  --earn: #7a9e00;
+  --earn-hover: #5f7c00;
+  --s1: #2a78d6;
+  --s2: #eb6834;
+  --s3: #1baf7a;
+  --s4: #6250d6;
   --overlay: rgba(20, 21, 23, 0.32);
   --shadow: 0 24px 64px rgba(20, 21, 23, 0.2), 0 2px 8px rgba(20, 21, 23, 0.08);
   color-scheme: light;
@@ -77,6 +86,12 @@
   --info-bg: #1a2a3c;
   --bar: #d4d5d0;
   --bar-track: #2a2c30;
+  --earn: #c8f031;
+  --earn-hover: #e0ff7a;
+  --s1: #3987e5;
+  --s2: #d95926;
+  --s3: #199e70;
+  --s4: #9085e9;
   --overlay: rgba(0, 0, 0, 0.5);
   --shadow: 0 24px 64px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.3);
   color-scheme: dark;
@@ -115,6 +130,12 @@
   --info-bg: #1a2a3c;
   --bar: #d4d5d0;
   --bar-track: #2a2c30;
+  --earn: #c8f031;
+  --earn-hover: #e0ff7a;
+  --s1: #3987e5;
+  --s2: #d95926;
+  --s3: #199e70;
+  --s4: #9085e9;
   --overlay: rgba(0, 0, 0, 0.5);
   --shadow: 0 24px 64px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.3);
   color-scheme: dark;
@@ -151,6 +172,12 @@
   --color-info-bg: var(--info-bg);
   --color-bar: var(--bar);
   --color-bar-track: var(--bar-track);
+  --color-earn: var(--earn);
+  --color-earn-hover: var(--earn-hover);
+  --color-s1: var(--s1);
+  --color-s2: var(--s2);
+  --color-s3: var(--s3);
+  --color-s4: var(--s4);
   --color-overlay: var(--overlay);
   --shadow-pop: var(--shadow);
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;

@@ -367,7 +367,7 @@ describe("settings, about and quitting", () => {
 
   it("opens earnings on the web", async () => {
     const shell = show(snapshot());
-    await userEvent.click(await screen.findByRole("button", { name: "在网页查看收益 ↗" }));
+    await userEvent.click(await screen.findByRole("button", { name: "查看明细 ↗" }));
     expect(shell.openUrl).toHaveBeenCalledWith("https://console.tokhive.ai/earnings");
   });
 });

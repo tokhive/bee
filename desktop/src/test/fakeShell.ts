@@ -3,6 +3,7 @@
 // GET /v1/explanations (regenerate it from the mock Bee when the catalog
 // changes: curl --unix-socket <dir>/control/bee.sock http://bee/v1/explanations).
 import { vi } from "vitest";
+import type { Earnings, StatsAnswer, Tokens } from "../lib/stats";
 import { BeeError, type Account, type LogTail, type MenuAction, type Network, type Overview, type PlatformState, type Settings, type Shell, type SharingState, type Snapshot, type UpdateState } from "../lib/bee";
 import catalog from "./explanations.json";
 
@@ -84,6 +85,75 @@ export function snapshot(change: Partial<Snapshot> = {}): Snapshot {
   };
 }
 
+/** Local bucket names, as Hive gives them: "2026-11-21T00:00". */
+function bucketKey(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:00`;
+}
+
+/** Bee's answer for the earnings in range: amounts[i] for the i-th bucket, oldest first. */
+export function earningsAnswer(range: Earnings["range"] = "7d", change: Partial<Earnings> = {}, amounts?: number[]): StatsAnswer<Earnings> {
+  const now = new Date();
+  const hourly = range === "today";
+  const n = hourly ? now.getHours() + 1 : range === "7d" ? 7 : 30;
+  const values = amounts ?? Array.from({ length: n }, (_, i) => [8.1, 8.05, 30.31, 3.12, 1.05, 0.92, 0.96][i % 7]);
+  const series = Array.from({ length: n }, (_, i) => {
+    const d = new Date(now);
+    if (hourly) d.setHours(i, 0, 0, 0);
+    else {
+      d.setHours(0, 0, 0, 0);
+      d.setDate(d.getDate() - (n - 1 - i));
+    }
+    return { at: bucketKey(d), amount: (values[i] ?? 0).toFixed(9) };
+  });
+  return {
+    stats: {
+      generated_at: now.toISOString(),
+      currency: "USDT",
+      total: "78.250000000",
+      month: "73.120000000",
+      range,
+      bucket: hourly ? "hour" : "day",
+      series,
+      sources: [
+        { platform: "openai", plan: "pro", supply: "subscription", label: "OpenAI Pro", amount: "35.000000000" },
+        { platform: "claude", plan: "max", supply: "subscription", label: "Claude Max", amount: "15.000000000" },
+        { platform: "claude", plan: "", supply: "api", label: "Claude API", amount: "2.500000000" },
+      ],
+      ...change,
+    },
+    fetched_at: "2026-11-30T06:32:00Z",
+    stale: false,
+  };
+}
+
+export function tokensAnswer(range: Tokens["range"] = "24h", change: Partial<Tokens> = {}): StatsAnswer<Tokens> {
+  const now = new Date();
+  const hourly = range === "24h";
+  const n = hourly ? 24 : range === "7d" ? 7 : 30;
+  const series = Array.from({ length: n }, (_, i) => {
+    const d = new Date(now);
+    if (hourly) d.setHours(d.getHours() - (n - 1 - i), 0, 0, 0);
+    else {
+      d.setHours(0, 0, 0, 0);
+      d.setDate(d.getDate() - (n - 1 - i));
+    }
+    return { at: bucketKey(d), input: 1000 * (i + 1), output: 300, cache_creation: 50, cache_read: 9000 };
+  });
+  return {
+    stats: {
+      generated_at: now.toISOString(),
+      range,
+      bucket: hourly ? "hour" : "day",
+      totals: { input: 800_000, output: 300_000, cache_creation: 50_000, cache_read: 9_000_000, requests: 420 },
+      series,
+      ...change,
+    },
+    fetched_at: "2026-11-30T06:32:00Z",
+    stale: false,
+  };
+}
+
 export const noProxy: Network = { connect_proxy: "", active_proxy: "", source: "", editable: true, env_override: false, restart_required: false };
 
 type Handler = (method: string, path: string, body: unknown) => unknown;
@@ -130,6 +200,11 @@ export function fakeShell(first: Snapshot, settings: Partial<Settings> = {}): Fa
       // A test that answers nothing about it sees a Bee with no proxy.
       const answered = handler(method, path, body);
       if (method === "GET" && path === "/v1/network" && typeof (answered as Partial<Network> | undefined)?.connect_proxy !== "string") return noProxy;
+      // ...and a dashboard with figures.
+      const stats = /^\/v1\/stats\/(earnings|tokens)\?range=([a-z0-9]+)/.exec(path);
+      if (method === "GET" && stats && !(answered as Partial<StatsAnswer<unknown>> | undefined)?.stats) {
+        return stats[1] === "earnings" ? earningsAnswer(stats[2] as Earnings["range"]) : tokensAnswer(stats[2] as Tokens["range"]);
+      }
       return answered;
     }) as Shell["request"],
     getSettings: vi.fn(async () => current),

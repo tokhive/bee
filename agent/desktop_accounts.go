@@ -145,6 +145,12 @@ func (r *desktopRunner) detect(ctx context.Context, platform string) accountDete
 			found.Problem = problemOf(fail("BEE-CLAUDE-EXPIRED", "the Claude Code access token has expired"))
 			return found
 		}
+		// Claude Code renews its sign-in only while someone uses it, so a
+		// desktop account would go offline whenever Claude Code sits
+		// unopened. Bee renews it instead, under Claude Code's own locks;
+		// Claude Code rereads the store and keeps working. The command-line
+		// Bee keeps the configured choice.
+		source.Refresh = true
 		found.Available, found.claude, found.Plan = true, source, credential.plan
 		if identity, err := r.claudeProfile(ctx, credential); err == nil {
 			found.Email, found.Fingerprint = identity.email, identity.fingerprint()

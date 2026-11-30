@@ -576,7 +576,7 @@ function RemoveDialog({ account, open, onOpenChange }: { account: Account; open:
         <DialogTitle>{t.remove.title(names.name)}</DialogTitle>
         <p className="m-0 text-[13.5px]">{account.email ? t.remove.what(maskEmail(account.email)) : t.remove.whatNoEmail}</p>
         <p className="m-0 text-[13.5px]">{what}</p>
-        <p className="m-0 text-xs text-muted">{t.remove.owned}</p>
+        <p className="m-0 text-xs text-muted">{t.remove.released}</p>
         {error && (
           <div role="alert" className="flex items-center gap-2 rounded-md bg-bad-bg px-2.5 py-1.5 text-[12.5px] text-bad">
             <span aria-hidden="true">⛔</span>

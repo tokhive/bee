@@ -2,6 +2,7 @@ package bee
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -506,9 +507,12 @@ func readImportFile(path string) ([]byte, error) {
 	return raw, nil
 }
 
-// removeAccount stops sharing an account and forgets it. On a live connection
-// the platform is paused in Hive first and its streams are given time to
-// finish, so no buyer request is cut off.
+// removeAccount stops sharing an account and forgets it, here and in Hive.
+// On a live connection the platform is paused in Hive first and its streams
+// are given time to finish, so no buyer request is cut off. Hive then forgets
+// the account and releases its ownership, so the Provider's pages no longer
+// show it and anyone may register it again. Until Hive confirms that, the
+// account stays, and removing it again retries.
 func (r *desktopRunner) removeAccount(ctx context.Context, id string) error {
 	r.accountsMu.Lock()
 	defer r.accountsMu.Unlock()
@@ -542,7 +546,18 @@ func (r *desktopRunner) removeAccount(ctx context.Context, id string) error {
 			slog.Warn("removing account with streams still open", "module", "accounts", "platform", record.Platform, "streams", n)
 		}
 	}
+	// The source stops first, so it cannot register the account again
+	// between Hive forgetting it and the account's files going.
 	r.egress.sources().remove(sourceName(record.Platform))
+	if binding == bindingPaired && supplyPlatform(record.Platform) {
+		err := removePlatformAccount(ctx, r.client, state, record.Platform)
+		if errors.Is(err, errAccountRemovalUnsupported) {
+			slog.Warn("Hive keeps the removed account: it does not support removing accounts", "module", "accounts", "platform", record.Platform)
+		} else if err != nil {
+			r.restartSource(ctx, record.Platform)
+			return refuse(http.StatusBadGateway, "removal_unconfirmed", err.Error())
+		}
+	}
 	if err := removeEgressSource(ctx, defaultEgressPath(r.configPath), record.Platform); err != nil {
 		return err
 	}
@@ -557,6 +572,25 @@ func (r *desktopRunner) removeAccount(ctx context.Context, id string) error {
 	slog.Info("account removed", "module", "accounts", "platform", record.Platform)
 	r.status.publish(controlEvent{Name: "accounts", Data: map[string]string{"removed": record.ID}})
 	return nil
+}
+
+// restartSource runs platform's source again from the egress configuration,
+// after a removal that did not go through stopped it.
+func (r *desktopRunner) restartSource(ctx context.Context, platform string) {
+	sub, err := readEgress(ctx, defaultEgressPath(r.configPath))
+	if err != nil {
+		slog.Warn("account source not restarted", "module", "accounts", "platform", platform, "error", err.Error())
+		return
+	}
+	for _, source := range sub.fileSources() {
+		if source.name != sourceName(platform) {
+			continue
+		}
+		source.targets = sub.Targets
+		if err := r.egress.sources().add(source); err != nil {
+			slog.Warn("account source not restarted", "module", "accounts", "platform", platform, "error", err.Error())
+		}
+	}
 }
 
 // confirmAccount accepts the account an official client switched to.

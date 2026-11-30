@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -49,13 +50,22 @@ type accountsHive struct {
 	mu        sync.Mutex
 	calls     []string
 	pauseFail bool
-	account   beewire.PlatformAccount
+	// removal answers Bee's request to forget an account: 0 is success.
+	removal int
+	account beewire.PlatformAccount
 }
 
 func (h *accountsHive) record(call string) {
 	h.mu.Lock()
 	h.calls = append(h.calls, call)
 	h.mu.Unlock()
+}
+
+// recorded is every call so far, in order.
+func (h *accountsHive) recorded() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.calls)
 }
 
 func (h *accountsHive) called(call string) bool {
@@ -90,6 +100,16 @@ func newAccountsHive(t *testing.T) *accountsHive {
 			h.mu.Unlock()
 			account.Platform = platform
 			json.NewEncoder(w).Encode(account)
+		case r.Method == "DELETE" && len(parts) == 2 && parts[1] == "account":
+			h.record("DELETE " + platform)
+			h.mu.Lock()
+			removal := h.removal
+			h.mu.Unlock()
+			if removal != 0 {
+				http.Error(w, `{"error":{"code":"unavailable"}}`, removal)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]string{"status": "removed"})
 		case r.Method == "POST" && len(parts) == 3 && parts[2] == "confirm":
 			var input map[string]string
 			json.NewDecoder(r.Body).Decode(&input)
@@ -227,6 +247,9 @@ func TestImportClaudeAccountAndRemoveIt(t *testing.T) {
 	if !hive.called("PUT claude paused=true") {
 		t.Fatal("platform not paused before removal")
 	}
+	if calls := hive.recorded(); len(calls) < 2 || calls[len(calls)-2] != "PUT claude paused=true" || calls[len(calls)-1] != "DELETE claude" {
+		t.Fatalf("Hive not asked to forget the account after pausing it: %v", calls)
+	}
 	if r.egress.allowed("api.anthropic.com:443") || len(r.egress.sources().names()) != 0 {
 		t.Fatal("removed account still running")
 	}
@@ -266,6 +289,57 @@ func TestRemoveAccountKeepsItWhenHiveCannotPause(t *testing.T) {
 	r.status.setConnection(connectionDisconnected)
 	if err := r.removeAccount(context.Background(), record.ID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Hive keeping the account would keep showing it and keep anyone else from
+// registering it, so the account stays until Hive confirms it forgot it.
+func TestRemoveAccountKeepsItWhenHiveCannotForgetIt(t *testing.T) {
+	hive := newAccountsHive(t)
+	r := newAccountsRunner(t, hive.URL)
+	file := filepath.Join(t.TempDir(), "auth.json")
+	os.WriteFile(file, codexAuth("codex@example.com", time.Now().Add(time.Hour), "refresh"), 0o644)
+	record, err := r.addAccount(context.Background(), addAccountRequest{Platform: "openai", Source: "import", File: file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hive.mu.Lock()
+	hive.removal = http.StatusServiceUnavailable
+	hive.mu.Unlock()
+	if err := r.removeAccount(context.Background(), record.ID); refusalCode(err) != "removal_unconfirmed" {
+		t.Fatalf("remove: %v", err)
+	}
+	if len(r.accounts()) != 1 || len(r.egress.sources().names()) != 1 || egressFields(t, r)["codex"] == nil {
+		t.Fatal("a failed removal changed the account")
+	}
+	hive.mu.Lock()
+	hive.removal = 0
+	hive.mu.Unlock()
+	if err := r.removeAccount(context.Background(), record.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.accounts()) != 0 || len(r.egress.sources().names()) != 0 {
+		t.Fatal("retried removal left the account")
+	}
+}
+
+// A Hive from before accounts could be removed keeps the account, but
+// removing it from Bee still works.
+func TestRemoveAccountOnHiveWithoutRemoval(t *testing.T) {
+	hive := newAccountsHive(t)
+	hive.removal = http.StatusMethodNotAllowed
+	r := newAccountsRunner(t, hive.URL)
+	file := filepath.Join(t.TempDir(), "auth.json")
+	os.WriteFile(file, codexAuth("codex@example.com", time.Now().Add(time.Hour), "refresh"), 0o644)
+	record, err := r.addAccount(context.Background(), addAccountRequest{Platform: "openai", Source: "import", File: file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.removeAccount(context.Background(), record.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !hive.called("DELETE openai") || len(r.accounts()) != 0 {
+		t.Fatal("account not removed")
 	}
 }
 

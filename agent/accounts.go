@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -116,6 +117,21 @@ func readPlatformAccount(ctx context.Context, state localState, p string) (beewi
 		return account, fmt.Errorf("Hive account platform=%q; expected %q", account.Platform, p)
 	}
 	return account, nil
+}
+
+// errAccountRemovalUnsupported is a Hive too old to forget an account: it
+// answers the removal with 405, as it knows the path only for reading.
+var errAccountRemovalUnsupported = errors.New("Hive does not support removing accounts")
+
+// removePlatformAccount asks Hive to forget the account this Bee shares on
+// platform and release its ownership, so anyone may register it again.
+// Removing an account Hive no longer holds succeeds.
+func removePlatformAccount(ctx context.Context, client *http.Client, state localState, platform string) error {
+	err := callState(ctx, client, state, "/api/bee/platforms/"+platform+"/account", "DELETE", nil, nil)
+	if failure, ok := errors.AsType[*apiFailure](err); ok && failure.Status == http.StatusMethodNotAllowed {
+		return errAccountRemovalUnsupported
+	}
+	return err
 }
 
 func submitAccountConfirmation(ctx context.Context, state localState, platform, fingerprint, confirmationID string) (beewire.PlatformAccount, error) {

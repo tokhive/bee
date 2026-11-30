@@ -71,13 +71,13 @@ const navIcons: Record<Page, React.ReactNode> = {
 /** The left column: the pages, then who is linked and whether Bee is connected. */
 export function Sidebar() {
   const { snapshot, t, shell, settings, updateSettings } = useApp();
-  const { screen, go } = useNav();
+  const { screen, behind, go } = useNav();
   const collapsed = Boolean(settings?.sidebar_collapsed);
   const updateReady = useUpdate(shell).state === "available";
   const connection = useConnection();
   const counts = useAccountCounts();
   const owner = maskEmail(snapshot?.overview?.device?.owner_email);
-  const current = screen.name === "add" ? "accounts" : screen.name;
+  const current = screen.name === "add" ? behind.name : screen.name;
 
   const extra = (page: Page): React.ReactNode => {
     if (page === "accounts" && counts.need) return <i className="ml-auto size-[7px] flex-none rounded-full bg-bad" aria-hidden="true" />;

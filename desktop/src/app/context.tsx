@@ -1,7 +1,7 @@
 // Everything the screens share: the shell, Bee's snapshot, the app's settings,
 // the words to use and Bee's explanations of reason codes.
 import * as React from "react";
-import type { AppInfo, Explanation, Language, Settings, SettingsChange, Shell, Snapshot } from "../lib/bee";
+import type { Account, AppInfo, Explanation, Language, Settings, SettingsChange, Shell, Snapshot } from "../lib/bee";
 import { localize } from "../lib/format";
 import { messages, type Messages } from "../lib/i18n";
 import { accountsOf } from "../lib/model";
@@ -16,7 +16,7 @@ type AppValue = {
   info: AppInfo | null;
   language: Language;
   t: Messages;
-  explain: (code: string | undefined, imported?: boolean) => Explained;
+  explain: (code: string | undefined, source?: Account["source"]) => Explained;
   updateSettings: (change: SettingsChange) => Promise<void>;
   toast: (text: string) => void;
   toastText: string | null;
@@ -105,11 +105,12 @@ export function AppProvider({ shell, children }: { shell: Shell; children: React
   }, [language]);
 
   const explain = React.useCallback(
-    (code: string | undefined, imported = false): Explained => {
+    (code: string | undefined, source?: Account["source"]): Explained => {
       const entry = code ? catalog[code] : undefined;
       if (!entry) return { known: false, title: t.errors.generic, cause: t.errors.generic, fix: t.errors.tryAgain, both: t.errors.tryAgain, category: "error" };
       const cause = localize(entry.cause, language);
-      const fix = localize(imported && entry.fix_import ? entry.fix_import : entry.fix, language);
+      const special = source === "import" ? entry.fix_import : source === "oauth" ? entry.fix_oauth : undefined;
+      const fix = localize(special ?? entry.fix, language);
       return {
         known: true,
         title: localize(entry.title, language),

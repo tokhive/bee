@@ -1,32 +1,98 @@
-// Adding an AI account: choose the platform, then share the official client's
-// sign-in on this computer or import a credential file, then confirm. A
-// Google account is signed in to in the browser instead.
+// Adding an AI account, in two steps: choose the provider, then how. Outside
+// the setup it is a dialog over the page it opened from; in the setup the same
+// steps fill the window. The ways are a browser sign-in Bee keeps itself, the
+// official client's sign-in on this computer, and, folded away, a credential
+// file to import.
 import * as React from "react";
 import { useApp } from "../app/context";
-import { useNav, type AddStep } from "../app/nav";
+import { useNav, type AddStep, type Screen } from "../app/nav";
 import { Button } from "../components/ui/button";
-import { Callout, Kbd, PlatformMark } from "../components/ui/bits";
+import { Callout, PlatformMark } from "../components/ui/bits";
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "../components/ui/dialog";
 import { toBeeError, type Account, type Detection, type PlatformId } from "../lib/bee";
 import { describeError } from "../lib/errors";
 import { localize, maskEmail, planLabel } from "../lib/format";
-import { accountsOf, BROWSER_SIGN_IN, PLATFORMS } from "../lib/model";
+import { accountsOf, PLATFORMS } from "../lib/model";
 import { cn, isMac } from "../lib/utils";
 import { Authorize } from "./Authorize";
-import { BackButton, Flow, FlowTitle, StepLabel } from "./Onboarding";
+import { Flow, FlowTitle, StepLabel } from "./Onboarding";
 
-/** Detection problems that mean "not signed in here", answered with sign-in steps. */
+/** Detection problems that mean "not signed in here". */
 const NOT_SIGNED_IN = ["BEE-SETUP-CODEX-NOT-FOUND", "BEE-CLAUDE-SOURCE", "BEE-CODEX-SOURCE"];
 
 const basename = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
+type Method = "browser" | "local" | "import";
+
+/** The add-account dialog, open while the screen is "add" outside the setup. */
+export function AddDialog({ screen, onClose }: { screen: Extract<Screen, { name: "add" }> | null; onClose: () => void }) {
+  const { t } = useApp();
+  return (
+    <Dialog open={Boolean(screen)} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent
+        className="w-[540px] gap-0 p-0"
+        // A click beside the dialog must not end a sign-in the browser is on.
+        onInteractOutside={(e) => e.preventDefault()}
+      >
+        <DialogClose asChild>
+          <button
+            type="button"
+            aria-label={t.add.close}
+            className="absolute top-3.5 right-3.5 grid size-7 cursor-pointer place-items-center rounded-md border-0 bg-transparent text-muted hover:bg-sunken hover:text-fg"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18" />
+            </svg>
+          </button>
+        </DialogClose>
+        {screen && (
+          <AddAccount key={screen.again?.id ?? screen.replacing?.id ?? "add"} initialStep={screen.step} platform={screen.platform} replacing={screen.replacing} again={screen.again} />
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * One step of adding an account: a dialog's content, or a page of the setup.
+ * The footer holds the step's buttons; center is for a step that only waits or
+ * reports.
+ */
+export function AddPanel({ title, sub, children, footer, center }: { title: string; sub?: React.ReactNode; children?: React.ReactNode; footer?: React.ReactNode; center?: boolean }) {
+  const { t } = useApp();
+  const { onboarding } = useNav();
+  if (onboarding) {
+    return (
+      <Flow center={center}>
+        <StepLabel>{t.step(2)}</StepLabel>
+        <FlowTitle>{title}</FlowTitle>
+        {sub && <p className="m-0 max-w-[62ch] text-muted">{sub}</p>}
+        <div className={cn("flex w-full max-w-[640px] flex-col gap-3", center && "items-center")}>{children}</div>
+        {footer && <div className={cn("flex w-full max-w-[640px] gap-2.5 pt-2", center ? "justify-center" : "mt-auto justify-end")}>{footer}</div>}
+      </Flow>
+    );
+  }
+  return (
+    <div className={cn("flex max-h-[min(640px,calc(100vh-48px))] flex-col gap-4 overflow-auto px-[22px] pt-5 pb-[18px]", center && "items-center text-center")}>
+      <div className={cn("pr-8", center && "px-8")}>
+        <DialogTitle>{title}</DialogTitle>
+        {sub && <div className="mt-0.5 text-[12.5px] text-muted">{sub}</div>}
+      </div>
+      {children}
+      {footer && <div className={cn("flex gap-2", center ? "justify-center" : "justify-end")}>{footer}</div>}
+    </div>
+  );
+}
+
 type Props = { initialStep: AddStep; platform?: PlatformId; replacing?: Account; again?: Account };
 
 export function AddAccount({ initialStep, platform: initialPlatform, replacing: initialReplacing, again }: Props) {
-  const { t, snapshot, shell, explain, language } = useApp();
-  const { go, onboarding } = useNav();
+  const { t, snapshot, shell, explain, language, toast } = useApp();
+  const { go, onboarding, behind } = useNav();
   const [step, setStep] = React.useState<AddStep>(initialPlatform ? initialStep : "platform");
   const [platform, setPlatform] = React.useState<PlatformId | undefined>(initialPlatform);
-  const [method, setMethod] = React.useState<"local" | "import">(initialStep === "import" ? "import" : "local");
+  // Chosen by the person; until then the best way the detection allows.
+  const [chosen, setChosen] = React.useState<Method | null>(initialStep === "import" ? "import" : null);
   const [detection, setDetection] = React.useState<Detection | "loading" | null>(null);
   const [file, setFile] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -34,9 +100,10 @@ export function AddAccount({ initialStep, platform: initialPlatform, replacing: 
   const [replacing, setReplacing] = React.useState<Account | undefined>(initialReplacing);
   const accounts = accountsOf(snapshot?.overview ?? null);
   const names = platform ? t.platforms[platform] : null;
+  const google = platform === "google";
 
   const detect = React.useCallback(async () => {
-    if (!platform) return;
+    if (!platform || platform === "google") return;
     setDetection("loading");
     try {
       setDetection(await shell.request<Detection>("GET", `/v1/platforms/${platform}/login`));
@@ -47,39 +114,42 @@ export function AddAccount({ initialStep, platform: initialPlatform, replacing: 
   }, [shell, platform]);
 
   React.useEffect(() => {
-    if (step === "method" && method === "local" && detection === null) detect();
-  }, [step, method, detection, detect]);
+    if ((step === "method" || step === "import") && detection === null) detect();
+  }, [step, detection, detect]);
 
-  // A file dropped on the window while importing.
+  // A file dropped on the window while choosing how.
   React.useEffect(() => {
-    if (step !== "import") return;
+    if ((step !== "method" && step !== "import") || google) return;
     return shell.onFileDrop((path) => {
       setFile(path);
+      setChosen("import");
       setError(null);
-      setStep("confirm");
     });
-  }, [shell, step]);
+  }, [shell, step, google]);
 
-  const top = (title: string, back?: () => void) => (
-    <>
-      {back && <BackButton onClick={back}>{t.add.back}</BackButton>}
-      {onboarding && <StepLabel>{t.step(2)}</StepLabel>}
-      <FlowTitle>{title}</FlowTitle>
-    </>
-  );
+  const leave = () => go(onboarding ? { name: "done" } : behind);
   const later = onboarding && (
     <Button variant="ghost" onClick={() => go({ name: "done" })}>
       {t.add.later}
     </Button>
   );
-  const leave = () => go({ name: "accounts" });
 
   if (step === "platform" || !platform || !names) {
     return (
-      <Flow>
-        {top(onboarding ? t.add.first : t.add.title, onboarding ? undefined : leave)}
-        <p className="m-0 text-muted">{t.add.pickPlatform}</p>
-        <div className="grid max-w-[720px] grid-cols-3 gap-3">
+      <AddPanel
+        title={onboarding ? t.add.first : t.add.title}
+        sub={onboarding ? t.add.pickFirst : t.add.pickPlatform}
+        footer={
+          onboarding ? (
+            later
+          ) : (
+            <Button variant="secondary" onClick={leave}>
+              {t.add.cancel}
+            </Button>
+          )
+        }
+      >
+        <div className="grid grid-cols-3 gap-2.5">
           {PLATFORMS.map((p) => {
             const taken = accounts.some((a) => a.platform === p);
             return (
@@ -88,142 +158,99 @@ export function AddAccount({ initialStep, platform: initialPlatform, replacing: 
                 type="button"
                 aria-disabled={taken}
                 className={cn(
-                  "flex cursor-pointer flex-col gap-1.5 rounded-[10px] border-[1.5px] border-line bg-card p-3.5 text-left hover:border-line-strong",
-                  taken && "cursor-not-allowed bg-sunken opacity-80 hover:border-line",
+                  "flex cursor-pointer flex-col items-start gap-2 rounded-xl border border-line-strong bg-card px-3 py-3.5 text-left hover:border-fg2",
+                  taken && "cursor-not-allowed opacity-55 hover:border-line-strong",
                 )}
                 onClick={() => {
                   if (taken) return;
                   setPlatform(p);
-                  setMethod("local");
+                  setChosen(null);
+                  setFile(null);
+                  setError(null);
                   setDetection(null);
-                  setStep(BROWSER_SIGN_IN.includes(p) ? "authorize" : "method");
+                  setStep("method");
                 }}
               >
-                <span className="flex items-center gap-2 font-semibold">
-                  <PlatformMark platform={p} />
-                  {t.platforms[p].group}
-                </span>
-                <span className="text-[12.5px] text-muted">{t.platforms[p].plans}</span>
-                {taken && <span className="text-[12.5px] text-muted">{t.add.added}</span>}
+                <PlatformMark platform={p} />
+                <span className="font-semibold">{t.platforms[p].group}</span>
+                <span className="text-xs text-muted">{taken ? t.add.added : t.platforms[p].plans}</span>
               </button>
             );
           })}
         </div>
-        <div className="mt-auto flex w-full max-w-[640px] justify-end gap-2.5 pt-2">{later}</div>
-      </Flow>
+      </AddPanel>
     );
   }
 
   if (step === "authorize") {
-    return <Authorize platform={platform} again={again} onBack={again ? leave : () => setStep("platform")} />;
+    return (
+      <Authorize
+        platform={platform}
+        again={again}
+        onBack={again ? leave : () => setStep("method")}
+        onReplace={() => {
+          // The other account replaces the one being shared: a new account now.
+          go({ name: "add", step: "authorize", platform });
+        }}
+      />
+    );
   }
 
-  if (step === "method") {
-    const found = detection && detection !== "loading" && detection.available ? detection : null;
-    const problem = detection && detection !== "loading" && !detection.available ? detection.problem : undefined;
-    const canNext = method === "import" || Boolean(found);
-    let detail: React.ReactNode;
-    if (detection === "loading" || detection === null) {
-      detail = (
-        <div className="mt-0.5 text-[13px] text-muted">
-          <span className="spinner mr-1.5" aria-hidden="true" />
-          {t.add.detecting}
-        </div>
-      );
-    } else if (found) {
-      detail = <div className="mt-0.5 text-[13px] text-good">{t.add.found(names.cli, maskEmail(found.email), planLabel(found.plan))}</div>;
-    } else {
-      const known = problem && !NOT_SIGNED_IN.includes(problem.code) ? explain(problem.code) : null;
-      const reason = problem?.reason ? localize(problem.reason, language) : "";
-      const all = t.add.steps(names.cli, names.login).map((text, i) => ({ text, command: i === 1 }));
-      const steps = reason ? all.slice(1) : all;
-      detail = (
-        <div className="mt-0.5 text-[13px] text-muted">
-          {known ? (
-            <p className="m-0">
-              {known.both}
-            </p>
-          ) : (
-            <>
-              {reason ? t.add.unusable(names.cli, reason) : t.add.notFound(names.cli)}
-              <ol className="mt-1.5 mb-0 list-decimal pl-[18px] text-fg">
-                {/* A sign-in that was found needs signing in again, not installing. */}
-                {steps.map((line, i) => (
-                  <li key={i}>{line.command ? <StepWithCommand line={line.text} command={names.login} /> : line.text}</li>
-                ))}
-              </ol>
-            </>
-          )}
-          <div className="mt-2">
-            <Button variant="secondary" onClick={detect}>
-              {t.add.redetect}
-            </Button>
-          </div>
-        </div>
-      );
+  // How to add it.
+  const found = detection && detection !== "loading" && detection.available ? detection : null;
+  const problem = detection && detection !== "loading" && !detection.available ? detection.problem : undefined;
+  const method: Method = google ? "browser" : (chosen ?? (found ? "local" : "browser"));
+  const options: Method[] = google ? ["browser"] : found ? ["local", "browser"] : ["browser", "local"];
+
+  let localDetail: React.ReactNode;
+  if (detection === null || detection === "loading") {
+    localDetail = (
+      <span className="text-[12.5px] text-muted">
+        <span className="spinner mr-1.5" aria-hidden="true" />
+        {t.add.detecting}
+      </span>
+    );
+  } else if (found) {
+    localDetail = (
+      <span className="mt-1 flex items-center gap-1.5 text-[12.5px] text-fg2">
+        <PlatformMark platform={platform} size={20} />
+        {t.add.found(maskEmail(found.email), planLabel(found.plan))}
+      </span>
+    );
+  } else {
+    const known = problem && !NOT_SIGNED_IN.includes(problem.code) ? explain(problem.code) : null;
+    const reason = problem?.reason ? localize(problem.reason, language) : "";
+    localDetail = (
+      <span className="mt-1 block text-[12.5px] text-muted">
+        {known ? known.both : reason ? t.add.unusable(names.cli, reason) : t.add.notFound(names.cli, names.login)}{" "}
+        <button
+          type="button"
+          className="cursor-pointer border-0 bg-transparent p-0 text-[12.5px] text-fg underline underline-offset-2"
+          onClick={(e) => {
+            e.stopPropagation();
+            detect();
+          }}
+        >
+          {t.add.redetect}
+        </button>
+      </span>
+    );
+  }
+
+  const choose = async () => {
+    const picked = await shell.pickFile(t.add.chooseTitle(names.file));
+    if (picked) {
+      setFile(picked);
+      setChosen("import");
+      setError(null);
     }
-    return (
-      <Flow>
-        {top(t.add.platformTitle(names.name), replacing ? leave : () => setStep("platform"))}
-        <div role="radiogroup" aria-label={t.add.platformTitle(names.name)} className="flex flex-col gap-3">
-          <Option checked={method === "local"} onSelect={() => setMethod("local")} label={t.add.local}>
-            {method === "local" && detail}
-          </Option>
-          <Option checked={method === "import"} onSelect={() => setMethod("import")} label={t.add.import}>
-            <div className="mt-0.5 text-[13px] text-muted">{t.add.importHint}</div>
-          </Option>
-        </div>
-        {isMac && platform === "claude" && method === "local" && <Callout tone="info">{t.add.keychain}</Callout>}
-        <div className="mt-auto flex w-full max-w-[640px] justify-end gap-2.5 pt-2">
-          {later}
-          <Button disabled={!canNext} onClick={() => (method === "local" ? setStep("confirm") : setStep("import"))}>
-            {t.add.next}
-          </Button>
-        </div>
-      </Flow>
-    );
-  }
+  };
 
-  if (step === "import") {
-    const choose = async () => {
-      const picked = await shell.pickFile(t.add.chooseTitle(names.file));
-      if (picked) {
-        setFile(picked);
-        setError(null);
-        setStep("confirm");
-      }
-    };
-    return (
-      <Flow>
-        {top(t.add.importTitle(names.name), replacing ? leave : () => setStep("method"))}
-        <div className="flex max-w-[640px] flex-col items-center gap-2 rounded-[10px] border-[1.5px] border-dashed border-line-strong p-[26px] text-center">
-          <div>{t.add.drop(names.file)}</div>
-          <Button variant="secondary" onClick={choose} autoFocus>
-            {t.add.choose}
-          </Button>
-        </div>
-        {error && (
-          <Callout tone="bad" role="alert">
-            {error}
-          </Callout>
-        )}
-        <details className="max-w-[640px] text-[13px]" open>
-          <summary className="cursor-pointer text-muted">{t.add.where}</summary>
-          <ul className="mt-1.5 mb-0 list-disc pl-[18px] text-muted">
-            {(platform === "claude" ? t.add.whereClaude : t.add.whereCodex).map((line) => (
-              <li key={line}>{line}</li>
-            ))}
-          </ul>
-        </details>
-        <Callout tone="warn">{t.add.mayDrop}</Callout>
-        <div className="mt-auto flex w-full max-w-[640px] justify-end gap-2.5 pt-2">{later}</div>
-      </Flow>
-    );
-  }
-
-  // Confirm.
-  const found = method === "local" && detection && detection !== "loading" && detection.available ? detection : null;
   const submit = async () => {
+    if (method === "browser") {
+      setStep("authorize");
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
@@ -233,84 +260,154 @@ export function AddAccount({ initialStep, platform: initialPlatform, replacing: 
       }
       await shell.request("POST", "/v1/accounts", method === "import" ? { platform, source: "import", file } : { platform, source: "local" });
       if (onboarding) go({ name: "done" });
-      else go({ name: "accounts" });
+      else {
+        toast(t.add.addedToast(names.name));
+        go({ name: "accounts" });
+      }
     } catch (err) {
       const e = toBeeError(err);
       const known = explain(e.code);
       const text = known.known ? known.both : describeError(err, explain, t).text;
-      if (method === "import") {
-        setError(`${file ? basename(file) : ""} · ${text}`);
-        setStep("import");
-      } else setError(text);
+      setError(method === "import" && file ? `${basename(file)} · ${text}` : text);
     } finally {
       setSubmitting(false);
     }
   };
+
+  const ready = method === "browser" || (method === "local" && Boolean(found)) || (method === "import" && Boolean(file));
+  const label = submitting ? t.add.submitting : method === "browser" ? t.add.submitBrowser : method === "import" ? t.add.submitImport : t.add.submitLocal;
   return (
-    <Flow>
-      {top(t.add.confirm, () => setStep(method === "import" ? "import" : "method"))}
-      <div className="flex max-w-[640px] items-center gap-3 rounded-[10px] border border-line px-4 py-3.5">
-        <PlatformMark platform={platform} />
-        <div className="min-w-0">
-          <div className="font-semibold">
-            {names.name}
-            {found?.plan && <small className="ml-1 text-[13px] font-medium text-muted">{planLabel(found.plan)}</small>}
-          </div>
-          <div className="flex flex-wrap gap-x-2.5 text-[12.5px] text-muted">
-            {found?.email && <span>{maskEmail(found.email)}</span>}
-            {method === "import" && file && <span className="font-mono text-xs">{basename(file)}</span>}
-            <span>{method === "local" ? t.card.local : t.card.import}</span>
-          </div>
-        </div>
+    <AddPanel
+      title={t.add.platformTitle(names.name)}
+      // The setup counts its own steps.
+      sub={onboarding ? undefined : t.add.pickMethod}
+      footer={
+        <>
+          {later}
+          {!replacing && !again && (
+            <Button variant="ghost" onClick={() => setStep("platform")} disabled={submitting} className="mr-auto">
+              {t.add.back}
+            </Button>
+          )}
+          <Button onClick={submit} busy={submitting} disabled={!ready} autoFocus>
+            {method === "browser" && <GlobeIcon />}
+            {label}
+          </Button>
+        </>
+      }
+    >
+      <div role="radiogroup" aria-label={t.add.platformTitle(names.name)} className="flex flex-col gap-2">
+        {options.map((option) =>
+          option === "browser" ? (
+            <Option key="browser" checked={method === "browser"} onSelect={() => setChosen("browser")} label={t.add.browser} tag={google ? undefined : t.add.recommended}>
+              <span className="block text-[12.5px] text-muted">{google ? t.add.googleHint : t.add.browserHint(names.cli)}</span>
+            </Option>
+          ) : (
+            <Option key="local" checked={method === "local"} disabled={!found} onSelect={() => setChosen("local")} label={t.add.local} tag={found ? t.add.detected : undefined}>
+              <span className="block text-[12.5px] text-muted">{t.add.localHint(names.cli)}</span>
+              {localDetail}
+            </Option>
+          ),
+        )}
       </div>
-      <p className="m-0 max-w-[62ch]">{t.add.confirmText}</p>
-      {method === "import" && <p className="m-0 max-w-[62ch] text-[13px] text-muted">{t.add.importConfirm}</p>}
+      {isMac && platform === "claude" && method === "local" && <Callout tone="info">{t.add.keychain}</Callout>}
+      {!google && (
+        <details className="group rounded-xl border border-line px-3.5 py-2.5 text-[13px]" open={initialStep === "import" || method === "import" || undefined}>
+          <summary className="cursor-pointer text-muted select-none group-open:mb-2">{t.add.other}</summary>
+          <Callout tone="warn">{t.add.mayDrop(names.cli)}</Callout>
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            <Button variant="secondary" size="sm" onClick={choose}>
+              {file ? t.add.change : t.add.choose(names.file)}
+            </Button>
+            {file ? (
+              <button
+                type="button"
+                role="radio"
+                aria-checked={method === "import"}
+                onClick={() => setChosen("import")}
+                className={cn("cursor-pointer rounded-md border border-line bg-transparent px-2 py-0.5 font-mono text-xs text-fg", method === "import" && "border-fg")}
+              >
+                {t.add.importChosen(basename(file))}
+              </button>
+            ) : (
+              <span className="text-xs text-muted">{t.add.drop}</span>
+            )}
+          </div>
+          <ul className="mt-2 mb-0 list-disc pl-[18px] text-xs text-muted">
+            <li className="list-none -ml-[18px] text-fg2">{t.add.where}</li>
+            {(platform === "claude" ? t.add.whereClaude : t.add.whereCodex).map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </details>
+      )}
       {error && (
         <Callout tone="bad" role="alert">
           {error}
         </Callout>
       )}
-      <div className="mt-auto flex w-full max-w-[640px] justify-end gap-2.5 pt-2">
-        <Button variant="secondary" onClick={() => (onboarding ? setStep("method") : leave())} disabled={submitting}>
-          {t.add.cancel}
-        </Button>
-        <Button onClick={submit} busy={submitting} autoFocus>
-          {submitting ? t.add.submitting : t.add.submit}
-        </Button>
-      </div>
-    </Flow>
+    </AddPanel>
   );
 }
 
-function StepWithCommand({ line, command }: { line: string; command: string }) {
-  const at = line.indexOf(command);
-  if (at < 0) return <>{line}</>;
+export function GlobeIcon() {
   return (
-    <>
-      {line.slice(0, at)}
-      <Kbd>{command}</Kbd>
-      {line.slice(at + command.length)}
-    </>
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="mr-1.5">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
+    </svg>
   );
 }
 
-function Option({ checked, onSelect, label, children }: { checked: boolean; onSelect: () => void; label: string; children: React.ReactNode }) {
-  const id = React.useId();
+function Option({
+  checked,
+  disabled,
+  onSelect,
+  label,
+  tag,
+  children,
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  onSelect: () => void;
+  label: string;
+  tag?: string;
+  children: React.ReactNode;
+}) {
   return (
     <div
+      role="radio"
+      aria-checked={checked}
+      aria-disabled={disabled || undefined}
+      aria-label={label}
+      tabIndex={disabled ? -1 : 0}
+      onClick={() => !disabled && onSelect()}
+      onKeyDown={(e) => {
+        if (!disabled && (e.key === " " || e.key === "Enter")) {
+          e.preventDefault();
+          onSelect();
+        }
+      }}
       className={cn(
-        "flex max-w-[640px] cursor-pointer gap-3 rounded-[10px] border-[1.5px] border-line bg-card px-3.5 py-3 text-left",
-        checked && "border-fg bg-card shadow-[0_0_0_1px_var(--fg)]",
+        "flex cursor-pointer gap-3 rounded-xl border border-line-strong bg-card px-3.5 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus",
+        checked && "border-selected shadow-[0_0_0_1px_var(--selected)]",
+        disabled && "cursor-default",
       )}
-      onClick={onSelect}
     >
-      <input id={id} type="radio" name="method" checked={checked} onChange={onSelect} className="mt-1 grid size-4 flex-none cursor-pointer appearance-none place-content-center rounded-full border-[1.5px] border-line-strong bg-page before:size-2 before:rounded-full before:content-[''] checked:border-fg checked:before:bg-fg" />
-      <div>
-        <label htmlFor={id} className="cursor-pointer font-semibold">
+      <span
+        aria-hidden="true"
+        className={cn(
+          "mt-0.5 grid size-4 flex-none place-content-center rounded-full border-[1.5px] border-line-strong",
+          checked && "border-selected before:size-2 before:rounded-full before:bg-selected before:content-['']",
+        )}
+      />
+      <span className="min-w-0 flex-1">
+        <b className={cn("flex items-center gap-2 font-semibold", disabled && "text-muted")}>
           {label}
-        </label>
+          {tag && <span className="rounded-full bg-good-bg px-1.5 py-px text-[11px] font-medium text-good">{tag}</span>}
+        </b>
         {children}
-      </div>
+      </span>
     </div>
   );
 }

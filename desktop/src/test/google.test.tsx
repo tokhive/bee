@@ -69,39 +69,63 @@ describe("a Google account", () => {
     expect(within(row).getByText(/点“重新授权”，在浏览器里重新登录同一个 Google 账号/)).toBeInTheDocument();
     expect(within(row).queryByText(/bee antigravity-login/)).not.toBeInTheDocument();
     await userEvent.click(within(row).getAllByRole("button", { name: "重新授权" })[0]);
+    // Choosing it starts the sign-in at once.
     expect(await screen.findByRole("heading", { name: "重新授权 Google 账号" })).toBeInTheDocument();
-    expect(screen.getByText(/请登录同一个 Google 账号（g\*\*\*@gmail.com）/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "在浏览器中授权" }));
-    expect(shell.calls).toContainEqual({ method: "POST", path: "/v1/platforms/google/authorize", body: { account_id: "acc_google" } });
     expect(await screen.findByText("请在浏览器中完成登录和授权")).toBeInTheDocument();
+    expect(screen.getByText(/请登录同一个账号（g\*\*\*@gmail.com）/)).toBeInTheDocument();
+    expect(shell.calls).toContainEqual({ method: "POST", path: "/v1/platforms/google/authorize", body: { account_id: "acc_google" } });
     expect(shell.openUrl).toHaveBeenCalledWith("https://accounts.google.com/o/oauth2/v2/auth?client_id=x");
     expect(await screen.findByRole("heading", { name: "已重新授权 Google 账号" }, POLLED)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "完成" }));
     expect(await screen.findByRole("heading", { name: "共享账号" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("signing in to another account says so and changes nothing", async () => {
-    await show(
+  it("signing in to another account says so, and can replace the shared one", async () => {
+    let starts = 0;
+    const shell = await show(
       snapshot({
         overview: overview({ accounts: [google] }),
         platforms: { google: platform("action", "antigravity_authorization_rejected") },
       }),
       (method, path) => {
-        if (method === "POST") return pending();
+        if (method === "POST" && path === "/v1/platforms/google/authorize") return pending({ id: `auth_${++starts}` });
         if (method === "GET" && path.endsWith("/auth_1")) return pending({ status: "failed", problem: { code: "BEE-ANTIGRAVITY-OTHER-ACCOUNT", message: "" } });
+        if (method === "GET" && path.endsWith("/auth_2")) return pending({ id: "auth_2" });
+        if (method === "DELETE") return {};
       },
     );
     const row = await screen.findByRole("article", { name: /Google/ });
     await userEvent.click(within(row).getAllByRole("button", { name: "重新授权" })[0]);
-    await userEvent.click(await screen.findByRole("button", { name: "在浏览器中授权" }));
     const alert = await screen.findByRole("alert", {}, POLLED);
     expect(alert).toHaveTextContent("授权没有完成");
     expect(alert).toHaveTextContent("浏览器登录的 Google 账号和正在共享的不是同一个，什么都没有改。");
     expect(screen.getByRole("button", { name: "重新授权" })).toBeInTheDocument();
+    expect(screen.getByText(/替换会先删除正在共享的账号/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "替换为新账号" }));
+    expect(await screen.findByRole("heading", { name: "在浏览器中授权 Google" })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(shell.calls.filter((c) => c.method !== "GET").map((c) => `${c.method} ${c.path} ${JSON.stringify(c.body ?? null)}`)).toEqual([
+        'POST /v1/platforms/google/authorize {"account_id":"acc_google"}',
+        "DELETE /v1/accounts/acc_google null",
+        "POST /v1/platforms/google/authorize {}",
+      ]),
+    );
   });
 });
 
 describe("adding a Google account", () => {
+  async function chooseGoogle() {
+    await userEvent.click(screen.getByRole("button", { name: "+ 添加账号" }));
+    await userEvent.click(await screen.findByRole("button", { name: /^Google/ }));
+    expect(await screen.findByRole("heading", { name: "添加 Google 账号" })).toBeInTheDocument();
+    // The browser is the only way, and there is no file to import.
+    expect(screen.getAllByRole("radio").map((r) => r.getAttribute("aria-label"))).toEqual(["浏览器授权"]);
+    expect(screen.getByText(/不需要安装 Antigravity/)).toBeInTheDocument();
+    expect(screen.queryByText("其他方式：从文件导入")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "在浏览器中授权" }));
+  }
+
   it("is signed in to in the browser; a paste brings the browser's address back", async () => {
     const shell = await show(snapshot(), (method, path, body) => {
       if (method === "POST" && path === "/v1/platforms/google/authorize") return pending({ manual: true });
@@ -111,11 +135,7 @@ describe("adding a Google account", () => {
         return pending({ status: "completed", account_id: "acc_new", email: "h.lin@gmail.com", plan: "ultra" });
       }
     });
-    await userEvent.click(screen.getByRole("button", { name: "+ 添加账号" }));
-    await userEvent.click(await screen.findByRole("button", { name: /^Google/ }));
-    expect(await screen.findByRole("heading", { name: "在浏览器中授权 Google" })).toBeInTheDocument();
-    expect(screen.getByText(/不需要安装 Antigravity/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "在浏览器中授权" }));
+    await chooseGoogle();
     expect(shell.calls).toContainEqual({ method: "POST", path: "/v1/platforms/google/authorize", body: {} });
     // Nothing listens for the browser, so the paste box is open and says why.
     expect(await screen.findByText("在浏览器里完成登录，然后把地址粘贴回来")).toBeInTheDocument();
@@ -137,12 +157,23 @@ describe("adding a Google account", () => {
       if (method === "GET" && path.endsWith("/auth_1")) return pending();
       if (method === "DELETE") return pending({ status: "cancelled" });
     });
-    await userEvent.click(screen.getByRole("button", { name: "+ 添加账号" }));
-    await userEvent.click(await screen.findByRole("button", { name: /^Google/ }));
-    await userEvent.click(await screen.findByRole("button", { name: "在浏览器中授权" }));
+    await chooseGoogle();
     await userEvent.click(await screen.findByRole("button", { name: "取消" }));
     await waitFor(() => expect(shell.calls).toContainEqual({ method: "DELETE", path: "/v1/platforms/google/authorize/auth_1", body: undefined }));
     expect(screen.getByRole("button", { name: "在浏览器中授权" })).toBeInTheDocument();
+  });
+
+  it("closing the dialog while the browser is awaited ends the sign-in too", async () => {
+    const shell = await show(snapshot(), (method, path) => {
+      if (method === "POST") return pending();
+      if (method === "GET" && path.endsWith("/auth_1")) return pending();
+      if (method === "DELETE") return pending({ status: "cancelled" });
+    });
+    await chooseGoogle();
+    await screen.findByText("请在浏览器中完成登录和授权");
+    await userEvent.click(screen.getByRole("button", { name: "关闭" }));
+    await waitFor(() => expect(shell.calls).toContainEqual({ method: "DELETE", path: "/v1/platforms/google/authorize/auth_1", body: undefined }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("an expired sign-in asks to start again", async () => {
@@ -150,9 +181,8 @@ describe("adding a Google account", () => {
       if (method === "POST") return pending();
       if (method === "GET" && path.endsWith("/auth_1")) return pending({ status: "expired" });
     });
-    await userEvent.click(screen.getByRole("button", { name: "+ 添加账号" }));
-    await userEvent.click(await screen.findByRole("button", { name: /^Google/ }));
-    await userEvent.click(await screen.findByRole("button", { name: "在浏览器中授权" }));
+    await chooseGoogle();
     expect(await screen.findByRole("alert", {}, POLLED)).toHaveTextContent("10 分钟内没有完成授权，请重新开始。");
+    expect(screen.getByRole("button", { name: "重新授权" })).toBeInTheDocument();
   });
 });

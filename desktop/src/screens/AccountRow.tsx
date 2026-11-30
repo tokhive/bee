@@ -162,11 +162,12 @@ export function AccountRow({ account, status }: { account: Account; status: Card
   const names = t.platforms[account.platform];
   const platform = snapshot?.platforms[account.platform];
   const imported = account.source === "import";
-  const browser = BROWSER_SIGN_IN.includes(account.platform);
+  // Bee keeps this account's sign-in itself, from the browser.
+  const browser = account.source === "oauth" || BROWSER_SIGN_IN.includes(account.platform);
   const manage = managesAccounts(snapshot?.overview ?? null) && Boolean(account.id);
   const fp = shortFingerprint(account.fingerprint);
   const plan = planLabel(account.plan || platform?.capabilities.plan);
-  const why = explain(status?.reason, imported);
+  const why = explain(status?.reason, browser ? "oauth" : account.source);
   const attention = needsPerson(status);
   const detailId = React.useId();
 
@@ -281,7 +282,7 @@ export function AccountRow({ account, status }: { account: Account; status: Card
         {t.card.pause}
       </Button>
     );
-  } else if (status?.state === "action" && why.action === "relogin" && browser && manage) {
+  } else if (status?.state === "action" && why.action === "relogin" && (browser || imported) && manage) {
     main = (
       <Button size="sm" onClick={reauthorize}>
         {t.card.reauthorize}
@@ -352,16 +353,38 @@ export function AccountRow({ account, status }: { account: Account; status: Card
     if (why.action === "relogin") {
       if (browser) {
         // Bee signs this account in itself: the app does it, not a terminal.
-        fix = t.card.reauthorizeFix;
+        fix = t.card.reauthorizeFix(names.name);
         buttons = manage && <Button onClick={reauthorize}>{t.card.reauthorize}</Button>;
       } else if (imported) {
-        buttons = manage && <Button onClick={() => go({ name: "add", step: "import", platform: account.platform, replacing: account })}>{t.card.reimport}</Button>;
+        // The browser gives Bee a sign-in of its own; a new file is the other way.
+        buttons = manage && (
+          <>
+            <Button onClick={reauthorize}>{t.card.reauthorize}</Button>
+            <Button variant="secondary" onClick={() => go({ name: "add", step: "import", platform: account.platform, replacing: account })}>
+              {t.card.reimport}
+            </Button>
+          </>
+        );
       } else {
         buttons = (
-          <Button onClick={recheck} disabled={Boolean(busy)}>
-            {t.card.recheck}
-          </Button>
+          <>
+            <Button onClick={recheck} disabled={Boolean(busy)}>
+              {t.card.recheck}
+            </Button>
+            {manage && (
+              <Button variant="secondary" onClick={reauthorize}>
+                {t.card.toBrowser}
+              </Button>
+            )}
+          </>
         );
+        if (manage) {
+          fix = (
+            <>
+              {fix} {t.card.toBrowserHint(names.cli)}
+            </>
+          );
+        }
       }
     } else if (why.action === "confirm_switch") {
       if (switchedTo) {
@@ -437,7 +460,7 @@ export function AccountRow({ account, status }: { account: Account; status: Card
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent>
-                {manage && browser && <DropdownMenuItem onSelect={reauthorize}>{t.card.reauthorize}</DropdownMenuItem>}
+                {manage && <DropdownMenuItem onSelect={reauthorize}>{browser || imported ? t.card.reauthorize : t.card.toBrowser}</DropdownMenuItem>}
                 {fp && <DropdownMenuItem onSelect={copyNumber}>{t.card.copyNumber}</DropdownMenuItem>}
                 {manage && (
                   <DropdownMenuItem destructive onSelect={() => setRemoving(true)}>
@@ -545,7 +568,8 @@ function RemoveDialog({ account, open, onOpenChange }: { account: Account; open:
       setBusy(false);
     }
   };
-  const what = account.source === "import" ? t.remove.import : BROWSER_SIGN_IN.includes(account.platform) ? t.remove.oauth : t.remove.local(names.cli);
+  const what =
+    account.source === "import" ? t.remove.import : account.platform === "google" ? t.remove.oauth : account.source === "oauth" ? t.remove.oauthOwn : t.remove.local(names.cli);
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
       <DialogContent>

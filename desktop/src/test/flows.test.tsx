@@ -50,10 +50,10 @@ describe("first run and linking", () => {
     expect(screen.getByText("第 2 步 / 共 2 步")).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: /Claude/ }));
-    expect(await screen.findByText("✓ 检测到 Claude Code 已登录：b***@gmail.com · Max")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "下一步" }));
-    expect(screen.getByRole("heading", { name: "确认添加" })).toBeInTheDocument();
-    expect(screen.getByText("添加后会立即开始共享，你可以随时暂停或删除。")).toBeInTheDocument();
+    // The sign-in found here comes first and is chosen, since nothing more is needed.
+    expect(await screen.findByText("b***@gmail.com · Max")).toBeInTheDocument();
+    expect(screen.getAllByRole("radio").map((r) => r.getAttribute("aria-label"))).toEqual(["使用本机登录", "浏览器授权"]);
+    expect(screen.getByRole("radio", { name: "使用本机登录" })).toHaveAttribute("aria-checked", "true");
     await userEvent.click(screen.getByRole("button", { name: "添加并开始共享" }));
     expect(shell.calls).toContainEqual({ method: "POST", path: "/v1/accounts", body: { platform: "claude", source: "local" } });
     shell.push(snapshot({ overview: overview({ accounts: [claude] }), platforms: { claude: platform("syncing", "capabilities_unknown") } }));
@@ -159,7 +159,7 @@ describe("the page that ends setup says what is true", () => {
     await userEvent.click(await screen.findByRole("button", { name: "开始" }));
     await userEvent.click(screen.getByRole("button", { name: "登录 TokHive 并绑定这台电脑" }));
     await userEvent.click(await screen.findByRole("button", { name: /Claude/ }, { timeout: 3000 }));
-    await userEvent.click(await screen.findByRole("button", { name: "下一步" }));
+    await screen.findByText("b***@gmail.com · Max");
     await userEvent.click(screen.getByRole("button", { name: "添加并开始共享" }));
     act(() => shell.push(snapshot({ overview: overview({ accounts: [claude] }), platforms: { claude: state } })));
   }
@@ -183,6 +183,14 @@ describe("the page that ends setup says what is true", () => {
 describe("adding an account", () => {
   const onlyCodex = () => snapshot({ overview: overview({ accounts: [codex] }), platforms: { openai: platform("sharing") } });
 
+  /** Opens the add dialog from the shared accounts page and picks a provider. */
+  async function pick(name: RegExp) {
+    await openAccounts();
+    await userEvent.click(await screen.findByRole("button", { name: "+ 添加账号" }));
+    expect(screen.getByRole("dialog", { name: "添加账号" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name }));
+  }
+
   it("a platform that has an account cannot be chosen again", async () => {
     show(onlyCodex());
     await openAccounts();
@@ -191,100 +199,93 @@ describe("adding an account", () => {
     expect(taken).toHaveAttribute("aria-disabled", "true");
     expect(within(taken).getByText(/已添加，每个厂商只能添加一个账号/)).toBeInTheDocument();
     await userEvent.click(taken);
-    expect(screen.getByRole("heading", { name: "添加 AI 账号" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "添加账号" })).toBeInTheDocument();
+    // The dialog closes back to the page it opened over.
+    await userEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "共享账号" })).toBeInTheDocument();
   });
 
-  it("no sign-in here: steps to sign in, then check again", async () => {
+  it("no sign-in here: the browser comes first, and the local one can be checked again", async () => {
     const shell = show(snapshot({ overview: overview({ accounts: [claude] }), platforms: { claude: platform("sharing") } }));
     shell.answer(() => ({ platform: "openai", available: false, problem: { code: "BEE-SETUP-CODEX-NOT-FOUND", message: "" } }));
-    await openAccounts();
-    await userEvent.click(await screen.findByRole("button", { name: "+ 添加账号" }));
-    await userEvent.click(screen.getByRole("button", { name: /^OpenAI/ }));
-    expect(await screen.findByText("没有检测到 Codex 的登录。")).toBeInTheDocument();
-    expect(screen.getByText("codex login")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "下一步" })).toBeDisabled();
+    await pick(/^OpenAI/);
+    expect(await screen.findByText(/没有检测到 Codex 的登录。在终端运行 codex login 登录后，可以重新检测。/)).toBeInTheDocument();
+    expect(screen.getAllByRole("radio").map((r) => r.getAttribute("aria-label"))).toEqual(["浏览器授权", "使用本机登录"]);
+    expect(screen.getByRole("radio", { name: "浏览器授权" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: "使用本机登录" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText(/不需要安装 Codex/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "在浏览器中授权" })).toBeEnabled();
     shell.answer(() => ({ platform: "openai", available: true, email: "c.wu@outlook.com", plan: "plus" }));
     await userEvent.click(screen.getByRole("button", { name: "重新检测" }));
-    expect(await screen.findByText("✓ 检测到 Codex 已登录：c***@outlook.com · Plus")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "下一步" })).toBeEnabled();
+    expect(await screen.findByText("c***@outlook.com · Plus")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "使用本机登录" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("button", { name: "添加并开始共享" })).toBeEnabled();
   });
 
-  it("a sign-in found but unusable names what is wrong, and asks to sign in again, not to install", async () => {
+  it("a sign-in found but unusable names what is wrong", async () => {
     const shell = show(onlyCodex());
     shell.answer(() => ({
       platform: "claude",
       available: false,
       problem: { code: "BEE-CLAUDE-SOURCE", message: "", reason: { en: "Claude Code accessToken is empty", zh: "Claude Code 的 accessToken 为空" } },
     }));
-    await openAccounts();
-    await userEvent.click(await screen.findByRole("button", { name: "+ 添加账号" }));
-    await userEvent.click(screen.getByRole("button", { name: /Claude/ }));
+    await pick(/Claude/);
     expect(await screen.findByText(/Bee 读到的 Claude Code 登录有问题：Claude Code 的 accessToken 为空/)).toBeInTheDocument();
     expect(screen.queryByText(/没有检测到 Claude Code 的登录/)).not.toBeInTheDocument();
-    expect(screen.queryByText("安装 Claude Code")).not.toBeInTheDocument();
-    expect(screen.getByText("claude")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "下一步" })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: "使用本机登录" })).toHaveAttribute("aria-disabled", "true");
   });
 
   it("an expired sign-in is not offered, and says how to renew it", async () => {
     const shell = show(onlyCodex());
     shell.answer(() => ({ platform: "claude", available: false, problem: { code: "BEE-CLAUDE-EXPIRED", message: "" } }));
-    await openAccounts();
-    await userEvent.click(await screen.findByRole("button", { name: "+ 添加账号" }));
-    await userEvent.click(screen.getByRole("button", { name: /Claude/ }));
+    await pick(/Claude/);
     expect(await screen.findByText(/Claude Code 的登录已经过期。打开一次 Claude Code，让它自动续期。/)).toBeInTheDocument();
-    expect(screen.queryByText(/检测到 Claude Code 已登录/)).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "下一步" })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: "使用本机登录" })).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByRole("button", { name: "重新检测" })).toBeInTheDocument();
   });
 
   it("a sign-in that cannot be shared says why", async () => {
     const shell = show(onlyCodex());
     shell.answer(() => ({ platform: "claude", available: false, problem: { code: "login_scope", message: "" } }));
-    await openAccounts();
-    await userEvent.click(await screen.findByRole("button", { name: "+ 添加账号" }));
-    await userEvent.click(screen.getByRole("button", { name: /Claude/ }));
+    await pick(/Claude/);
     expect(await screen.findByText(/这个 Claude Code 登录缺少共享所需的权限。/)).toBeInTheDocument();
   });
 
-  it("a local account Bee refuses while adding keeps the confirm page with the reason", async () => {
+  it("a local account Bee refuses while adding keeps the dialog with the reason", async () => {
     const shell = show(onlyCodex());
     shell.answer((method) => (method === "POST" ? refuse(422, "BEE-CLAUDE-EXPIRED") : { platform: "claude", available: true, email: "b.lee@gmail.com", plan: "max" }));
-    await openAccounts();
-    await userEvent.click(await screen.findByRole("button", { name: "+ 添加账号" }));
-    await userEvent.click(screen.getByRole("button", { name: /Claude/ }));
-    await userEvent.click(await screen.findByRole("button", { name: "下一步" }));
+    await pick(/Claude/);
+    await screen.findByText("b***@gmail.com · Max");
     await userEvent.click(screen.getByRole("button", { name: "添加并开始共享" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Claude Code 的登录已经过期。打开一次 Claude Code，让它自动续期。");
-    expect(screen.getByRole("heading", { name: "确认添加" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "添加 Claude 账号" })).toBeInTheDocument();
   });
 
-  it("imports a credential file, and an invalid one says what is wrong", async () => {
+  it("importing a file is folded away, warns, and an invalid file says what is wrong", async () => {
     const shell = show(snapshot({ overview: overview({ accounts: [claude] }), platforms: { claude: platform("sharing") } }));
     vi.mocked(shell.pickFile).mockResolvedValue("/home/a/config.toml");
     shell.answer((method) => (method === "POST" ? refuse(422, "import_invalid") : { available: false }));
-    await openAccounts();
-    await userEvent.click(await screen.findByRole("button", { name: "+ 添加账号" }));
-    await userEvent.click(screen.getByRole("button", { name: /^OpenAI/ }));
-    await userEvent.click(screen.getByRole("radio", { name: "导入凭证文件" }));
-    await userEvent.click(screen.getByRole("button", { name: "下一步" }));
-    expect(screen.getByRole("heading", { name: "导入 OpenAI 凭证文件" })).toBeInTheDocument();
-    expect(screen.getByText(/如果这个账号还在其他电脑或客户端上使用，其中一方可能会掉线/)).toBeInTheDocument();
-    expect(screen.getByText("所有系统：用户目录下的 .codex/auth.json")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "选择文件" }));
-    expect(screen.getByText("config.toml")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "添加并开始共享" }));
+    await pick(/^OpenAI/);
+    const other = screen.getByText("其他方式：从文件导入").closest("details")!;
+    expect(other).not.toHaveAttribute("open");
+    await userEvent.click(screen.getByText("其他方式：从文件导入"));
+    expect(within(other).getByText(/导入的是 Codex 的同一份登录。导入后继续使用官方客户端，可能导致其中一方掉线，推荐改用浏览器授权。/)).toBeInTheDocument();
+    expect(within(other).getByText("所有系统：用户目录下的 .codex/auth.json")).toBeInTheDocument();
+    await userEvent.click(within(other).getByRole("button", { name: "选择 auth.json…" }));
+    expect(screen.getByText("将导入 config.toml")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "导入并开始共享" }));
     expect(shell.calls).toContainEqual({ method: "POST", path: "/v1/accounts", body: { platform: "openai", source: "import", file: "/home/a/config.toml" } });
     expect(await screen.findByRole("alert")).toHaveTextContent("config.toml · 这个文件不是这个平台可用的登录。Codex 用的是 auth.json，Claude Code 用的是 .credentials.json。请选择这个平台对应的文件。");
-    expect(screen.getByRole("heading", { name: "导入 OpenAI 凭证文件" })).toBeInTheDocument();
 
     shell.answer(() => codex);
     act(() => shell.drop("/home/a/.codex/auth.json"));
-    expect(await screen.findByText("auth.json")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "添加并开始共享" }));
+    expect(await screen.findByText("将导入 auth.json")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "导入并开始共享" }));
     expect(shell.calls.at(-1)).toEqual({ method: "POST", path: "/v1/accounts", body: { platform: "openai", source: "import", file: "/home/a/.codex/auth.json" } });
     act(() => shell.push(snapshot({ platforms: { claude: platform("sharing") } })));
     expect(await screen.findByRole("heading", { name: "1 个共享中，1 个正在同步" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("importing again removes the old account first", async () => {
@@ -293,8 +294,8 @@ describe("adding an account", () => {
     shell.answer(() => ({}));
     await openAccounts();
     await userEvent.click(await within(await screen.findByRole("article", { name: /OpenAI/ })).findByRole("button", { name: "重新导入凭证文件" }));
-    await userEvent.click(screen.getByRole("button", { name: "选择文件" }));
-    await userEvent.click(screen.getByRole("button", { name: "添加并开始共享" }));
+    await userEvent.click(screen.getByRole("button", { name: "选择 auth.json…" }));
+    await userEvent.click(screen.getByRole("button", { name: "导入并开始共享" }));
     await waitFor(() => expect(shell.calls.filter((c) => c.method !== "GET").map((c) => `${c.method} ${c.path}`)).toEqual(["DELETE /v1/accounts/acc_codex", "POST /v1/accounts"]));
   });
 });

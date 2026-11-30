@@ -99,7 +99,7 @@ export type Detection = {
   problem?: Problem;
 };
 
-/** A browser sign-in Bee runs for a Google account. */
+/** A browser sign-in Bee runs for an account. */
 export type Authorization = {
   id: string;
   platform: PlatformId;
@@ -108,6 +108,8 @@ export type Authorization = {
   expires_at: string;
   /** The browser cannot come back by itself: the address it ends on is pasted here. */
   manual: boolean;
+  /** The same sign-in ending on a page that shows a code to paste (Claude). */
+  code_url?: string;
   account_id?: string;
   email?: string;
   plan?: string;
@@ -125,6 +127,8 @@ export type Explanation = {
   cause: Localized;
   fix: Localized;
   fix_import?: Localized;
+  /** For an account Bee signed in to in the browser. */
+  fix_oauth?: Localized;
 };
 
 export type Language = "zh" | "en";

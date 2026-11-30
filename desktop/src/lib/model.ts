@@ -9,7 +9,7 @@ export function isPlatform(name: string | undefined): name is PlatformId {
   return PLATFORMS.includes(name as PlatformId);
 }
 
-/** Platforms whose accounts Bee signs in to itself, in the browser. */
+/** Platforms whose accounts Bee only ever signs in to itself, in the browser. */
 export const BROWSER_SIGN_IN: PlatformId[] = ["google"];
 
 /** How long "syncing" may last before the person is asked to look. */

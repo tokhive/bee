@@ -24,6 +24,8 @@
   --btn2-fg: #141517;
   --volt: #c8f031;
   --on-volt: #141517;
+  /* The ring of a chosen option: Graphite in light, Volt in the dark. */
+  --selected: #141517;
   --accent: #4f6b00;
   --accent-soft: #eef8cf;
   --focus: #2f6fd6;
@@ -56,6 +58,7 @@
   --muted: #a2a4a8;
   --faint: #6f7277;
   --btn: #c8f031;
+  --selected: #c8f031;
   --btn-fg: #141517;
   --btn2: #24262a;
   --btn2-fg: #f2f2ee;
@@ -93,6 +96,7 @@
   --muted: #a2a4a8;
   --faint: #6f7277;
   --btn: #c8f031;
+  --selected: #c8f031;
   --btn-fg: #141517;
   --btn2: #24262a;
   --btn2-fg: #f2f2ee;
@@ -133,6 +137,7 @@
   --color-btn2: var(--btn2);
   --color-btn2-fg: var(--btn2-fg);
   --color-volt: var(--volt);
+  --color-selected: var(--selected);
   --color-on-volt: var(--on-volt);
   --color-accent: var(--accent);
   --color-accent-soft: var(--accent-soft);

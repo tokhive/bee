@@ -15,6 +15,7 @@ const buttonVariants = cva(
       size: {
         default: "px-[13px] py-1.5 text-[13px]",
         big: "px-[22px] py-2.5 text-sm",
+        sm: "px-2.5 py-1 text-[12.5px]",
       },
     },
     defaultVariants: { variant: "primary", size: "default" },

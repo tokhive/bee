@@ -16,12 +16,13 @@ export type Pairing = {
   problem?: Problem;
 };
 
-export type PlatformId = "claude" | "openai";
+export type PlatformId = "openai" | "claude" | "google";
 
 export type Account = {
   id: string;
   platform: PlatformId;
-  source: "local" | "import";
+  /** The official client's sign-in here, an imported file, or Bee's own browser sign-in. */
+  source: "local" | "import" | "oauth";
   email?: string;
   plan?: string;
   fingerprint?: string;
@@ -92,6 +93,22 @@ export type Snapshot = {
 export type Detection = {
   platform: PlatformId;
   available: boolean;
+  email?: string;
+  plan?: string;
+  fingerprint?: string;
+  problem?: Problem;
+};
+
+/** A browser sign-in Bee runs for a Google account. */
+export type Authorization = {
+  id: string;
+  platform: PlatformId;
+  status: "pending" | "completed" | "failed" | "expired" | "cancelled";
+  url?: string;
+  expires_at: string;
+  /** The browser cannot come back by itself: the address it ends on is pasted here. */
+  manual: boolean;
+  account_id?: string;
   email?: string;
   plan?: string;
   fingerprint?: string;

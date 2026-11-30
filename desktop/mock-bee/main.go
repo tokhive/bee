@@ -138,6 +138,10 @@ type world struct {
 	// failOps makes pause, resume, remove and confirm fail as an
 	// unreachable Hive would, leaving everything as it was.
 	failOps bool
+	// authorizeWith is how a browser sign-in ends: "browser" a few seconds
+	// after it starts, "manual" once an address is pasted, or "other" with
+	// another account than the one signed in again.
+	authorizeWith string
 	// state maps a platform to its sharing state and reason.
 	state  map[string][2]string
 	paused map[string]bool
@@ -150,20 +154,23 @@ func baseWorld() world {
 	added := time.Now().Add(-96 * time.Hour).UTC()
 	now := time.Now()
 	return world{
-		mode: "desktop", binding: "paired", connection: "connected", pairWith: "confirm",
+		mode: "desktop", binding: "paired", connection: "connected", pairWith: "confirm", authorizeWith: "browser",
 		logins: map[string]login{
 			"claude": {Platform: "claude", Available: true, Email: "b.lee@gmail.com", Plan: "max", Fingerprint: "3f9a12c0" + strings.Repeat("0", 56)},
 			"openai": {Platform: "openai", Problem: &problem{"BEE-SETUP-CODEX-NOT-FOUND", "no Codex sign-in found"}},
+			"google": {Platform: "google", Problem: &problem{"BEE-ANTIGRAVITY-SOURCE", "no Google sign-in kept by Bee"}},
 		},
 		accounts: []account{
 			{ID: "acc_claude0001", Platform: "claude", Source: "local", Email: "b.lee@gmail.com", Plan: "max", Fingerprint: "3f9a12c0" + strings.Repeat("0", 56), AddedAt: added},
 			{ID: "acc_openai0001", Platform: "openai", Source: "import", Email: "c.wu@outlook.com", Plan: "plus", Fingerprint: "81d0e7aa" + strings.Repeat("0", 56), AddedAt: added.Add(48 * time.Hour)},
+			{ID: "acc_google0001", Platform: "google", Source: "oauth", Email: "g.zhao@gmail.com", Plan: "pro", Fingerprint: "c41e9b72" + strings.Repeat("0", 56), AddedAt: added.Add(72 * time.Hour)},
 		},
-		state:  map[string][2]string{"claude": {"sharing", ""}, "openai": {"sharing", ""}},
+		state:  map[string][2]string{"claude": {"sharing", ""}, "openai": {"sharing", ""}, "google": {"sharing", ""}},
 		paused: map[string]bool{},
 		quota: map[string][]window{
 			"claude": {{Seconds: 18000, UsedPercent: percent(42), ResetAt: now.Add(2 * time.Hour)}, {Seconds: 604800, UsedPercent: percent(18), ResetAt: now.Add(72 * time.Hour)}, {Scope: "opus", Seconds: 604800, UsedPercent: percent(33), ResetAt: now.Add(72 * time.Hour)}},
 			"openai": {{Seconds: 18000, UsedPercent: percent(10), ResetAt: now.Add(3 * time.Hour)}, {Seconds: 604800, UsedPercent: percent(64), ResetAt: now.Add(96 * time.Hour)}},
+			"google": {{Seconds: 18000, UsedPercent: percent(28), ResetAt: now.Add(4 * time.Hour)}, {Scope: "claude", Seconds: 18000, UsedPercent: percent(71), ResetAt: now.Add(90 * time.Minute)}},
 		},
 	}
 }
@@ -188,6 +195,12 @@ var scenarios = map[string]func(*world){
 		w.logins["claude"] = login{Platform: "claude", Available: true, Email: "d.kim@gmail.com", Plan: "max", Fingerprint: "5b20e4d1" + strings.Repeat("0", 56)}
 	},
 	"inuse":      func(w *world) { w.state["openai"] = [2]string{"action", "codex_account_in_use"} },
+	"googleauth": func(w *world) { w.state["google"] = [2]string{"action", "antigravity_authorization_rejected"} },
+	"nogoogle":   func(w *world) { w.accounts = w.accounts[:2] },
+	"authmanual": func(w *world) { w.accounts, w.authorizeWith = w.accounts[:2], "manual" },
+	"authother": func(w *world) {
+		w.state["google"], w.authorizeWith = [2]string{"action", "antigravity_authorization_rejected"}, "other"
+	},
 	"restricted": func(w *world) { w.state["openai"] = [2]string{"restricted", "banned"} },
 	"reconnect": func(w *world) {
 		w.connection, w.problem = "connecting", &problem{"BEE-HIVE-UNREACHABLE", "Bee cannot connect to Hive"}
@@ -218,7 +231,23 @@ type mock struct {
 	scenario string
 	w        world
 	pairing  *pairing
-	subs     map[chan string]struct{}
+	// authorizing is the latest browser sign-in.
+	authorizing *authorization
+	subs        map[chan string]struct{}
+}
+
+type authorization struct {
+	ID          string    `json:"id"`
+	Platform    string    `json:"platform"`
+	Status      string    `json:"status"`
+	URL         string    `json:"url,omitempty"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	Manual      bool      `json:"manual"`
+	AccountID   string    `json:"account_id,omitempty"`
+	Email       string    `json:"email,omitempty"`
+	Plan        string    `json:"plan,omitempty"`
+	Fingerprint string    `json:"fingerprint,omitempty"`
+	Problem     *problem  `json:"problem,omitempty"`
 }
 
 func (m *mock) set(name string) error {
@@ -229,7 +258,7 @@ func (m *mock) set(name string) error {
 	w := baseWorld()
 	apply(&w)
 	m.mu.Lock()
-	m.scenario, m.w, m.pairing = name, w, nil
+	m.scenario, m.w, m.pairing, m.authorizing = name, w, nil, nil
 	m.mu.Unlock()
 	m.publish("overview")
 	log.Printf("scenario %s", name)
@@ -341,6 +370,47 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func refuse(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, map[string]any{"error": problem{code, message}})
+}
+
+// finishAuthorize ends a pending sign-in as the scenario says: a new Google
+// account is added, or the one signed in again shares again.
+func (m *mock) finishAuthorize(a *authorization) {
+	m.mu.Lock()
+	if m.authorizing != a || a.Status != "pending" {
+		m.mu.Unlock()
+		return
+	}
+	email, plan, fingerprint := "h.lin@gmail.com", "ultra", "9e7d5a31"+strings.Repeat("0", 56)
+	switch {
+	case m.w.authorizeWith == "other" && a.AccountID != "":
+		a.Status, a.Problem = "failed", &problem{"BEE-ANTIGRAVITY-OTHER-ACCOUNT", "mock: the browser signed in to a different Google account"}
+	case a.AccountID != "":
+		i := slices.IndexFunc(m.w.accounts, func(x account) bool { return x.ID == a.AccountID })
+		if i >= 0 {
+			email, plan, fingerprint = m.w.accounts[i].Email, m.w.accounts[i].Plan, m.w.accounts[i].Fingerprint
+		}
+		a.Status = "completed"
+		m.w.state[a.Platform] = [2]string{"syncing", "capabilities_unknown"}
+	default:
+		record := account{ID: fmt.Sprintf("acc_google%d", time.Now().Unix()), Platform: a.Platform, Source: "oauth", Email: email, Plan: plan, Fingerprint: fingerprint, AddedAt: time.Now().UTC()}
+		m.w.accounts = append(m.w.accounts, record)
+		a.Status, a.AccountID = "completed", record.ID
+		m.w.state[a.Platform] = [2]string{"syncing", "capabilities_unknown"}
+	}
+	if a.Status == "completed" {
+		a.Email, a.Plan, a.Fingerprint = email, plan, fingerprint
+		platform := a.Platform
+		go func() {
+			time.Sleep(3 * time.Second)
+			m.mu.Lock()
+			m.w.state[platform] = [2]string{"sharing", ""}
+			m.mu.Unlock()
+			m.publish("supply")
+		}()
+	}
+	m.mu.Unlock()
+	m.publish("authorize")
+	m.publish("accounts")
 }
 
 func (m *mock) handler() http.Handler {
@@ -455,7 +525,7 @@ func (m *mock) handler() http.Handler {
 		found, ok := m.w.logins[r.PathValue("platform")]
 		m.mu.Unlock()
 		if !ok {
-			refuse(w, 404, "unknown_platform", "platform must be openai or claude")
+			refuse(w, 404, "unknown_platform", "platform must be openai, claude or google")
 			return
 		}
 		writeJSON(w, 200, found)
@@ -579,6 +649,107 @@ func (m *mock) handler() http.Handler {
 		}()
 		go m.publish("accounts")
 		writeJSON(w, 200, map[string]any{"platform": platform, "status": "confirmed", "account_fingerprint": found.Fingerprint})
+	})
+	mux.HandleFunc("POST /v1/platforms/{platform}/authorize", func(w http.ResponseWriter, r *http.Request) {
+		if !m.desktop(w, "accounts_unavailable", accountsUnavailable) {
+			return
+		}
+		var input struct {
+			AccountID string `json:"account_id"`
+		}
+		json.NewDecoder(r.Body).Decode(&input)
+		platform := r.PathValue("platform")
+		if platform != "google" {
+			refuse(w, 422, "authorize_unsupported", "this Bee signs in to Google accounts only")
+			return
+		}
+		time.Sleep(300 * time.Millisecond)
+		m.mu.Lock()
+		has := slices.ContainsFunc(m.w.accounts, func(a account) bool {
+			return a.Platform == platform && (input.AccountID == "" || a.ID == input.AccountID)
+		})
+		if input.AccountID == "" && has {
+			m.mu.Unlock()
+			refuse(w, 409, "platform_has_account", "this version shares one account per platform; sign the current one in again, or remove it first")
+			return
+		}
+		if input.AccountID != "" && !has {
+			m.mu.Unlock()
+			refuse(w, 404, "not_found", "no google account with this id")
+			return
+		}
+		a := &authorization{ID: fmt.Sprintf("auth_%d", time.Now().UnixNano()), Platform: platform, Status: "pending", AccountID: input.AccountID,
+			URL: "http://localhost:51121/mock-google-sign-in", ExpiresAt: time.Now().Add(10 * time.Minute).UTC(), Manual: m.w.authorizeWith == "manual"}
+		m.authorizing = a
+		with := m.w.authorizeWith
+		snapshot := *a
+		m.mu.Unlock()
+		m.publish("authorize")
+		if with != "manual" {
+			// The person signs in in the browser a few seconds later.
+			time.AfterFunc(6*time.Second, func() { m.finishAuthorize(a) })
+		}
+		writeJSON(w, 200, snapshot)
+	})
+	mux.HandleFunc("GET /v1/platforms/{platform}/authorize/{id}", func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
+		a := m.authorizing
+		var snapshot authorization
+		if a != nil {
+			snapshot = *a
+		}
+		m.mu.Unlock()
+		if a == nil || a.ID != r.PathValue("id") {
+			refuse(w, 404, "not_found", "no such authorization; start a new one")
+			return
+		}
+		writeJSON(w, 200, snapshot)
+	})
+	mux.HandleFunc("POST /v1/platforms/{platform}/authorize/{id}/code", func(w http.ResponseWriter, r *http.Request) {
+		var input struct{ Code string }
+		if json.NewDecoder(r.Body).Decode(&input) != nil || input.Code == "" {
+			refuse(w, 400, "invalid_request", `body must be {"code": "..."}`)
+			return
+		}
+		m.mu.Lock()
+		a := m.authorizing
+		m.mu.Unlock()
+		if a == nil || a.ID != r.PathValue("id") {
+			refuse(w, 404, "not_found", "no such authorization; start a new one")
+			return
+		}
+		if a.Status != "pending" {
+			refuse(w, 409, "authorize_finished", "this authorization has already ended")
+			return
+		}
+		// The address the browser ended on carries code=; so does nothing else.
+		if !strings.Contains(input.Code, "code=") {
+			refuse(w, 422, "BEE-ANTIGRAVITY-LOGIN", "mock: what was pasted is neither the address nor an authorization code")
+			return
+		}
+		m.finishAuthorize(a)
+		m.mu.Lock()
+		snapshot := *a
+		m.mu.Unlock()
+		writeJSON(w, 200, snapshot)
+	})
+	mux.HandleFunc("DELETE /v1/platforms/{platform}/authorize/{id}", func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
+		a := m.authorizing
+		if a != nil && a.ID == r.PathValue("id") && a.Status == "pending" {
+			a.Status = "cancelled"
+		}
+		var snapshot authorization
+		if a != nil {
+			snapshot = *a
+		}
+		m.mu.Unlock()
+		if a == nil || a.ID != r.PathValue("id") {
+			refuse(w, 404, "not_found", "no such authorization; start a new one")
+			return
+		}
+		m.publish("authorize")
+		writeJSON(w, 200, snapshot)
 	})
 	// The real catalog, so the window shows Bee's own words.
 	mux.HandleFunc("GET /v1/network", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, m.network()) })

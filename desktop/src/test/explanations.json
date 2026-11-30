@@ -1,6 +1,23 @@
 {
  "explanations": [
   {
+   "code": "BEE-ANTIGRAVITY-DISABLED",
+   "category": "restricted",
+   "action": "remove_account",
+   "title": {
+    "en": "Disabled by Google",
+    "zh": "已被 Google 停用"
+   },
+   "cause": {
+    "en": "Google has disabled Antigravity for this account.",
+    "zh": "Google 停用了这个账号的 Antigravity。"
+   },
+   "fix": {
+    "en": "The account cannot be shared while it stays disabled. Use another Google account.",
+    "zh": "停用期间这个账号不能共享，请换用其他 Google 账号。"
+   }
+  },
+  {
    "code": "BEE-ANTIGRAVITY-EXPIRED",
    "category": "syncing",
    "title": {
@@ -14,6 +31,91 @@
    "fix": {
     "en": "Keep Bee running. If it does not recover, run bee antigravity-login again.",
     "zh": "请保持 Bee 运行；如果一直没恢复，请重新运行 bee antigravity-login。"
+   }
+  },
+  {
+   "code": "BEE-ANTIGRAVITY-FORBIDDEN",
+   "category": "error",
+   "action": "retry",
+   "title": {
+    "en": "Refused by Google",
+    "zh": "Google 拒绝了请求"
+   },
+   "cause": {
+    "en": "Google refused this account's Antigravity request.",
+    "zh": "Google 拒绝了这个账号的 Antigravity 请求。"
+   },
+   "fix": {
+    "en": "Check that the account works in the Antigravity app, then try again.",
+    "zh": "确认这个账号能在 Antigravity 客户端里正常使用，然后重试。"
+   }
+  },
+  {
+   "code": "BEE-ANTIGRAVITY-INELIGIBLE",
+   "category": "error",
+   "action": "retry",
+   "title": {
+    "en": "Account not admitted",
+    "zh": "账号不能使用 Antigravity"
+   },
+   "cause": {
+    "en": "Google does not let this account use Antigravity.",
+    "zh": "Google 不允许这个账号使用 Antigravity。"
+   },
+   "fix": {
+    "en": "Check the account in the Antigravity app, or sign in with another Google account.",
+    "zh": "请在 Antigravity 客户端里检查这个账号，或者换一个 Google 账号登录。"
+   }
+  },
+  {
+   "code": "BEE-ANTIGRAVITY-LOGIN",
+   "category": "error",
+   "action": "retry",
+   "title": {
+    "en": "Sign-in not finished",
+    "zh": "登录没有完成"
+   },
+   "cause": {
+    "en": "The Google sign-in in the browser did not finish, or Google did not accept it.",
+    "zh": "浏览器里的 Google 登录没有完成，或者 Google 没有接受这次登录。"
+   },
+   "fix": {
+    "en": "Try again and finish signing in in the browser. If the browser does not come back, paste the address it ends on.",
+    "zh": "请重试，并在浏览器里完成登录。浏览器没有跳回时，把它最后停留页面的地址粘贴回来。"
+   }
+  },
+  {
+   "code": "BEE-ANTIGRAVITY-OTHER-ACCOUNT",
+   "category": "error",
+   "action": "retry",
+   "title": {
+    "en": "A different account",
+    "zh": "这是另一个账号"
+   },
+   "cause": {
+    "en": "The browser signed in to a different Google account than the one being shared. Nothing was changed.",
+    "zh": "浏览器登录的 Google 账号和正在共享的不是同一个，什么都没有改。"
+   },
+   "fix": {
+    "en": "Sign in again with the account being shared. To share the other account, remove this one first, then add it.",
+    "zh": "请用正在共享的账号重新登录。要改为共享另一个账号，先删除这个账号，再添加新账号。"
+   }
+  },
+  {
+   "code": "BEE-ANTIGRAVITY-PROJECT",
+   "category": "error",
+   "action": "retry",
+   "title": {
+    "en": "Account not set up",
+    "zh": "账号还没有初始化"
+   },
+   "cause": {
+    "en": "Google has not finished setting this account up for Antigravity.",
+    "zh": "Google 还没有为这个账号完成 Antigravity 的初始化。"
+   },
+   "fix": {
+    "en": "Open the Antigravity app once with this account, then try again.",
+    "zh": "用这个账号打开一次 Antigravity 客户端，然后重试。"
    }
   },
   {
@@ -51,6 +153,23 @@
    }
   },
   {
+   "code": "BEE-ANTIGRAVITY-STORE",
+   "category": "error",
+   "action": "retry",
+   "title": {
+    "en": "Sign-in not saved",
+    "zh": "登录没能保存"
+   },
+   "cause": {
+    "en": "The sign-in succeeded, but Bee could not save it on this computer.",
+    "zh": "登录成功了，但 Bee 没能把它保存到这台电脑上。"
+   },
+   "fix": {
+    "en": "Export a diagnostic report from Settings and contact TokHive support.",
+    "zh": "请在设置里导出诊断报告，并联系 TokHive 客服。"
+   }
+  },
+  {
    "code": "BEE-ANTIGRAVITY-TIER",
    "category": "action",
    "action": "remove_account",
@@ -65,6 +184,40 @@
    "fix": {
     "en": "Use a personal Google account on the free plan, Google AI Pro or Google AI Ultra.",
     "zh": "请换用免费版、Google AI Pro 或 Google AI Ultra 的个人 Google 账号。"
+   }
+  },
+  {
+   "code": "BEE-ANTIGRAVITY-UPSTREAM",
+   "category": "error",
+   "action": "check_network",
+   "title": {
+    "en": "Google cannot be reached",
+    "zh": "连不上 Google"
+   },
+   "cause": {
+    "en": "Bee could not reach Google to finish the sign-in.",
+    "zh": "Bee 连不上 Google，没能完成登录。"
+   },
+   "fix": {
+    "en": "Check the network or the proxy in Settings, then try again.",
+    "zh": "检查网络，或在设置里配置代理，然后重试。"
+   }
+  },
+  {
+   "code": "BEE-ANTIGRAVITY-VERIFY",
+   "category": "action",
+   "action": "retry",
+   "title": {
+    "en": "Verification needed",
+    "zh": "需要先验证账号"
+   },
+   "cause": {
+    "en": "Google asks you to verify this account before it can use Antigravity.",
+    "zh": "Google 要求先验证这个账号，才能使用 Antigravity。"
+   },
+   "fix": {
+    "en": "Finish the verification in a browser signed in to this account, then try again.",
+    "zh": "在登录了这个账号的浏览器里完成验证，然后重试。"
    }
   },
   {
@@ -385,6 +538,56 @@
    "fix": {
     "en": "Keep Bee running; this usually clears within a few minutes. If it stays, sign in again in the official app.",
     "zh": "请保持 Bee 运行，通常几分钟内恢复；如果一直这样，请在官方客户端重新登录。"
+   }
+  },
+  {
+   "code": "authorize_expired",
+   "category": "error",
+   "action": "retry",
+   "title": {
+    "en": "Sign-in timed out",
+    "zh": "登录超时"
+   },
+   "cause": {
+    "en": "The browser sign-in was not finished within 10 minutes.",
+    "zh": "10 分钟内没有在浏览器里完成登录。"
+   },
+   "fix": {
+    "en": "Try again.",
+    "zh": "请重试。"
+   }
+  },
+  {
+   "code": "authorize_finished",
+   "category": "error",
+   "action": "retry",
+   "title": {
+    "en": "Sign-in already ended",
+    "zh": "这次登录已经结束"
+   },
+   "cause": {
+    "en": "This sign-in has already ended.",
+    "zh": "这次登录已经结束了。"
+   },
+   "fix": {
+    "en": "Start the sign-in again.",
+    "zh": "请重新开始登录。"
+   }
+  },
+  {
+   "code": "authorize_unsupported",
+   "category": "error",
+   "title": {
+    "en": "Not available",
+    "zh": "暂不支持"
+   },
+   "cause": {
+    "en": "This version signs in to Google accounts in the browser only.",
+    "zh": "这个版本只能在浏览器里登录 Google 账号。"
+   },
+   "fix": {
+    "en": "Add this account from its official client on this computer.",
+    "zh": "请通过这台电脑上的官方客户端添加这个账号。"
    }
   },
   {
@@ -719,8 +922,8 @@
     "zh": "Google 账号没有可导入的凭证文件，Bee 需要直接登录。"
    },
    "fix": {
-    "en": "Open a terminal on this computer, run bee antigravity-login, then add the account from its sign-in.",
-    "zh": "在这台电脑上打开终端运行 bee antigravity-login，然后从本机登录添加账号。"
+    "en": "Add the account by signing in to Google in the browser.",
+    "zh": "请通过浏览器登录 Google 来添加账号。"
    }
   },
   {

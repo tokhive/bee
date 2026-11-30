@@ -1,5 +1,7 @@
-// One account: who it is, whether it shares and why, its quota, and what can
-// be done. A failed operation leaves the card as it was and says why.
+// One account as a row of the shared accounts list: who it is, its plan, the
+// quota closest to running out, whether it shares, and what can be done.
+// Opening the row shows why, every quota window and the account's details.
+// A failed operation leaves the row as it was and says why.
 import * as React from "react";
 import { useApp } from "../app/context";
 import { useNav } from "../app/nav";
@@ -9,44 +11,74 @@ import { Kbd, PlatformMark } from "../components/ui/bits";
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogTitle } from "../components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../components/ui/dropdown-menu";
 import { Term } from "../components/ui/term";
-import type { Account, Detection, PlatformState } from "../lib/bee";
+import type { Account, Detection, PlatformState, QuotaWindow } from "../lib/bee";
 import { describeError } from "../lib/errors";
 import { maskEmail, monthDay, planLabel, resetTime, shortFingerprint, staleMinutes, windowName } from "../lib/format";
-import { managesAccounts, stateTone, type CardStatus } from "../lib/model";
+import type { Messages } from "../lib/i18n";
+import { BROWSER_SIGN_IN, managesAccounts, needsPerson, stateTone, tightest, type CardStatus } from "../lib/model";
 import { cn } from "../lib/utils";
 
-const pillTones = {
-  good: "bg-good-bg text-good",
-  warn: "bg-warn-bg text-warn",
-  bad: "bg-bad-bg text-bad",
-  idle: "bg-sunken text-muted",
-};
+/** The columns of the list, shared by its header and every row. */
+export const ROW_GRID =
+  "grid grid-cols-[112px_minmax(0,1.3fr)_minmax(104px,1fr)_100px_150px] items-center gap-3 @min-[760px]:grid-cols-[124px_minmax(0,1.3fr)_76px_minmax(120px,1fr)_108px_156px]";
+
+const dotTones = { good: "bg-good", warn: "bg-warn", bad: "bg-bad", idle: "border-[1.5px] border-current" };
+const textTones = { good: "text-good", warn: "text-warn", bad: "text-bad", idle: "text-muted" };
 
 function StatusPill({ status }: { status: CardStatus }) {
   const { t } = useApp();
   const tone = stateTone[status.state];
   return (
-    <span className={cn("inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12.5px] font-semibold whitespace-nowrap", pillTones[tone])}>
+    <span className={cn("inline-flex items-center gap-1.5 text-[12.5px] font-semibold whitespace-nowrap", textTones[tone])}>
       {status.state === "syncing" ? (
         <span className="spinner !size-2.5 !border-[1.5px]" aria-hidden="true" />
       ) : (
-        <i className={cn("inline-block size-[7px] rounded-full", tone === "idle" ? "border-[1.5px] border-current" : "bg-current")} aria-hidden="true" />
+        <i className={cn("inline-block size-[7px] flex-none rounded-full", dotTones[tone])} aria-hidden="true" />
       )}
       {t.status[status.state]}
     </span>
   );
 }
 
-/** How long a card may show no quota before it suggests a proxy. */
+function Bar({ used, label }: { used: number | null; label: string }) {
+  const full = used !== null && used >= 100;
+  return (
+    <div className="h-[5px] overflow-hidden rounded-[3px] bg-bar-track" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={used ?? undefined}>
+      {used !== null && <b className={cn("block h-full rounded-[3px]", full ? "bg-bad" : used >= 85 ? "bg-warn" : "bg-bar")} style={{ width: `${Math.min(100, used)}%` }} />}
+    </div>
+  );
+}
+
+/** The window closest to running out, for the row itself. */
+function QuotaSummary({ platform, account, syncing }: { platform?: PlatformState; account: Account; syncing: boolean }) {
+  const { t } = useApp();
+  const window = syncing ? null : tightest(platform?.capabilities.windows);
+  if (!window) return <span className="text-[12.5px] text-faint">{t.quota.noData}</span>;
+  const name = windowName(window, t, account.platform);
+  return (
+    <div className="min-w-0">
+      <div className="truncate text-xs text-fg2" title={t.card.quotaUsed(name, window.used_percent ?? 0)}>
+        {t.card.quotaUsed(name, window.used_percent ?? 0)}
+      </div>
+      <div className="mt-1">
+        <Bar used={window.used_percent} label={name} />
+      </div>
+      {window.reset_at && <div className="mt-[3px] truncate text-xs text-muted tabular-nums">{t.quota.resets(resetTime(window.reset_at, t))}</div>}
+    </div>
+  );
+}
+
+/** How long a row may show no quota before it suggests a proxy. */
 const NO_QUOTA_BEFORE_PROXY_HINT_MS = 60_000;
 
-export function Quota({ platform, syncing }: { platform?: PlatformState; syncing: boolean }) {
+/** Every quota window; a Google account's in a Gemini and a Claude group. */
+export function Quota({ platform, account, syncing }: { platform?: PlatformState; account: Account; syncing: boolean }) {
   const { t } = useApp();
   const { go } = useNav();
   const windows = platform?.capabilities.windows ?? [];
   const none = syncing || !windows.length;
   // Bee cannot say it is the network that keeps the quota from being read, so
-  // a card still without one after a minute offers the proxy setting, unless
+  // a row still without one after a minute offers the proxy setting, unless
   // something else already needs the person (a sign-in, a pause, a limit).
   const [late, setLate] = React.useState(false);
   React.useEffect(() => {
@@ -71,35 +103,41 @@ export function Quota({ platform, syncing }: { platform?: PlatformState; syncing
     );
   }
   const stale = staleMinutes(platform?.capabilities.observed_at);
+  const groups: [string, QuotaWindow[]][] =
+    account.platform === "google"
+      ? [
+          [t.card.quotaGroups.gemini, windows.filter((w) => w.scope !== "claude")],
+          [t.card.quotaGroups.claude, windows.filter((w) => w.scope === "claude")],
+        ]
+      : [["", windows]];
   return (
     <div>
-      <div className="mb-1 text-[11.5px] text-faint">
+      <div className="mb-1.5 text-[11.5px] text-faint">
         {t.quota.head}
         {stale !== null && ` · ${t.quota.updated(stale)}`}
       </div>
-      <div className="grid grid-cols-[auto_minmax(0,1fr)_44px_auto] items-center gap-x-3 gap-y-1.5 text-[12.5px]" role="list" aria-label={t.quota.label}>
-        {windows.map((window, i) => {
-          const name = windowName(window, t);
-          const used = window.used_percent;
-          const full = used !== null && used >= 100;
-          return (
-            <div key={i} role="listitem" className="contents">
-              <span className="whitespace-nowrap text-muted">{name}</span>
-              <div
-                className="h-1.5 overflow-hidden rounded-[3px] bg-bar-track"
-                role="progressbar"
-                aria-label={name}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={used ?? undefined}
-              >
-                {used !== null && <b className={cn("block h-full rounded-[3px]", full ? "bg-bad" : "bg-bar")} style={{ width: `${Math.min(100, used)}%` }} />}
-              </div>
-              <span className={cn("text-right font-semibold tabular-nums", full && "text-bad")}>{used === null ? "—" : `${used}%`}</span>
-              <span className="whitespace-nowrap text-muted tabular-nums">{used === null ? t.quota.noData : window.reset_at ? t.quota.resets(resetTime(window.reset_at, t)) : ""}</span>
-            </div>
-          );
-        })}
+      <div className="flex flex-col gap-2.5" role="list" aria-label={t.quota.label}>
+        {groups
+          .filter(([, list]) => list.length)
+          .map(([group, list]) => (
+            <React.Fragment key={group || "all"}>
+              {group && <div className="-mb-1 text-[11.5px] font-semibold text-muted">{group}</div>}
+              {list.map((window, i) => {
+                // Inside a group the group already names the models.
+                const name = group ? windowName({ ...window, scope: undefined }, t) : windowName(window, t, account.platform);
+                const used = window.used_percent;
+                return (
+                  <div key={i} role="listitem">
+                    <div className="mb-1 flex justify-between gap-3 text-xs">
+                      <span className="text-fg2">{used === null ? name : t.card.quotaUsed(name, used)}</span>
+                      <span className="text-muted tabular-nums">{used === null ? t.quota.noData : window.reset_at ? t.quota.resets(resetTime(window.reset_at, t)) : ""}</span>
+                    </div>
+                    <Bar used={used} label={name} />
+                  </div>
+                );
+              })}
+            </React.Fragment>
+          ))}
       </div>
     </div>
   );
@@ -107,7 +145,12 @@ export function Quota({ platform, syncing }: { platform?: PlatformState; syncing
 
 type OpError = { text: string; retry: () => void };
 
-export function AccountCard({ account, status }: { account: Account; status: CardStatus | null }) {
+function sourceLabel(account: Account, t: Messages): string {
+  if (account.platform === "google" || account.source === "oauth") return t.card.oauth;
+  return account.source === "import" ? t.card.import : t.card.local;
+}
+
+export function AccountRow({ account, status }: { account: Account; status: CardStatus | null }) {
   const { t, shell, snapshot, explain, toast } = useApp();
   const { go } = useNav();
   const exportReport = useDiagnostics();
@@ -119,12 +162,21 @@ export function AccountCard({ account, status }: { account: Account; status: Car
   const names = t.platforms[account.platform];
   const platform = snapshot?.platforms[account.platform];
   const imported = account.source === "import";
+  const browser = BROWSER_SIGN_IN.includes(account.platform);
   const manage = managesAccounts(snapshot?.overview ?? null) && Boolean(account.id);
   const fp = shortFingerprint(account.fingerprint);
   const plan = planLabel(account.plan || platform?.capabilities.plan);
   const why = explain(status?.reason, imported);
+  const attention = needsPerson(status);
+  const detailId = React.useId();
 
-  // After a pause or resume, keep the button busy until the card shows it.
+  // A row that needs the person opens by itself, also when it comes to need it.
+  const [open, setOpen] = React.useState(attention);
+  React.useEffect(() => {
+    if (attention) setOpen(true);
+  }, [attention]);
+
+  // After a pause or resume, keep the button busy until the row shows it.
   const confirmedPaused = platform?.supply.paused;
   React.useEffect(() => {
     if (waitPaused === null) return;
@@ -159,6 +211,7 @@ export function AccountCard({ account, status }: { account: Account; status: Car
   const fail = (what: string, err: unknown, retry: () => void) => {
     const { text, known } = describeError(err, explain, t);
     setOpError({ text: t.card.failed(what, known ? text : `${text}${t.card.unchanged}`), retry });
+    setOpen(true);
   };
 
   const setPaused = async (paused: boolean) => {
@@ -206,32 +259,44 @@ export function AccountCard({ account, status }: { account: Account; status: Car
     toast(t.card.numberCopied(fp));
   };
 
+  const reauthorize = () => go({ name: "add", step: "authorize", platform: account.platform, again: account });
+
+  // The row's one action: pause or resume, or the fix for a sign-in to renew.
   let main: React.ReactNode = null;
   if (busy) {
     main = (
-      <Button variant="secondary" busy>
+      <Button variant="secondary" size="sm" busy>
         {busy}
       </Button>
     );
   } else if (status?.state === "paused") {
-    main = <Button onClick={() => setPaused(false)}>{t.card.resume}</Button>;
+    main = (
+      <Button size="sm" onClick={() => setPaused(false)}>
+        {t.card.resume}
+      </Button>
+    );
   } else if (status && ["sharing", "waiting", "syncing", "offline"].includes(status.state)) {
     main = (
-      <Button variant="secondary" onClick={() => setPaused(true)}>
+      <Button variant="secondary" size="sm" onClick={() => setPaused(true)}>
         {t.card.pause}
+      </Button>
+    );
+  } else if (status?.state === "action" && why.action === "relogin" && browser && manage) {
+    main = (
+      <Button size="sm" onClick={reauthorize}>
+        {t.card.reauthorize}
       </Button>
     );
   }
 
-  const attention = status?.state === "action" || status?.state === "restricted";
   const removeButton = manage && (
     <Button variant="secondary" onClick={() => setRemoving(true)}>
       {t.card.removeThis}
     </Button>
   );
 
+  // Why the account is where it is, and what fixes it.
   let reason: React.ReactNode = null;
-  let showQuota = true;
   if (status?.stuck) {
     reason = (
       <div className="text-[13px]">
@@ -243,6 +308,8 @@ export function AccountCard({ account, status }: { account: Account; status: Car
         </div>
       </div>
     );
+  } else if (status?.state === "sharing") {
+    reason = <div className="text-[13px] text-muted">{t.card.sharingNow}</div>;
   } else if (status?.state === "syncing" || status?.state === "paused") {
     const syncing = status.state === "syncing";
     const text = syncing ? explain(status.reason ?? "capabilities_unknown").both : why.cause;
@@ -250,7 +317,7 @@ export function AccountCard({ account, status }: { account: Account; status: Car
   } else if (status?.state === "waiting" && status.reason === "quota_exhausted") {
     const out = (platform?.capabilities.windows ?? []).filter((w) => (w.used_percent ?? 0) >= 100);
     const last = out.sort((a, b) => (a.reset_at ?? "").localeCompare(b.reset_at ?? "")).at(-1);
-    reason = <div className="text-[13px]">{last ? t.card.quotaOut(windowName(last, t), resetTime(last.reset_at, t)) : why.both}</div>;
+    reason = <div className="text-[13px]">{last ? t.card.quotaOut(windowName(last, t, account.platform), resetTime(last.reset_at, t)) : why.both}</div>;
   } else if (status?.state === "waiting" || status?.state === "offline") {
     reason = (
       <div className="text-[13px]">
@@ -259,7 +326,6 @@ export function AccountCard({ account, status }: { account: Account; status: Car
       </div>
     );
   } else if (status?.state === "restricted") {
-    showQuota = false;
     reason = (
       <div className="text-[13px]">
         {why.cause}
@@ -282,17 +348,26 @@ export function AccountCard({ account, status }: { account: Account; status: Car
   } else if (status?.state === "action") {
     let buttons: React.ReactNode = null;
     let cause: React.ReactNode = why.cause;
+    let fix: React.ReactNode = why.fix && <FixText text={why.fix} command={names.login} />;
     if (why.action === "relogin") {
-      buttons = imported ? (
-        manage && <Button onClick={() => go({ name: "add", step: "import", platform: account.platform, replacing: account })}>{t.card.reimport}</Button>
-      ) : (
-        <Button onClick={recheck} disabled={Boolean(busy)}>
-          {t.card.recheck}
-        </Button>
-      );
+      if (browser) {
+        // Bee signs this account in itself: the app does it, not a terminal.
+        fix = t.card.reauthorizeFix;
+        buttons = manage && <Button onClick={reauthorize}>{t.card.reauthorize}</Button>;
+      } else if (imported) {
+        buttons = manage && <Button onClick={() => go({ name: "add", step: "import", platform: account.platform, replacing: account })}>{t.card.reimport}</Button>;
+      } else {
+        buttons = (
+          <Button onClick={recheck} disabled={Boolean(busy)}>
+            {t.card.recheck}
+          </Button>
+        );
+      }
     } else if (why.action === "confirm_switch") {
-      showQuota = false;
-      if (switchedTo) cause = t.card.switchedTo(names.cli, switchedTo, maskEmail(account.email) || t.card.local);
+      if (switchedTo) {
+        cause = t.card.switchedTo(names.cli, switchedTo, maskEmail(account.email) || t.card.local);
+        fix = null;
+      }
       buttons = (
         <>
           {manage && (
@@ -304,16 +379,15 @@ export function AccountCard({ account, status }: { account: Account; status: Car
         </>
       );
     } else if (why.action === "remove_account") {
-      showQuota = false;
       buttons = removeButton;
     }
     reason = (
       <div className="text-[13px]">
         {cause}
-        {why.fix && !(why.action === "confirm_switch" && switchedTo) && (
+        {fix && (
           <div className="mt-0.5 text-muted">
             {t.card.how}
-            <FixText text={why.fix} command={names.login} />
+            {fix}
           </div>
         )}
         {buttons && <div className="mt-2 flex flex-wrap gap-2">{buttons}</div>}
@@ -322,31 +396,34 @@ export function AccountCard({ account, status }: { account: Account; status: Car
   }
 
   const reasons = platform?.supply.reasons ?? [];
+  const toggle = () => setOpen((was) => !was);
   return (
     <article
-      className={cn("flex flex-col gap-2.5 rounded-xl border border-line bg-card px-4 py-3.5", attention && "border-[color-mix(in_srgb,var(--bad)_45%,var(--line))]")}
+      className={cn("rounded-xl border border-line bg-card", attention && "border-[color-mix(in_srgb,var(--bad)_45%,var(--line))]")}
       aria-label={`${names.name} ${maskEmail(account.email)}`.trim()}
     >
-      <div className="flex items-center gap-2.5">
-        <PlatformMark platform={account.platform} />
+      {/* The whole row opens the details; its buttons keep their own clicks. */}
+      <div
+        className={cn(ROW_GRID, "cursor-pointer px-3.5 py-3")}
+        onClick={(e) => {
+          if (!(e.target as HTMLElement).closest("button, a, [role=menuitem]")) toggle();
+        }}
+      >
+        <div className="flex min-w-0 items-center gap-2.5 font-semibold">
+          <PlatformMark platform={account.platform} />
+          <span className="truncate">{names.name}</span>
+        </div>
         <div className="min-w-0">
-          <div className="font-semibold">
-            {names.name}
-            {plan && <small className="ml-1 text-[13px] font-medium text-muted">{plan}</small>}
-          </div>
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12.5px] text-muted">
-            {account.email && <span>{maskEmail(account.email)}</span>}
-            {account.id && <span>{imported ? t.card.import : t.card.local}</span>}
-            {fp && (
-              <span>
-                <Term help={t.terms.numberHelp}>{t.terms.number}</Term> <span className="font-mono text-xs">{fp}</span>
-              </span>
-            )}
-            {account.added_at && <span>{t.card.added(monthDay(account.added_at))}</span>}
+          <div className="truncate font-medium">{account.email ? maskEmail(account.email) : "—"}</div>
+          <div className="flex min-w-0 gap-1.5 text-xs text-muted">
+            <span className="truncate">{account.id ? sourceLabel(account, t) : names.cli}</span>
+            {plan && <span className="@min-[760px]:hidden">· {plan}</span>}
           </div>
         </div>
-        <div className="relative ml-auto flex items-center gap-1.5">
-          {status && <StatusPill status={status} />}
+        <div className="hidden @min-[760px]:block">{plan && <span className="inline-block rounded-md border border-line-strong px-[7px] py-px text-xs whitespace-nowrap text-fg2">{plan}</span>}</div>
+        <div className="min-w-0">{status && <QuotaSummary platform={platform} account={account} syncing={status.state === "syncing"} />}</div>
+        <div>{status && <StatusPill status={status} />}</div>
+        <div className="flex items-center justify-end gap-1">
           {main}
           {(fp || manage) && (
             <DropdownMenu>
@@ -354,12 +431,13 @@ export function AccountCard({ account, status }: { account: Account; status: Car
                 <button
                   type="button"
                   aria-label={t.card.more}
-                  className="h-7 w-[30px] cursor-pointer rounded-md border border-transparent bg-transparent text-base leading-none text-muted hover:border-line hover:bg-sunken data-[state=open]:border-line data-[state=open]:bg-sunken"
+                  className="h-7 w-[28px] cursor-pointer rounded-md border border-transparent bg-transparent text-base leading-none text-muted hover:border-line hover:bg-sunken data-[state=open]:border-line data-[state=open]:bg-sunken"
                 >
                   ⋯
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent>
+                {manage && browser && <DropdownMenuItem onSelect={reauthorize}>{t.card.reauthorize}</DropdownMenuItem>}
                 {fp && <DropdownMenuItem onSelect={copyNumber}>{t.card.copyNumber}</DropdownMenuItem>}
                 {manage && (
                   <DropdownMenuItem destructive onSelect={() => setRemoving(true)}>
@@ -369,24 +447,63 @@ export function AccountCard({ account, status }: { account: Account; status: Car
               </DropdownMenuContent>
             </DropdownMenu>
           )}
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-controls={detailId}
+            aria-label={open ? t.card.collapse : t.card.expand}
+            onClick={toggle}
+            className="grid h-7 w-6 cursor-pointer place-items-center rounded-md border-0 bg-transparent text-muted hover:bg-sunken"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cn("transition-transform", open && "rotate-180")}>
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
         </div>
       </div>
-      {opError && (
-        <div role="alert" className="flex items-center gap-2 rounded-md bg-bad-bg px-2.5 py-1.5 text-[12.5px] text-bad">
-          <span aria-hidden="true">⛔</span>
-          <span className="min-w-0 flex-1">{opError.text}</span>
-          <Button variant="secondary" className="ml-auto" onClick={opError.retry}>
-            {t.card.retry}
-          </Button>
+      {open && (
+        <div id={detailId} className="grid gap-x-6 gap-y-4 border-t border-line px-3.5 pt-3.5 pb-4 @min-[760px]:grid-cols-[minmax(0,1fr)_260px] @min-[760px]:pl-[54px]">
+          <div className="flex min-w-0 flex-col gap-2.5">
+            {opError && (
+              <div role="alert" className="flex items-center gap-2 rounded-md bg-bad-bg px-2.5 py-1.5 text-[12.5px] text-bad">
+                <span aria-hidden="true">⛔</span>
+                <span className="min-w-0 flex-1">{opError.text}</span>
+                <Button variant="secondary" className="ml-auto" onClick={opError.retry}>
+                  {t.card.retry}
+                </Button>
+              </div>
+            )}
+            {reason}
+            {account.platform === "google" && <p className="m-0 text-xs text-muted">{t.card.googleNote}</p>}
+            {attention && reasons.length > 0 && (
+              <details className="text-xs text-muted">
+                <summary className="cursor-pointer">{t.card.details}</summary>
+                <pre className="mt-1.5 mb-0 rounded-md bg-sunken p-2 font-mono text-[11.5px] whitespace-pre-wrap">{reasons.join("\n")}</pre>
+              </details>
+            )}
+          </div>
+          <div className="min-w-0">
+            {status && status.state !== "restricted" && <Quota platform={platform} account={account} syncing={status.state === "syncing"} />}
+            {(fp || account.added_at) && (
+              <dl className="m-0 mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs text-muted">
+                {fp && (
+                  <>
+                    <dt>
+                      <Term help={t.terms.numberHelp}>{t.card.number}</Term>
+                    </dt>
+                    <dd className="m-0 font-mono text-[11.5px] text-fg2">{fp}</dd>
+                  </>
+                )}
+                {account.added_at && (
+                  <>
+                    <dt>{t.card.addedAt}</dt>
+                    <dd className="m-0 text-fg2">{monthDay(account.added_at)}</dd>
+                  </>
+                )}
+              </dl>
+            )}
+          </div>
         </div>
-      )}
-      {reason}
-      {status && showQuota && <Quota platform={platform} syncing={status.state === "syncing"} />}
-      {attention && reasons.length > 0 && (
-        <details className="text-xs text-muted">
-          <summary className="cursor-pointer">{t.card.details}</summary>
-          <pre className="mt-1.5 mb-0 rounded-md bg-sunken p-2 font-mono text-[11.5px] whitespace-pre-wrap">{reasons.join("\n")}</pre>
-        </details>
       )}
       {manage && <RemoveDialog account={account} open={removing} onOpenChange={setRemoving} />}
     </article>
@@ -428,12 +545,13 @@ function RemoveDialog({ account, open, onOpenChange }: { account: Account; open:
       setBusy(false);
     }
   };
+  const what = account.source === "import" ? t.remove.import : BROWSER_SIGN_IN.includes(account.platform) ? t.remove.oauth : t.remove.local(names.cli);
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
       <DialogContent>
         <DialogTitle>{t.remove.title(names.name)}</DialogTitle>
         <p className="m-0 text-[13.5px]">{account.email ? t.remove.what(maskEmail(account.email)) : t.remove.whatNoEmail}</p>
-        <p className="m-0 text-[13.5px]">{account.source === "import" ? t.remove.import : t.remove.local(names.cli)}</p>
+        <p className="m-0 text-[13.5px]">{what}</p>
         <p className="m-0 text-xs text-muted">{t.remove.owned}</p>
         {error && (
           <div role="alert" className="flex items-center gap-2 rounded-md bg-bad-bg px-2.5 py-1.5 text-[12.5px] text-bad">

@@ -21,26 +21,52 @@ async function show(first: Snapshot, settings: Partial<Settings> = {}, { prepare
 
 const card = (name: RegExp) => screen.getByRole("article", { name });
 
+/** Finds an account's row and opens its details, as a click on the row does. */
+async function opened(name: RegExp) {
+  const row = await screen.findByRole("article", { name });
+  const toggle = within(row).getByRole("button", { name: /展开详情|收起详情|Show details|Hide details/ });
+  if (toggle.getAttribute("aria-expanded") !== "true") await userEvent.click(toggle);
+  return row;
+}
+
 describe("account conclusions", () => {
-  it("shows both accounts sharing, grouped by platform, without credentials", async () => {
+  it("lists both accounts as rows, sharing, without credentials", async () => {
     await show(snapshot());
     expect(await screen.findByRole("heading", { name: "2 个账号都在共享" })).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Claude" })).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "ChatGPT（Codex）" })).toBeInTheDocument();
+    expect(screen.getByText(/Bee 已连接 · 2 个在共享/)).toBeInTheDocument();
     const c = card(/Claude/);
     expect(within(c).getByText("共享中")).toBeInTheDocument();
     expect(within(c).getByText("b***@gmail.com")).toBeInTheDocument();
-    expect(within(c).getByText("3f9a12c0")).toBeInTheDocument();
-    expect(within(c).getByText("Max")).toBeInTheDocument();
+    expect(within(c).getByText("本机登录")).toBeInTheDocument();
+    expect(within(card(/OpenAI/)).getByText("导入文件")).toBeInTheDocument();
+    expect(within(c).getAllByText("Max").length).toBeGreaterThan(0);
     expect(within(c).getByRole("button", { name: "暂停共享" })).toBeInTheDocument();
-    expect(within(c).getByText("额度 · 到点自动重置")).toBeInTheDocument();
+    // The row shows the window closest to running out; its details show them all.
+    expect(within(c).getByText("5 小时 · 已用 42%")).toBeInTheDocument();
     expect(within(c).getByRole("progressbar", { name: "5 小时" })).toHaveAttribute("aria-valuenow", "42");
+    expect(within(c).queryByText("额度 · 到点自动重置")).not.toBeInTheDocument();
+    await opened(/Claude/);
+    expect(within(c).getByText("额度 · 到点自动重置")).toBeInTheDocument();
+    expect(within(c).getByRole("progressbar", { name: "每周" })).toHaveAttribute("aria-valuenow", "18");
+    expect(within(c).getByText("3f9a12c0")).toBeInTheDocument();
+    expect(within(c).getByText("这个账号可以接收 TokHive 的请求。额度用完时会自动暂停接单，重置后恢复。")).toBeInTheDocument();
+    // A click anywhere on the row but its buttons closes it again.
+    await userEvent.click(within(c).getByText("b***@gmail.com"));
+    expect(within(c).queryByText("3f9a12c0")).not.toBeInTheDocument();
     expect(document.body.textContent).not.toContain("b.lee@gmail.com");
+  });
+
+  it("puts an account that needs the person first, opened", async () => {
+    await show(snapshot({ platforms: { claude: platform("sharing"), openai: platform("action", "codex_authorization_rejected") } }));
+    const rows = await screen.findAllByRole("article");
+    expect(rows[0]).toHaveAccessibleName(/OpenAI/);
+    expect(within(rows[0]).getByRole("button", { name: "收起详情" })).toHaveAttribute("aria-expanded", "true");
+    expect(within(rows[1]).getByRole("button", { name: "展开详情" })).toHaveAttribute("aria-expanded", "false");
   });
 
   it("syncing: says what it waits for and shows no quota yet", async () => {
     await show(snapshot({ overview: overview({ accounts: [claude] }), platforms: { claude: platform("syncing", "capabilities_unknown") } }));
-    const c = await screen.findByRole("article", { name: /Claude/ });
+    const c = await opened(/Claude/);
     expect(within(c).getByText("正在同步")).toBeInTheDocument();
     expect(within(c).getByText(/通常需要 1 到 3 分钟/)).toBeInTheDocument();
     expect(within(c).getByText("额度 · 暂无数据")).toBeInTheDocument();
@@ -56,7 +82,7 @@ describe("account conclusions", () => {
   it("paused: offers to start sharing", async () => {
     await show(snapshot({ platforms: { claude: platform("paused", "manually_paused"), openai: platform("paused", "manually_paused") } }));
     expect(await screen.findByRole("heading", { name: "所有共享已暂停" })).toBeInTheDocument();
-    const c = card(/Claude/);
+    const c = await opened(/Claude/);
     expect(within(c).getByText("已暂停")).toBeInTheDocument();
     expect(within(c).getByText("你暂停了共享，这个账号不会接新的请求。")).toBeInTheDocument();
     expect(within(c).getByRole("button", { name: "开始共享" })).toBeInTheDocument();
@@ -68,28 +94,32 @@ describe("account conclusions", () => {
       { seconds: 604800, used_percent: 100, reset_at: new Date(Date.now() + 3 * 86400e3).toISOString() },
     ];
     await show(snapshot({ platforms: { claude: platform("sharing"), openai: platform("waiting", "quota_exhausted", { windows }) } }));
-    const c = await screen.findByRole("article", { name: /ChatGPT/ });
+    const c = await opened(/OpenAI/);
     expect(within(c).getByText("暂时不能接单")).toBeInTheDocument();
     expect(within(c).getByText(/^本周额度已用完，周. \d\d:\d\d 重置后自动恢复共享。$/)).toBeInTheDocument();
-    expect(within(c).getByText("100%")).toHaveClass("text-bad");
+    // The row names the window that ran out; the bar of a full window is red.
+    expect(within(c).getAllByText("每周 · 已用 100%")).toHaveLength(2);
+    for (const bar of within(c).getAllByRole("progressbar", { name: "每周" })) expect(bar.firstElementChild).toHaveClass("bg-bad");
     expect(screen.getByRole("heading", { name: "1 个共享中，1 个暂时不能接单" })).toBeInTheDocument();
   });
 
   it("waiting for other reasons: Bee's cause and that it recovers", async () => {
     await show(snapshot({ platforms: { claude: platform("waiting", "rate_limited"), openai: platform("offline", "offline") } }));
-    expect(await within(await screen.findByRole("article", { name: /Claude/ })).findByText("平台正在限制这个账号的使用频率。")).toBeInTheDocument();
-    expect(within(card(/ChatGPT/)).getByText("TokHive 现在连不上这台电脑。")).toBeInTheDocument();
+    expect(await within(await opened(/Claude/)).findByText("平台正在限制这个账号的使用频率。")).toBeInTheDocument();
+    expect(within(await opened(/OpenAI/)).getByText("TokHive 现在连不上这台电脑。")).toBeInTheDocument();
   });
 
   it("missing quota windows say there is no data", async () => {
     await show(snapshot({ platforms: { claude: platform("sharing", undefined, { windows: [] }), openai: platform("sharing", undefined, { windows: [{ seconds: 18000, used_percent: null }] }) } }));
-    expect(await within(await screen.findByRole("article", { name: /Claude/ })).findByText("额度 · 暂无数据")).toBeInTheDocument();
-    expect(within(card(/ChatGPT/)).getByText("暂无数据")).toBeInTheDocument();
+    expect(await within(await opened(/Claude/)).findByText("额度 · 暂无数据")).toBeInTheDocument();
+    const openai = await opened(/OpenAI/);
+    // Neither the row nor the window has a figure to show.
+    expect(within(openai).getAllByText("暂无数据")).toHaveLength(2);
   });
 
   it("old quota data says when it was read", async () => {
     await show(snapshot({ platforms: { claude: platform("sharing", undefined, { observed_at: new Date(Date.now() - 40 * 60e3).toISOString() }), openai: platform("sharing") } }));
-    expect(await within(await screen.findByRole("article", { name: /Claude/ })).findByText(/更新于 40 分钟前/)).toBeInTheDocument();
+    expect(await within(await opened(/Claude/)).findByText(/更新于 40 分钟前/)).toBeInTheDocument();
   });
 
   it("sign-in expired here: how to sign in again, and check again", async () => {
@@ -106,10 +136,10 @@ describe("account conclusions", () => {
 
   it("imported sign-in expired: import the file again", async () => {
     await show(snapshot({ platforms: { claude: platform("sharing"), openai: platform("action", "codex_authorization_rejected") } }));
-    const c = await screen.findByRole("article", { name: /ChatGPT/ });
+    const c = await screen.findByRole("article", { name: /OpenAI/ });
     expect(within(c).getByText(/在导出文件的那台电脑上重新登录/)).toBeInTheDocument();
     await userEvent.click(within(c).getByRole("button", { name: "重新导入凭证文件" }));
-    expect(await screen.findByRole("heading", { name: "导入 ChatGPT 凭证文件" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "导入 OpenAI 凭证文件" })).toBeInTheDocument();
   });
 
   it("client switched accounts: names the new one and confirms the switch", async () => {
@@ -129,15 +159,15 @@ describe("account conclusions", () => {
 
   it("account used by someone else: offers to remove it", async () => {
     await show(snapshot({ platforms: { claude: platform("sharing"), openai: platform("action", "codex_account_in_use") } }));
-    const c = await screen.findByRole("article", { name: /ChatGPT/ });
+    const c = await screen.findByRole("article", { name: /OpenAI/ });
     expect(within(c).getByText("这个 ChatGPT 账号已被另一个 TokHive 账号使用。")).toBeInTheDocument();
     await userEvent.click(within(c).getByRole("button", { name: "删除这个账号" }));
-    expect(await screen.findByRole("dialog", { name: "删除 ChatGPT 账号？" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "删除 OpenAI 账号？" })).toBeInTheDocument();
   });
 
   it("restricted: contact support with the account number", async () => {
     const shell = await show(snapshot({ platforms: { claude: platform("sharing"), openai: platform("restricted", "banned") } }));
-    const c = await screen.findByRole("article", { name: /ChatGPT/ });
+    const c = await screen.findByRole("article", { name: /OpenAI/ });
     expect(within(c).getByText("平台限制")).toBeInTheDocument();
     expect(within(c).getByText("TokHive 暂停了这个账号的共享。")).toBeInTheDocument();
     expect(within(c).queryByRole("button", { name: "暂停共享" })).not.toBeInTheDocument();
@@ -165,8 +195,8 @@ describe("account conclusions", () => {
 
   it("the account number term explains itself on focus", async () => {
     await show(snapshot());
-    const c = await screen.findByRole("article", { name: /Claude/ });
-    const term = within(c).getByRole("button", { name: "编号" });
+    const c = await opened(/Claude/);
+    const term = within(c).getByRole("button", { name: "账号编号" });
     term.focus();
     expect(await screen.findByRole("tooltip")).toHaveTextContent("用于联系客服时核对账号，不是密码，可以放心提供。");
   });
@@ -238,7 +268,7 @@ describe("pause, resume, remove", () => {
   it("removing an imported account says its copy goes too; a failure keeps it", async () => {
     const shell = await show(snapshot());
     shell.answer(() => refuse(502, "pause_unconfirmed"));
-    const c = await screen.findByRole("article", { name: /ChatGPT/ });
+    const c = await screen.findByRole("article", { name: /OpenAI/ });
     await userEvent.click(within(c).getByRole("button", { name: "更多操作" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "删除账号" }));
     const dialog = await screen.findByRole("dialog");
@@ -247,7 +277,7 @@ describe("pause, resume, remove", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("删除失败：TokHive 没有确认暂停，所以什么都没变。");
     expect(within(dialog).getByRole("button", { name: "重试" })).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
-    expect(card(/ChatGPT/)).toBeInTheDocument();
+    expect(card(/OpenAI/)).toBeInTheDocument();
   });
 
   it("a switch Hive did not confirm keeps the card and says why", async () => {
@@ -351,12 +381,12 @@ describe("English", () => {
     expect(within(c).getByText("Needs your attention")).toBeInTheDocument();
     expect(within(c).getByText("Claude rejected this account's sign-in. It has usually expired.")).toBeInTheDocument();
     expect(within(c).getByRole("button", { name: "I signed in again, check again" })).toBeInTheDocument();
-    expect(within(card(/ChatGPT/)).getByRole("button", { name: "Start sharing" })).toBeInTheDocument();
+    expect(within(card(/OpenAI/)).getByRole("button", { name: "Start sharing" })).toBeInTheDocument();
   });
 
   it("joins Bee's cause and fix with a space in English", async () => {
     await show(snapshot({ overview: overview({ accounts: [claude] }), platforms: { claude: platform("syncing", "capabilities_unknown") } }), { language: "en", resolved_language: "en" });
-    const c = await screen.findByRole("article", { name: /Claude/ });
+    const c = await opened(/Claude/);
     expect(within(c).getByText("Bee is reading this account's models and quota. Nothing to do. It usually takes 1 to 3 minutes.")).toBeInTheDocument();
   });
 

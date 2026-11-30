@@ -125,7 +125,7 @@ function renderScreen(screen: Screen) {
     case "accounts":
       return <Home />;
     case "add":
-      return <AddAccount key={screen.replacing?.id ?? "add"} initialStep={screen.step} platform={screen.platform} replacing={screen.replacing} />;
+      return <AddAccount key={screen.again?.id ?? screen.replacing?.id ?? "add"} initialStep={screen.step} platform={screen.platform} replacing={screen.replacing} again={screen.again} />;
     default:
       return <Dashboard />;
   }

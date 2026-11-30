@@ -1,9 +1,16 @@
 // What the window shows, derived from the shell's snapshot.
-import type { Account, Overview, PlatformId, SharingState, Snapshot } from "./bee";
+import type { Account, Overview, PlatformId, QuotaWindow, SharingState, Snapshot } from "./bee";
 import type { Messages } from "./i18n";
 
-/** Platforms in the order the home page groups them. */
-export const PLATFORMS: PlatformId[] = ["claude", "openai"];
+/** Platforms in the order the window lists them. */
+export const PLATFORMS: PlatformId[] = ["openai", "claude", "google"];
+
+export function isPlatform(name: string | undefined): name is PlatformId {
+  return PLATFORMS.includes(name as PlatformId);
+}
+
+/** Platforms whose accounts Bee signs in to itself, in the browser. */
+export const BROWSER_SIGN_IN: PlatformId[] = ["google"];
 
 /** How long "syncing" may last before the person is asked to look. */
 export const STUCK_SYNCING_MS = 10 * 60 * 1000;
@@ -42,7 +49,7 @@ export function accountsOf(overview: Overview | null): Account[] {
   if (!overview) return [];
   if (overview.accounts) return overview.accounts;
   return overview.sources
-    .filter((s): s is { name: string; platform: PlatformId } => s.platform === "claude" || s.platform === "openai")
+    .filter((s): s is { name: string; platform: PlatformId } => isPlatform(s.platform))
     .map((s) => ({ id: "", platform: s.platform, source: "local" as const }));
 }
 
@@ -74,6 +81,21 @@ export function summaryText(states: SharingState[], t: Messages): string {
   if (count("waiting", "offline")) parts.push(t.summary.parts.waiting(count("waiting", "offline")));
   if (count("paused")) parts.push(t.summary.parts.paused(count("paused")));
   return parts.join(t.summary.join);
+}
+
+/** Whether an account needs the person: it is listed first and opened. */
+export function needsPerson(status: CardStatus | null): boolean {
+  return status?.state === "action" || status?.state === "restricted";
+}
+
+/** The quota window closest to running out. */
+export function tightest(windows: QuotaWindow[] | null | undefined): QuotaWindow | null {
+  let best: QuotaWindow | null = null;
+  for (const window of windows ?? []) {
+    if (window.used_percent === null) continue;
+    if (!best || window.used_percent > (best.used_percent ?? -1)) best = window;
+  }
+  return best;
 }
 
 export type Tone = "good" | "warn" | "bad" | "idle";

@@ -64,7 +64,7 @@ describe("adding an OpenAI or Claude account in the browser", () => {
     await userEvent.type(field, "abc123#state");
     await userEvent.click(screen.getByRole("button", { name: "提交" }));
     expect(await screen.findByRole("heading", { name: "Claude 账号已添加" })).toBeInTheDocument();
-    expect(screen.getByText(/m\*\*\*@gmail.com · Max/)).toBeInTheDocument();
+    expect(screen.getByText(/m\.chen@gmail\.com · Max/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "完成" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });

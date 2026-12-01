@@ -23,7 +23,7 @@ describe("the dashboard", () => {
     show(snapshot({ platforms: { claude: platform("sharing"), openai: platform("action", "codex_authorization_rejected") } }));
     expect(await screen.findByRole("heading", { name: "仪表盘" })).toBeInTheDocument();
     const main = screen.getByRole("main");
-    expect(within(main).getByText("a***@gmail.com")).toBeInTheDocument();
+    expect(within(main).getByText("a.chen@gmail.com")).toBeInTheDocument();
     expect(within(main).getByText("已连接")).toBeInTheDocument();
     expect(within(main).getByText("1 个在共享")).toBeInTheDocument();
     expect(within(main).getByText(/1 个待处理/)).toBeInTheDocument();

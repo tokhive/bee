@@ -10,7 +10,7 @@ import { Term } from "../components/ui/term";
 import type { Settings, SettingsChange, Theme } from "../lib/bee";
 import { maskEmail } from "../lib/format";
 import { managesAccounts } from "../lib/model";
-import { cn, isMac } from "../lib/utils";
+import { cn, isMacOS } from "../lib/utils";
 import { NetworkSettings } from "./NetworkSettings";
 import { UpdateRow } from "./UpdateRow";
 
@@ -48,6 +48,7 @@ export function SettingsPage() {
   const exportReport = useDiagnostics();
   const overview = snapshot?.overview ?? null;
   const s = t.settings;
+  const mac = isMacOS();
 
   const change = async (next: SettingsChange) => {
     try {
@@ -103,7 +104,7 @@ export function SettingsPage() {
         <Group title={s.general}>
           {toggle("autostart", s.autostart, s.autostartHint)}
           {toggle("prevent_sleep", s.preventSleep, s.preventSleepHint)}
-          {toggle("keep_in_tray", s.keepInTray(isMac), settings?.tray_available === false ? s.noTray : s.keepInTrayHint, settings?.tray_available === false)}
+          {toggle("keep_in_tray", s.keepInTray(mac), settings?.tray_available === false ? s.noTray : s.keepInTrayHint, settings?.tray_available === false)}
           {toggle("notify", s.notify, s.notifyHint)}
           <Row title={s.language} htmlFor="setting-language">
             <select
@@ -129,6 +130,23 @@ export function SettingsPage() {
               onChange={(theme) => change({ theme })}
             />
           </Row>
+          {mac && (
+            <details className="px-4 py-3 text-[13px]">
+              <summary className="cursor-pointer font-medium text-fg">{s.shortcuts}</summary>
+              <dl className="mt-2.5 mb-0 grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-2 text-[12.5px]">
+                {s.shortcutItems.map(([label, keys]) => (
+                  <React.Fragment key={keys}>
+                    <dt className="text-muted">{label}</dt>
+                    <dd className="m-0 text-right">
+                      <kbd className="inline-block rounded border border-line bg-sunken px-1.5 py-0.5 font-sans text-[11.5px] font-medium text-fg2 tabular-nums">
+                        {keys}
+                      </kbd>
+                    </dd>
+                  </React.Fragment>
+                ))}
+              </dl>
+            </details>
+          )}
         </Group>
         <Group title={s.network}>
           <div className="px-4 py-3">

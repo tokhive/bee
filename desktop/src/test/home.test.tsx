@@ -261,7 +261,7 @@ describe("pause, resume, remove", () => {
     const dialog = await screen.findByRole("dialog", { name: "删除 Claude 账号？" });
     expect(within(dialog).getByText("删除后，这台电脑将不再共享 b***@gmail.com。")).toBeInTheDocument();
     expect(within(dialog).getByText("不会退出你在 Claude Code 里的登录。")).toBeInTheDocument();
-    expect(within(dialog).getByText("账号仍归属于你的 TokHive 账号，其他人无法添加。")).toBeInTheDocument();
+    expect(within(dialog).getByText("TokHive 也会移除这个账号，之后你或其他人都可以重新添加。")).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: "删除" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(shell.calls).toContainEqual({ method: "DELETE", path: "/v1/accounts/acc_claude", body: undefined });

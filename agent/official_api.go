@@ -30,8 +30,9 @@ type officialAPIPlatform struct {
 	page func(origin, cursor string) string
 	read func(body io.Reader) (ids []string, next string, ok bool)
 	// probe, for a key that may not read a listing, is the address at which
-	// a selected model counts the tokens of a short request instead.
-	probe    func(origin, model string) string
+	// a selected model counts the tokens of a short request instead, under
+	// the source's project when it names one.
+	probe    func(origin, project, model string) string
 	register func(r *beewire.CredentialRegistration, k *beewire.OfficialAPIKey)
 }
 
@@ -87,9 +88,12 @@ var (
 	}
 	// vertexAPI is a Vertex AI API key: an express-mode key, or a Google Cloud
 	// API key bound to a service account. Google takes it bare in
-	// x-goog-api-key on the global endpoint, which names no project. Vertex AI
-	// lists publisher models to OAuth callers only, so each selected model is
-	// probed with countTokens instead, which Google does not charge for.
+	// x-goog-api-key on the global host. Without a project the request names
+	// none, and Google routes it to a region of its choosing that may not
+	// offer every model; with one it names the project's global location,
+	// which does. Vertex AI lists publisher models to OAuth callers only, so
+	// each selected model is probed with countTokens instead, which Google
+	// does not charge for.
 	vertexAPI = officialAPIPlatform{
 		name: "vertex_api", label: "Vertex AI API", code: "BEE-CONFIG-VERTEX-API",
 		target: "aiplatform.googleapis.com:443", origin: "https://aiplatform.googleapis.com", statusPath: "/api/bee/vertex-api/status",
@@ -97,8 +101,8 @@ var (
 		listing: func(req *http.Request, key string) {
 			req.Header.Set("X-Goog-Api-Key", key)
 		},
-		probe: func(origin, model string) string {
-			return origin + "/v1/publishers/google/models/" + url.PathEscape(model) + ":countTokens"
+		probe: func(origin, project, model string) string {
+			return origin + beewire.VertexModelPath(project, model) + ":countTokens"
 		},
 		register: func(r *beewire.CredentialRegistration, k *beewire.OfficialAPIKey) { r.VertexAPI = k },
 	}
@@ -150,9 +154,12 @@ func readGeminiListing(body io.Reader) ([]string, string, bool) {
 // 0037, 0050, 0051).
 // The key file is read again on every cycle, so replacing it needs no restart.
 type officialAPISource struct {
-	LocalURL                       string   `json:"local_url,omitempty"`
-	KeyFile                        string   `json:"key_file"`
-	Models                         []string `json:"models"`
+	LocalURL string   `json:"local_url,omitempty"`
+	KeyFile  string   `json:"key_file"`
+	Models   []string `json:"models"`
+	// Project is the Google Cloud project a Vertex AI key's calls name, at
+	// its global location. Optional, and only for a Vertex AI key.
+	Project                        string `json:"project,omitempty"`
 	platform                       *officialAPIPlatform
 	transport                      http.RoundTripper
 	registeredLease, registeredKey string
@@ -189,6 +196,9 @@ func (s *officialAPISource) validate() error {
 	}
 	if len(s.Models) == 0 || !beewire.ValidModelIDs(s.Models) {
 		return fail(code, "models must select 1 to 512 distinct model IDs")
+	}
+	if s.Project != "" && (s.spec().probe == nil || !beewire.ValidProjectID(s.Project)) {
+		return fail(code, "project must be a Google Cloud project ID, and only a Vertex AI key takes one")
 	}
 	_, err := s.key()
 	return err
@@ -244,7 +254,7 @@ func (s *officialAPISource) synchronize(ctx context.Context, state localState, l
 		return errInboxIdentity
 	}
 	registration := beewire.CredentialRegistration{Lease: lease, Envelope: envelope}
-	p.register(&registration, &beewire.OfficialAPIKey{KeyFingerprint: print})
+	p.register(&registration, &beewire.OfficialAPIKey{KeyFingerprint: print, Project: s.Project})
 	if err = callState(ctx, httpClient(), state, "/api/bee/credentials", "POST", registration, nil); err != nil {
 		return err
 	}
@@ -331,7 +341,7 @@ func (s *officialAPISource) probeModels(ctx context.Context, client *http.Client
 	}
 	found := []string{}
 	for _, model := range s.Models {
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, p.probe(origin, model), strings.NewReader(probeRequest))
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, p.probe(origin, s.Project, model), strings.NewReader(probeRequest))
 		req.Header.Set("Content-Type", "application/json")
 		p.listing(req, key)
 		res, err := client.Do(req)

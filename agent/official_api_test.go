@@ -310,3 +310,80 @@ func TestVertexAPIConfigNeedsItsTarget(t *testing.T) {
 		t.Fatalf("empty model selection accepted: %v", err)
 	}
 }
+
+// A Vertex key with a project probes and registers under the project's
+// global location, where Google offers every model it serves globally; the
+// path without a project goes to a region Google picks.
+func TestVertexAPIProject(t *testing.T) {
+	inbox, err := tee.GenerateInboxKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hive := &officialHive{inbox: inbox.Public(), reports: map[string][]beewire.OfficialAPIStatus{}}
+	server := httptest.NewServer(hive)
+	defer server.Close()
+	var mu sync.Mutex
+	var paths []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		paths = append(paths, r.URL.Path)
+		if !strings.HasPrefix(r.URL.Path, "/v1/projects/my-project-123456/locations/global/publishers/google/models/") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		io.WriteString(w, `{"totalTokens":1}`)
+	}))
+	defer upstream.Close()
+	cfg := &egressConfig{
+		Targets:   []string{"127.0.0.1:1"},
+		VertexAPI: &officialAPISource{KeyFile: writeKey(t, "AQ.vertex-key", 0600), Models: []string{"gemini-4-neon", "gemini-4-carbon"}, Project: "my-project-123456", LocalURL: upstream.URL},
+	}
+	cfg.VertexAPI.platform = &vertexAPI
+	if err := cfg.VertexAPI.validate(); err != nil {
+		t.Fatal(err)
+	}
+	state := localState{Hive: server.URL, Credential: "device-secret", Identity: &beewire.Identity{ID: "device-1"}}
+	var out strings.Builder
+	if err := cfg.synchronizeVertexAPI(context.Background(), state, "lease-1", &out, true); err != nil {
+		t.Fatal(err)
+	}
+	if want := "/v1/projects/my-project-123456/locations/global/publishers/google/models/gemini-4-neon:countTokens,/v1/projects/my-project-123456/locations/global/publishers/google/models/gemini-4-carbon:countTokens"; strings.Join(paths, ",") != want {
+		t.Fatalf("probes: %v", paths)
+	}
+	if len(hive.registered) != 1 || hive.registered[0].VertexAPI == nil || hive.registered[0].VertexAPI.Project != "my-project-123456" || !hive.registered[0].VertexAPI.Valid() {
+		t.Fatalf("registration does not carry the project: %+v", hive.registered)
+	}
+	if reports := hive.reports["/api/bee/vertex-api/status"]; len(reports) != 1 || strings.Join(reports[0].Models, ",") != "gemini-4-neon,gemini-4-carbon" {
+		t.Fatalf("report: %+v", reports)
+	}
+
+	// Without a project the source keeps express mode's path and registers
+	// none.
+	if got := beewire.VertexModelPath("", "gemini-4-neon"); got != "/v1/publishers/google/models/gemini-4-neon" {
+		t.Fatalf("path without a project: %s", got)
+	}
+}
+
+func TestVertexAPIProjectValidation(t *testing.T) {
+	key := writeKey(t, "AQ.vertex-key", 0600)
+	for _, project := range []string{"my-project-123456", "474117881709", "example.com:my-project"} {
+		source := &officialAPISource{KeyFile: key, Models: []string{"gemini-4-neon"}, Project: project, platform: &vertexAPI}
+		if err := source.validate(); err != nil {
+			t.Fatalf("project %q rejected: %v", project, err)
+		}
+	}
+	for _, project := range []string{"a/b", "../x", "-x", "x y", strings.Repeat("a", 129)} {
+		source := &officialAPISource{KeyFile: key, Models: []string{"gemini-4-neon"}, Project: project, platform: &vertexAPI}
+		if err := source.validate(); err == nil || !strings.Contains(err.Error(), "BEE-CONFIG-VERTEX-API") {
+			t.Fatalf("project %q accepted: %v", project, err)
+		}
+	}
+	gemini := &officialAPISource{KeyFile: key, Models: []string{"gemini-4-neon"}, Project: "my-project-123456", platform: &geminiAPI}
+	if err := gemini.validate(); err == nil || !strings.Contains(err.Error(), "BEE-CONFIG-GEMINI-API") {
+		t.Fatalf("a Gemini API key took a project: %v", err)
+	}
+	if (beewire.OfficialAPIKey{KeyFingerprint: fingerprint("k"), Project: "a/b"}).Valid() {
+		t.Fatal("a registration with an unsafe project is valid")
+	}
+}

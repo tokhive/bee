@@ -217,7 +217,7 @@ func TestVertexAPISynchronization(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
-		model, ok := strings.CutPrefix(r.URL.Path, "/v1/publishers/google/models/")
+		model, ok := strings.CutPrefix(r.URL.Path, "/v1/projects/my-project-123456/locations/global/publishers/google/models/")
 		model, counts := strings.CutSuffix(model, ":countTokens")
 		body, _ := io.ReadAll(r.Body)
 		if r.Method != http.MethodPost || !ok || !counts || r.Header.Get("Authorization") != "" || r.URL.RawQuery != "" || !strings.Contains(string(body), `"contents"`) {
@@ -236,7 +236,7 @@ func TestVertexAPISynchronization(t *testing.T) {
 	defer upstream.Close()
 	cfg := &egressConfig{
 		Targets:   []string{"127.0.0.1:1"},
-		VertexAPI: &officialAPISource{KeyFile: writeKey(t, "AQ.vertex-key", 0600), Models: []string{"gemini-4-neon", "gemini-4-argon", "gemini-4-carbon"}, LocalURL: upstream.URL},
+		VertexAPI: &officialAPISource{KeyFile: writeKey(t, "AQ.vertex-key", 0600), Models: []string{"gemini-4-neon", "gemini-4-argon", "gemini-4-carbon"}, Project: "my-project-123456", LocalURL: upstream.URL},
 	}
 	cfg.VertexAPI.platform = &vertexAPI
 	if err := cfg.VertexAPI.validate(); err != nil {
@@ -294,7 +294,7 @@ func TestVertexAPISynchronization(t *testing.T) {
 }
 
 func TestVertexAPIConfigNeedsItsTarget(t *testing.T) {
-	cfg := &egressConfig{Targets: []string{"generativelanguage.googleapis.com:443"}, VertexAPI: &officialAPISource{KeyFile: writeKey(t, "AQ.vertex-key", 0600), Models: []string{"gemini-4-neon"}}}
+	cfg := &egressConfig{Targets: []string{"generativelanguage.googleapis.com:443"}, VertexAPI: &officialAPISource{KeyFile: writeKey(t, "AQ.vertex-key", 0600), Models: []string{"gemini-4-neon"}, Project: "my-project-123456"}}
 	if err := cfg.validate(); err == nil || !strings.Contains(err.Error(), "aiplatform.googleapis.com:443") {
 		t.Fatalf("missing target accepted: %v", err)
 	}
@@ -305,15 +305,19 @@ func TestVertexAPIConfigNeedsItsTarget(t *testing.T) {
 	if cfg.VertexAPI.spec() != &vertexAPI {
 		t.Fatal("vertex_api is not treated as a Vertex AI key")
 	}
-	empty := &egressConfig{Targets: []string{"aiplatform.googleapis.com:443"}, VertexAPI: &officialAPISource{KeyFile: cfg.VertexAPI.KeyFile}}
+	empty := &egressConfig{Targets: []string{"aiplatform.googleapis.com:443"}, VertexAPI: &officialAPISource{KeyFile: cfg.VertexAPI.KeyFile, Project: "my-project-123456"}}
 	if err := empty.validate(); err == nil || !strings.Contains(err.Error(), "BEE-CONFIG-VERTEX-API") {
 		t.Fatalf("empty model selection accepted: %v", err)
 	}
+	noProject := &egressConfig{Targets: []string{"aiplatform.googleapis.com:443"}, VertexAPI: &officialAPISource{KeyFile: cfg.VertexAPI.KeyFile, Models: []string{"gemini-4-neon"}}}
+	if err := noProject.validate(); err == nil || !strings.Contains(err.Error(), "BEE-CONFIG-VERTEX-API") || !strings.Contains(err.Error(), "project") {
+		t.Fatalf("a Vertex AI key without a project accepted: %v", err)
+	}
 }
 
-// A Vertex key with a project probes and registers under the project's
-// global location, where Google offers every model it serves globally; the
-// path without a project goes to a region Google picks.
+// A Vertex key probes and registers under its project's global location,
+// where Google offers every model it serves globally, never express mode's
+// path, which Google routes to a region of its choosing.
 func TestVertexAPIProject(t *testing.T) {
 	inbox, err := tee.GenerateInboxKey()
 	if err != nil {
@@ -357,12 +361,6 @@ func TestVertexAPIProject(t *testing.T) {
 	if reports := hive.reports["/api/bee/vertex-api/status"]; len(reports) != 1 || strings.Join(reports[0].Models, ",") != "gemini-4-neon,gemini-4-carbon" {
 		t.Fatalf("report: %+v", reports)
 	}
-
-	// Without a project the source keeps express mode's path and registers
-	// none.
-	if got := beewire.VertexModelPath("", "gemini-4-neon"); got != "/v1/publishers/google/models/gemini-4-neon" {
-		t.Fatalf("path without a project: %s", got)
-	}
 }
 
 func TestVertexAPIProjectValidation(t *testing.T) {
@@ -373,7 +371,7 @@ func TestVertexAPIProjectValidation(t *testing.T) {
 			t.Fatalf("project %q rejected: %v", project, err)
 		}
 	}
-	for _, project := range []string{"a/b", "../x", "-x", "x y", strings.Repeat("a", 129)} {
+	for _, project := range []string{"", "a/b", "../x", "-x", "x y", strings.Repeat("a", 129)} {
 		source := &officialAPISource{KeyFile: key, Models: []string{"gemini-4-neon"}, Project: project, platform: &vertexAPI}
 		if err := source.validate(); err == nil || !strings.Contains(err.Error(), "BEE-CONFIG-VERTEX-API") {
 			t.Fatalf("project %q accepted: %v", project, err)

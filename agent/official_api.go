@@ -88,11 +88,10 @@ var (
 	}
 	// vertexAPI is a Vertex AI API key: an express-mode key, or a Google Cloud
 	// API key bound to a service account. Google takes it bare in
-	// x-goog-api-key on the global host. Without a project the request names
-	// none, and Google routes it to a region of its choosing that may not
-	// offer every model; with one it names the project's global location,
-	// which does. Vertex AI lists publisher models to OAuth callers only, so
-	// each selected model is probed with countTokens instead, which Google
+	// x-goog-api-key on the global host, at the project's global location,
+	// which offers every model Vertex AI serves globally; so the source must
+	// name its project. Vertex AI lists publisher models to OAuth callers only,
+	// so each selected model is probed with countTokens instead, which Google
 	// does not charge for.
 	vertexAPI = officialAPIPlatform{
 		name: "vertex_api", label: "Vertex AI API", code: "BEE-CONFIG-VERTEX-API",
@@ -158,7 +157,8 @@ type officialAPISource struct {
 	KeyFile  string   `json:"key_file"`
 	Models   []string `json:"models"`
 	// Project is the Google Cloud project a Vertex AI key's calls name, at
-	// its global location. Optional, and only for a Vertex AI key.
+	// its global location: required for a Vertex AI key, refused for any
+	// other.
 	Project                        string `json:"project,omitempty"`
 	platform                       *officialAPIPlatform
 	transport                      http.RoundTripper
@@ -197,8 +197,10 @@ func (s *officialAPISource) validate() error {
 	if len(s.Models) == 0 || !beewire.ValidModelIDs(s.Models) {
 		return fail(code, "models must select 1 to 512 distinct model IDs")
 	}
-	if s.Project != "" && (s.spec().probe == nil || !beewire.ValidProjectID(s.Project)) {
-		return fail(code, "project must be a Google Cloud project ID, and only a Vertex AI key takes one")
+	if vertex := s.spec().probe != nil; vertex && !beewire.ValidProjectID(s.Project) {
+		return fail(code, "project must be the Google Cloud project ID of the Vertex AI key")
+	} else if !vertex && s.Project != "" {
+		return fail(code, "only a Vertex AI key takes a project")
 	}
 	_, err := s.key()
 	return err

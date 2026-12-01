@@ -122,7 +122,7 @@ var problems = map[string]problem{
 	},
 	"BEE-CONFIG-VERTEX-API": {
 		"Vertex AI API supply configuration is invalid",
-		"select 1 to 512 distinct model IDs; local_url is only for loopback test fixtures",
+		"set vertex_api.project to the key's Google Cloud project ID and select 1 to 512 distinct model IDs; local_url is only for loopback test fixtures",
 	},
 	"BEE-CONFIG-VERTEX-API-KEY": {
 		"the Vertex AI API key file is missing, unreadable, open to other users or does not hold a single key",

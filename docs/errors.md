@@ -432,7 +432,7 @@ Gemini API Key 文件不可读取或内容无效。`gemini_api.key_file` 必须�
 
 ### BEE-CONFIG-VERTEX-API
 
-Vertex AI API 供给配置无效。`vertex_api.models` 必须选择 1–512 个不重复的模型 ID；可选的 `vertex_api.project` 必须是 Google Cloud 项目 ID（例如 `my-project-123456`），其他官方 Key 不接受这一项；`local_url` 仅用于全部目标均为 loopback 的本地测试。
+Vertex AI API 供给配置无效。必须填写 `vertex_api.project`，值为 Key 所在的 Google Cloud 项目 ID（例如 `my-project-123456`，也可以填项目编号）；Bee 的请求都发往该项目的全局位置。`vertex_api.models` 必须选择 1–512 个不重复的模型 ID。其他官方 Key 不接受 `project`。`local_url` 仅用于全部目标均为 loopback 的本地测试。
 
 ### BEE-CONFIG-VERTEX-API-KEY
 

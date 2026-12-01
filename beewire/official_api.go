@@ -12,9 +12,8 @@ import (
 type OfficialAPIKey struct {
 	KeyFingerprint string `json:"key_fingerprint"`
 	// Project is the Google Cloud project a Vertex AI key's requests name,
-	// empty for every other key and for a Vertex AI key that calls the
-	// endpoint without a project. It is not secret: the key only works on
-	// projects its own account may use.
+	// required for a Vertex AI key and empty for every other key. It is not
+	// secret: the key only works on projects its own account may use.
 	Project string `json:"project,omitempty"`
 }
 
@@ -22,15 +21,14 @@ func (k OfficialAPIKey) Valid() bool {
 	return validFingerprint(k.KeyFingerprint) && (k.Project == "" || ValidProjectID(k.Project))
 }
 
-// VertexModelPath is the path of a Gemini model on Vertex AI's global host,
-// to which a method such as ":countTokens" is appended. Without a project it
-// is express mode's path, which names none, and Google routes the call to a
-// region it picks; with one it is the project's global location, which
-// offers every model Vertex AI serves globally.
+// VertexModelPath is the path of a Gemini model at a project's global
+// location on Vertex AI's global host, to which a method such as
+// ":countTokens" is appended. The global location offers every model Vertex
+// AI serves globally. Express mode's path, which names no project, is not
+// used: Google routes it to a region of its choosing, which may offer only
+// some models (one project's went to asia-southeast1, with one of the four
+// Gemini 4 models).
 func VertexModelPath(project, model string) string {
-	if project == "" {
-		return "/v1/publishers/google/models/" + url.PathEscape(model)
-	}
 	return "/v1/projects/" + url.PathEscape(project) + "/locations/global/publishers/google/models/" + url.PathEscape(model)
 }
 

@@ -51,14 +51,14 @@ describe("first run and linking", () => {
 
     await userEvent.click(screen.getByRole("button", { name: /Claude/ }));
     // The sign-in found here comes first and is chosen, since nothing more is needed.
-    expect(await screen.findByText("b***@gmail.com · Max")).toBeInTheDocument();
+    expect(await screen.findByText("b.lee@gmail.com · Max")).toBeInTheDocument();
     expect(screen.getAllByRole("radio").map((r) => r.getAttribute("aria-label"))).toEqual(["使用本机登录", "浏览器授权"]);
     expect(screen.getByRole("radio", { name: "使用本机登录" })).toHaveAttribute("aria-checked", "true");
     await userEvent.click(screen.getByRole("button", { name: "添加并开始共享" }));
     expect(shell.calls).toContainEqual({ method: "POST", path: "/v1/accounts", body: { platform: "claude", source: "local" } });
     shell.push(snapshot({ overview: overview({ accounts: [claude] }), platforms: { claude: platform("syncing", "capabilities_unknown") } }));
     expect(await screen.findByRole("heading", { name: "已添加 Claude 账号，正在同步" })).toBeInTheDocument();
-    expect(screen.getByText("已绑定到 a***@gmail.com")).toBeInTheDocument();
+    expect(screen.getByText("已绑定到 a.chen@gmail.com")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "进入仪表盘" }));
     expect(await screen.findByRole("heading", { name: "仪表盘" })).toBeInTheDocument();
     await openAccounts();
@@ -159,7 +159,7 @@ describe("the page that ends setup says what is true", () => {
     await userEvent.click(await screen.findByRole("button", { name: "开始" }));
     await userEvent.click(screen.getByRole("button", { name: "登录 TokHive 并绑定这台电脑" }));
     await userEvent.click(await screen.findByRole("button", { name: /Claude/ }, { timeout: 3000 }));
-    await screen.findByText("b***@gmail.com · Max");
+    await screen.findByText("b.lee@gmail.com · Max");
     await userEvent.click(screen.getByRole("button", { name: "添加并开始共享" }));
     act(() => shell.push(snapshot({ overview: overview({ accounts: [claude] }), platforms: { claude: state } })));
   }
@@ -218,7 +218,7 @@ describe("adding an account", () => {
     expect(screen.getByRole("button", { name: "在浏览器中授权" })).toBeEnabled();
     shell.answer(() => ({ platform: "openai", available: true, email: "c.wu@outlook.com", plan: "plus" }));
     await userEvent.click(screen.getByRole("button", { name: "重新检测" }));
-    expect(await screen.findByText("c***@outlook.com · Plus")).toBeInTheDocument();
+    expect(await screen.findByText("c.wu@outlook.com · Plus")).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "使用本机登录" })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByRole("button", { name: "添加并开始共享" })).toBeEnabled();
   });
@@ -256,7 +256,7 @@ describe("adding an account", () => {
     const shell = show(onlyCodex());
     shell.answer((method) => (method === "POST" ? refuse(422, "BEE-CLAUDE-EXPIRED") : { platform: "claude", available: true, email: "b.lee@gmail.com", plan: "max" }));
     await pick(/Claude/);
-    await screen.findByText("b***@gmail.com · Max");
+    await screen.findByText("b.lee@gmail.com · Max");
     await userEvent.click(screen.getByRole("button", { name: "添加并开始共享" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Claude Code 的登录已经过期。打开一次 Claude Code，让它自动续期。");
     expect(screen.getByRole("heading", { name: "添加 Claude 账号" })).toBeInTheDocument();
@@ -305,7 +305,7 @@ describe("settings, about and quitting", () => {
     const shell = show(snapshot());
     await userEvent.click(await screen.findByRole("button", { name: "设置" }));
     const account = screen.getByRole("region", { name: "TokHive 账号" });
-    expect(within(account).getByText("a***@gmail.com")).toBeInTheDocument();
+    expect(within(account).getByText("a.chen@gmail.com")).toBeInTheDocument();
     expect(within(account).getByText("https://console.tokhive.ai")).toBeInTheDocument();
     await userEvent.click(within(account).getByRole("button", { name: "复制" }));
     expect(shell.copy).toHaveBeenCalledWith("https://console.tokhive.ai");

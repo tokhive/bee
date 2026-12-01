@@ -36,7 +36,7 @@ describe("account conclusions", () => {
     expect(screen.getByText(/Bee 已连接 · 2 个在共享/)).toBeInTheDocument();
     const c = card(/Claude/);
     expect(within(c).getByText("共享中")).toBeInTheDocument();
-    expect(within(c).getByText("b***@gmail.com")).toBeInTheDocument();
+    expect(within(c).getByText("b.lee@gmail.com")).toBeInTheDocument();
     expect(within(c).getByText("本机登录")).toBeInTheDocument();
     expect(within(card(/OpenAI/)).getByText("导入文件")).toBeInTheDocument();
     expect(within(c).getAllByText("Max").length).toBeGreaterThan(0);
@@ -51,9 +51,8 @@ describe("account conclusions", () => {
     expect(within(c).getByText("3f9a12c0")).toBeInTheDocument();
     expect(within(c).getByText("这个账号可以接收 TokHive 的请求。额度用完时会自动暂停接单，重置后恢复。")).toBeInTheDocument();
     // A click anywhere on the row but its buttons closes it again.
-    await userEvent.click(within(c).getByText("b***@gmail.com"));
+    await userEvent.click(within(c).getByText("b.lee@gmail.com"));
     expect(within(c).queryByText("3f9a12c0")).not.toBeInTheDocument();
-    expect(document.body.textContent).not.toContain("b.lee@gmail.com");
   });
 
   it("puts an account that needs the person first, opened", async () => {
@@ -154,7 +153,7 @@ describe("account conclusions", () => {
         }),
     });
     const c = await screen.findByRole("article", { name: /Claude/ });
-    expect(await within(c).findByText("检测到 Claude Code 现在登录的是 d***@gmail.com，和之前共享的 b***@gmail.com 不同。")).toBeInTheDocument();
+    expect(await within(c).findByText("检测到 Claude Code 现在登录的是 d.kim@gmail.com，和之前共享的 b.lee@gmail.com 不同。")).toBeInTheDocument();
     await userEvent.click(within(c).getByRole("button", { name: "改用新账号" }));
     await waitFor(() => expect(shell.calls.some((c) => c.path === "/v1/accounts/acc_claude/confirm")).toBe(true));
     expect(await screen.findByText("已改用新账号")).toBeInTheDocument();
@@ -259,7 +258,7 @@ describe("pause, resume, remove", () => {
     await userEvent.click(within(c).getByRole("button", { name: "更多操作" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "删除账号" }));
     const dialog = await screen.findByRole("dialog", { name: "删除 Claude 账号？" });
-    expect(within(dialog).getByText("删除后，这台电脑将不再共享 b***@gmail.com。")).toBeInTheDocument();
+    expect(within(dialog).getByText("删除后，这台电脑将不再共享 b.lee@gmail.com。")).toBeInTheDocument();
     expect(within(dialog).getByText("不会退出你在 Claude Code 里的登录。")).toBeInTheDocument();
     expect(within(dialog).getByText("TokHive 也会移除这个账号，之后你或其他人都可以重新添加。")).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: "删除" }));

@@ -72,7 +72,7 @@ describe("a Google account", () => {
     // Choosing it starts the sign-in at once.
     expect(await screen.findByRole("heading", { name: "重新授权 Google 账号" })).toBeInTheDocument();
     expect(await screen.findByText("请在浏览器中完成登录和授权")).toBeInTheDocument();
-    expect(screen.getByText(/请登录同一个账号（g\*\*\*@gmail.com）/)).toBeInTheDocument();
+    expect(screen.getByText(/请登录同一个账号（g\.zhao@gmail\.com）/)).toBeInTheDocument();
     expect(shell.calls).toContainEqual({ method: "POST", path: "/v1/platforms/google/authorize", body: { account_id: "acc_google" } });
     expect(shell.openUrl).toHaveBeenCalledWith("https://accounts.google.com/o/oauth2/v2/auth?client_id=x");
     expect(await screen.findByRole("heading", { name: "已重新授权 Google 账号" }, POLLED)).toBeInTheDocument();
@@ -148,7 +148,7 @@ describe("adding a Google account", () => {
     await userEvent.type(field, "http://localhost:51121/oauth-callback?state=s&code=c");
     await userEvent.click(screen.getByRole("button", { name: "提交" }));
     expect(await screen.findByRole("heading", { name: "Google 账号已添加" })).toBeInTheDocument();
-    expect(screen.getByText(/h\*\*\*@gmail.com · Ultra/)).toBeInTheDocument();
+    expect(screen.getByText(/h\.lin@gmail\.com · Ultra/)).toBeInTheDocument();
   });
 
   it("cancelling ends the sign-in, so Bee stops listening", async () => {

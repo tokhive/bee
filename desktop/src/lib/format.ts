@@ -1,12 +1,18 @@
 import type { Language, QuotaWindow } from "./bee";
 import type { Messages } from "./i18n";
 
-/** b.lee@gmail.com → b***@gmail.com. The window never shows a whole address. */
+const LOCAL_FULL = 8;
+const LOCAL_HEAD = 4;
+const LOCAL_TAIL = 3;
+
+/** Show a short local part in full; longer ones keep the first 4 and last 3. wangdayong228@163.com → wang***228@163.com. */
 export function maskEmail(email?: string): string {
   if (!email) return "";
   const at = email.indexOf("@");
-  if (at <= 0) return `${email[0]}***`;
-  return `${email[0]}***${email.slice(at)}`;
+  const local = at > 0 ? email.slice(0, at) : email;
+  const domain = at > 0 ? email.slice(at) : "";
+  if (local.length <= LOCAL_FULL) return at > 0 ? email : local;
+  return `${local.slice(0, LOCAL_HEAD)}***${local.slice(-LOCAL_TAIL)}${domain}`;
 }
 
 /** max → Max, team_premium → Team Premium. */

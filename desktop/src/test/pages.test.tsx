@@ -1,6 +1,6 @@
 import { act, render, screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App";
 import { parseLine } from "../screens/Logs";
 import { claude, codex, earningsAnswer, fakeShell, overview, platform, refuse, snapshot } from "./fakeShell";
@@ -14,6 +14,7 @@ function show(first: Snapshot, settings: Partial<Settings> = {}) {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   delete document.documentElement.dataset.theme;
   localStorage.clear();
 });
@@ -223,6 +224,30 @@ describe("appearance and keeping awake", () => {
     expect(screen.getByText(/合上笔记本盖子仍会休眠/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("switch", { name: "防止电脑休眠" }));
     expect(shell.setSettings).toHaveBeenCalledWith({ prevent_sleep: true });
+  });
+
+  it("shows a collapsed shortcuts reference and sidebar hints on macOS only", async () => {
+    // Non-macOS (default jsdom UA): shortcuts section is omitted.
+    const { unmount } = render(<App shell={fakeShell(snapshot())} />);
+    await userEvent.click(await screen.findByRole("button", { name: "设置" }));
+    expect(screen.queryByText("快捷键")).toBeNull();
+    unmount();
+
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
+    show(snapshot());
+    const nav = await screen.findByRole("navigation", { name: "页面" });
+    expect(within(nav).getByRole("button", { name: "仪表盘" })).toHaveAttribute("title", "仪表盘 ⌘1");
+    expect(within(nav).getByRole("button", { name: "设置" })).toHaveAttribute("title", "设置 ⌘4");
+    await userEvent.click(within(nav).getByRole("button", { name: "设置" }));
+    const summary = screen.getByText("快捷键");
+    const details = summary.closest("details");
+    expect(details).not.toBeNull();
+    expect(details).not.toHaveAttribute("open");
+    await userEvent.click(summary);
+    expect(details).toHaveAttribute("open");
+    expect(within(details!).getByText("⌘1–⌘4")).toBeInTheDocument();
+    expect(within(details!).getByText("⌘R")).toBeInTheDocument();
+    expect(within(details!).getByText("⌘Q")).toBeInTheDocument();
   });
 });
 

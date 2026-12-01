@@ -8,7 +8,7 @@ import { BeeGlyph, StateIcon } from "../components/ui/bits";
 import { Term } from "../components/ui/term";
 import { maskEmail } from "../lib/format";
 import { accountsOf, cardStatus, globalIssue, managesAccounts, runFromCommandLine } from "../lib/model";
-import { cn } from "../lib/utils";
+import { cn, isMacOS } from "../lib/utils";
 import { useDiagnostics } from "./useDiagnostics";
 import { useUpdate } from "./useUpdate";
 
@@ -78,6 +78,7 @@ export function Sidebar() {
   const counts = useAccountCounts();
   const owner = maskEmail(snapshot?.overview?.device?.owner_email);
   const current = screen.name === "add" ? behind.name : screen.name;
+  const mac = isMacOS();
 
   const extra = (page: Page): React.ReactNode => {
     if (page === "accounts" && counts.need) return <i className="ml-auto size-[7px] flex-none rounded-full bg-bad" aria-hidden="true" />;
@@ -107,15 +108,18 @@ export function Sidebar() {
         {!collapsed && <span className="text-[17px] font-semibold tracking-[.01em]">{t.appName}</span>}
       </div>
       <ul className="m-0 flex list-none flex-col gap-0.5 px-2.5 py-1">
-        {PAGES.map((page) => {
+        {PAGES.map((page, index) => {
           const active = current === page;
+          const shortcut = mac ? `⌘${index + 1}` : "";
+          const nameWithKey = shortcut ? `${t.nav[page]} ${shortcut}` : t.nav[page];
+          const title = page === "settings" && updateReady ? `${nameWithKey} · ${t.update.badge}` : shortcut || collapsed ? nameWithKey : undefined;
           return (
             <li key={page}>
               <button
                 type="button"
                 aria-current={active ? "page" : undefined}
                 aria-description={described(page)}
-                title={page === "settings" && updateReady ? `${t.nav[page]} · ${t.update.badge}` : collapsed ? t.nav[page] : undefined}
+                title={title}
                 onClick={() => go({ name: page })}
                 className={cn(
                   "relative flex h-[34px] w-full cursor-pointer items-center gap-2.5 rounded-lg border-0 bg-transparent px-2.5 text-left text-fg2 hover:bg-hover",

@@ -5,4 +5,8 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-export const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent);
+export function isMacOS(): boolean {
+  return typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent);
+}
+
+export const isMac = isMacOS();

@@ -39,22 +39,105 @@ var reviewInstructionFiles = map[string]bool{"CLAUDE.md": true, "CLAUDE.local.md
 
 // review runs one task: download, clean, run claude, and collect the
 // outcome. The checkout is deleted afterwards, whatever happens.
+//
+// The heartbeat runs from the start, so a slow download is reported too:
+// Hive takes back a task it hears nothing about for 90 seconds. A stop Hive
+// asks for, or the cost cap, ends the task at whatever stage it is in.
 func (w *reviewWorker) review(ctx context.Context, task beewire.AgentReviewTask) beewire.AgentReviewResult {
 	ctx, cancel := context.WithDeadline(ctx, task.Deadline)
 	defer cancel()
+	meter, err := newReviewMeter(task)
+	if err != nil {
+		return reviewFailure(nil, "the task's prices are invalid: "+err.Error())
+	}
+	run := newReviewRun(ctx, meter)
+	heartbeat := w.heartbeat(run, task)
+	result := w.prepareAndRun(ctx, run, task)
+	run.cancel()
+	<-heartbeat
+	if outcome := run.outcome(); outcome != "" {
+		if result.Usage == nil {
+			result.Usage = map[string]beewire.AgentReviewUsage{}
+		}
+		return beewire.AgentReviewResult{Outcome: outcome, Usage: result.Usage}
+	}
+	return result
+}
+
+func (w *reviewWorker) prepareAndRun(ctx context.Context, run *reviewRun, task beewire.AgentReviewTask) beewire.AgentReviewResult {
 	dir, err := os.MkdirTemp("", "tokhive-review-*")
 	if err != nil {
 		return reviewFailure(nil, "could not create a working directory: "+err.Error())
 	}
 	defer os.RemoveAll(dir)
 	repo := filepath.Join(dir, "repo")
-	if err := downloadRepository(ctx, task.ArchiveURL, task.ArchiveLimit, repo); err != nil {
+	if err := downloadRepository(run.ctx, task.ArchiveURL, task.ArchiveLimit, repo); err != nil {
 		return reviewFailure(nil, "could not download the repository: "+err.Error())
 	}
 	if err := removeInstructionFiles(repo); err != nil {
 		return reviewFailure(nil, "could not prepare the repository: "+err.Error())
 	}
-	return w.runClaude(ctx, task, repo)
+	return w.runClaude(ctx, run, task, repo)
+}
+
+// reviewRun is one task in progress: its meter, and the context a stop or
+// the cap cancels, with the outcome that cancelled it.
+type reviewRun struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	meter  *reviewMeter
+	mu     sync.Mutex
+	why    string
+}
+
+func newReviewRun(ctx context.Context, meter *reviewMeter) *reviewRun {
+	run := &reviewRun{meter: meter}
+	run.ctx, run.cancel = context.WithCancel(ctx)
+	return run
+}
+
+// halt ends the task with outcome; the first outcome stands.
+func (r *reviewRun) halt(outcome string) {
+	r.mu.Lock()
+	if r.why == "" {
+		r.why = outcome
+	}
+	r.mu.Unlock()
+	r.cancel()
+}
+
+func (r *reviewRun) outcome() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.why
+}
+
+// heartbeat reports the task's progress every reviewHeartbeat until it ends,
+// and halts it when Hive answers that it should stop.
+func (w *reviewWorker) heartbeat(run *reviewRun, task beewire.AgentReviewTask) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(reviewHeartbeat)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-run.ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			cost, usage := run.meter.snapshot()
+			if answer := w.progress(run.ctx, task, cost, usage); answer.Stop {
+				slog.Info("review stopped by Hive", "module", "review", "task", task.ID, "reason", answer.Reason)
+				if answer.CapReached {
+					run.halt(beewire.AgentReviewCapReached)
+				} else {
+					run.halt(beewire.AgentReviewStopped)
+				}
+			}
+		}
+	}()
+	return done
 }
 
 func reviewFailure(usage map[string]beewire.AgentReviewUsage, message string) beewire.AgentReviewResult {
@@ -214,15 +297,12 @@ func reviewArguments(task beewire.AgentReviewTask) []string {
 }
 
 // runClaude runs claude in the checkout and follows its stream: the running
-// cost against the cap, the heartbeat, a usage limit, and the result.
-func (w *reviewWorker) runClaude(ctx context.Context, task beewire.AgentReviewTask, repo string) beewire.AgentReviewResult {
-	meter, err := newReviewMeter(task)
-	if err != nil {
-		return reviewFailure(nil, "the task's prices are invalid: "+err.Error())
-	}
-	run, stop := context.WithCancel(ctx)
-	defer stop()
-	command := exec.CommandContext(run, w.claude, reviewArguments(task)...)
+// cost against the cap, a usage limit, and the result. When run is halted,
+// the result it returns carries the usage so far and review reports the
+// outcome that halted it.
+func (w *reviewWorker) runClaude(ctx context.Context, run *reviewRun, task beewire.AgentReviewTask, repo string) beewire.AgentReviewResult {
+	meter := run.meter
+	command := exec.CommandContext(run.ctx, w.claude, reviewArguments(task)...)
 	command.Dir = repo
 	command.Stdin = strings.NewReader(task.Prompt)
 	command.WaitDelay = 5 * time.Second
@@ -235,38 +315,6 @@ func (w *reviewWorker) runClaude(ctx context.Context, task beewire.AgentReviewTa
 	if err := command.Start(); err != nil {
 		return reviewFailure(nil, "could not start claude: "+err.Error())
 	}
-	var mu sync.Mutex
-	why := ""
-	halt := func(outcome string) {
-		mu.Lock()
-		if why == "" {
-			why = outcome
-		}
-		mu.Unlock()
-		stop()
-	}
-	heartbeat := make(chan struct{})
-	go func() {
-		defer close(heartbeat)
-		ticker := time.NewTicker(reviewHeartbeat)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-run.Done():
-				return
-			case <-ticker.C:
-			}
-			cost, usage := meter.snapshot()
-			if answer := w.progress(run, task, cost, usage); answer.Stop {
-				slog.Info("review stopped by Hive", "module", "review", "task", task.ID, "reason", answer.Reason)
-				if answer.CapReached {
-					halt(beewire.AgentReviewCapReached)
-				} else {
-					halt(beewire.AgentReviewStopped)
-				}
-			}
-		}
-	}()
 	var final *reviewResultEvent
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 64<<10), 16<<20)
@@ -278,7 +326,7 @@ func (w *reviewWorker) runClaude(ctx context.Context, task beewire.AgentReviewTa
 		switch event.Type {
 		case "assistant":
 			if event.Message != nil && meter.observe(*event.Message) {
-				halt(beewire.AgentReviewCapReached)
+				run.halt(beewire.AgentReviewCapReached)
 			}
 		case "rate_limit_event":
 			if info := event.RateLimit; info != nil && info.Status != "" && info.Status != "allowed" && info.ResetsAt > 0 {
@@ -292,17 +340,12 @@ func (w *reviewWorker) runClaude(ctx context.Context, task beewire.AgentReviewTa
 		}
 	}
 	waitErr := command.Wait()
-	stop()
-	<-heartbeat
-	mu.Lock()
-	outcome := why
-	mu.Unlock()
-	if outcome != "" {
+	if run.outcome() != "" {
 		_, usage := meter.snapshot()
 		if final != nil {
 			usage = final.usage()
 		}
-		return beewire.AgentReviewResult{Outcome: outcome, Usage: usage}
+		return beewire.AgentReviewResult{Usage: usage}
 	}
 	if ctx.Err() != nil {
 		_, usage := meter.snapshot()

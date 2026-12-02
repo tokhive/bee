@@ -24,14 +24,16 @@ const (
 	// reviewPoll is how often the Bee asks for a task without being told
 	// one is waiting, in case an announcement was lost.
 	reviewPoll = 30 * time.Second
-	// reviewHeartbeat is how often a running review reports its progress.
-	// Hive takes a task back after 90 seconds without one.
-	reviewHeartbeat = 20 * time.Second
 	// reviewSwitchCheck is how often the Bee rereads the Provider's switch.
 	reviewSwitchCheck = 5 * time.Minute
 	// reviewClaimLimit bounds a claim's answer, which carries the diff.
 	reviewClaimLimit = 4 << 20
 )
+
+// reviewHeartbeat is how often a running review reports its progress, from
+// the moment it starts. Hive takes a task back after 90 seconds without one.
+// Tests shorten it.
+var reviewHeartbeat = 20 * time.Second
 
 // reviewWorker claims review tasks and runs up to
 // beewire.AgentReviewConcurrency at once. It outlives a dropped connection:

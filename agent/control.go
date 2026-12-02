@@ -328,15 +328,26 @@ func (c *controlServer) handler() http.Handler {
 		var input struct {
 			Hive string `json:"hive"`
 			Name string `json:"name"`
+			// Accounts says for each account whether to "carry" it to the
+			// TokHive account being paired or "remove" it.
+			Accounts map[string]string `json:"accounts"`
 		}
-		decoder := json.NewDecoder(io.LimitReader(r.Body, 4096))
+		decoder := json.NewDecoder(io.LimitReader(r.Body, 16384))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&input); err != nil && !errors.Is(err, io.EOF) {
-			writeControlError(w, http.StatusBadRequest, "invalid_request", `body must be {} or {"hive": "...", "name": "..."}`)
+			writeControlError(w, http.StatusBadRequest, "invalid_request", `body must be {} or {"hive": "...", "name": "...", "accounts": {"<id>": "carry"|"remove"}}`)
 			return
 		}
-		pairing, err := c.pairer.startPairing(r.Context(), input.Hive, input.Name)
+		// Releasing accounts waits for their streams, as removing one does.
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+		defer cancel()
+		pairing, err := c.pairer.startPairing(ctx, input.Hive, input.Name, input.Accounts)
 		if err != nil {
+			var refused *accountError
+			if errors.As(err, &refused) {
+				writeAccountError(w, err)
+				return
+			}
 			problem := problemOf(err)
 			status := http.StatusBadGateway
 			if errors.Is(err, errInvalidPairingInput) {
@@ -404,6 +415,31 @@ func (c *controlServer) handler() http.Handler {
 			return
 		}
 		writeControlJSON(w, http.StatusOK, map[string]string{"removed": r.PathValue("id")})
+	})
+	mux.HandleFunc("GET /v1/hive-accounts", func(w http.ResponseWriter, r *http.Request) {
+		if !c.canManage(w) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		found, err := c.manager.hiveAccounts(ctx)
+		if err != nil {
+			writeAccountError(w, err)
+			return
+		}
+		writeControlJSON(w, http.StatusOK, map[string]any{"accounts": found})
+	})
+	mux.HandleFunc("DELETE /v1/hive-accounts/{platform}", func(w http.ResponseWriter, r *http.Request) {
+		if !c.canManage(w) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		if err := c.manager.releaseHiveAccount(ctx, r.PathValue("platform")); err != nil {
+			writeAccountError(w, err)
+			return
+		}
+		writeControlJSON(w, http.StatusOK, map[string]string{"released": r.PathValue("platform")})
 	})
 	mux.HandleFunc("POST /v1/accounts/{id}/confirm", func(w http.ResponseWriter, r *http.Request) {
 		if !c.canManage(w) {

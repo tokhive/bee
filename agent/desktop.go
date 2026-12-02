@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -25,7 +26,7 @@ import (
 
 // pairer is what the control interface needs to pair a device.
 type pairer interface {
-	startPairing(ctx context.Context, hive, name string) (pairingStatus, error)
+	startPairing(ctx context.Context, hive, name string, accounts map[string]string) (pairingStatus, error)
 	pairingStatus() pairingStatus
 	cancelPairing()
 }
@@ -87,6 +88,9 @@ type desktopRunner struct {
 	attempt int
 	// rebound is signalled when a new device configuration is saved.
 	rebound chan struct{}
+	// handedOver are the accounts released for the pending pairing; they
+	// are shared again when it ends, with whichever account it leaves.
+	handedOver []accountRecord
 
 	// authorizing is the latest browser sign-in; authorizeListen is where it
 	// awaits the browser, antigravityListen unless a test takes a free port.
@@ -225,13 +229,22 @@ func (r *desktopRunner) cancelPairing() {
 		r.cancel = nil
 		r.pairing = pairingStatus{Status: pairingCancelled}
 		r.publishPairing()
+		r.shareHandedOver()
 	}
+}
+
+// shareHandedOver shares the accounts released for a pairing that ended
+// again; the caller holds r.mu.
+func (r *desktopRunner) shareHandedOver() {
+	records := r.handedOver
+	r.handedOver = nil
+	go r.share(records)
 }
 
 // startPairing asks Hive for a pairing code for a new device credential and
 // waits in the background for the person to confirm it. A pending attempt is
 // replaced. The current device keeps running until the new one is confirmed.
-func (r *desktopRunner) startPairing(ctx context.Context, hive, name string) (pairingStatus, error) {
+func (r *desktopRunner) startPairing(ctx context.Context, hive, name string, accounts map[string]string) (pairingStatus, error) {
 	current, _ := r.status.device()
 	if hive == "" {
 		hive = current.Hive
@@ -250,11 +263,16 @@ func (r *desktopRunner) startPairing(ctx context.Context, hive, name string) (pa
 	if err != nil {
 		return pairingStatus{}, fmt.Errorf("%w: %v", errInvalidPairingInput, err)
 	}
+	handedOver, err := r.handOver(ctx, accounts)
+	if err != nil {
+		return pairingStatus{}, err
+	}
 	hash := sha256.Sum256([]byte(next.Credential))
 	request, cancelRequest := context.WithTimeout(ctx, 15*time.Second)
 	defer cancelRequest()
 	var pair beewire.Pairing
 	if err := call(request, r.client, origin, "/api/bee/pairings", "POST", "", beewire.StartPairing{Name: next.Name, CredentialHash: hex.EncodeToString(hash[:])}, &pair); err != nil {
+		r.share(handedOver)
 		return pairingStatus{}, err
 	}
 	link := pair.VerificationURI + "?code=" + url.QueryEscape(pair.UserCode)
@@ -267,6 +285,11 @@ func (r *desktopRunner) startPairing(ctx context.Context, hive, name string) (pa
 	wait, cancel := context.WithDeadline(context.Background(), pair.ExpiresAt)
 	r.cancel = cancel
 	r.pairing = pairingStatus{Status: pairingPending, UserCode: pair.UserCode, VerificationURL: link, ExpiresAt: pair.ExpiresAt}
+	for _, record := range handedOver {
+		if !slices.ContainsFunc(r.handedOver, func(a accountRecord) bool { return a.ID == record.ID }) {
+			r.handedOver = append(r.handedOver, record)
+		}
+	}
 	status := r.pairing
 	r.publishPairing()
 	r.mu.Unlock()
@@ -284,9 +307,12 @@ func (r *desktopRunner) awaitPairing(ctx context.Context, attempt int, next loca
 			return
 		}
 		update(&r.pairing)
-		if r.pairing.Status != pairingPending && r.cancel != nil {
-			r.cancel()
-			r.cancel = nil
+		if r.pairing.Status != pairingPending {
+			if r.cancel != nil {
+				r.cancel()
+				r.cancel = nil
+			}
+			r.shareHandedOver()
 		}
 		r.publishPairing()
 	}

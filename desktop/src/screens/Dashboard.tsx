@@ -329,6 +329,32 @@ function TokensSection({ state, range, setRange, language, onWeb }: { state: Sta
   );
 }
 
+/**
+ * Spins while `busy`, and once started finishes the turn it is on, so a quick
+ * answer still shows one whole turn instead of a twitch. `icon` goes on the
+ * element that turns.
+ */
+function useSpin(busy: boolean): { on: boolean; icon: React.RefObject<HTMLSpanElement | null> } {
+  const [on, setOn] = React.useState(busy);
+  const icon = React.useRef<HTMLSpanElement>(null);
+  const still = React.useRef(busy);
+  still.current = busy;
+  React.useEffect(() => {
+    if (busy) setOn(true);
+    // With reduced motion nothing turns, so there is no turn to wait for.
+    else if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) setOn(false);
+  }, [busy]);
+  React.useEffect(() => {
+    const el = icon.current;
+    if (!el) return;
+    // Listened to directly: React picks a prefixed name where AnimationEvent is missing.
+    const turned = () => !still.current && setOn(false);
+    el.addEventListener("animationiteration", turned);
+    return () => el.removeEventListener("animationiteration", turned);
+  }, []);
+  return { on, icon };
+}
+
 const RefreshIcon = (
   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" />
@@ -358,6 +384,7 @@ export function Dashboard() {
   const answers = [earnings.answer, tokens.answer].filter((a) => a !== null);
   const stale = answers.find((a) => a.stale);
   const oldest = answers.map((a) => a.fetched_at).sort()[0];
+  const spinning = useSpin(earnings.fetching || tokens.fetching);
 
   return (
     <>
@@ -374,9 +401,12 @@ export function Dashboard() {
           onClick={() => setRefresh((n) => n + 1)}
           title={`${d.refresh} ⌘R`}
           aria-label={d.refresh}
+          aria-busy={spinning.on}
           className="inline-flex size-[30px] cursor-pointer items-center justify-center rounded-[7px] border border-line-strong bg-btn2 text-fg2 hover:bg-hover"
         >
-          {RefreshIcon}
+          <span ref={spinning.icon} className={cn("inline-flex", spinning.on && "motion-safe:animate-spin")}>
+            {RefreshIcon}
+          </span>
         </button>
       </PageHeader>
       <div className="min-h-0 flex-1 overflow-auto px-6 pb-6">

@@ -46,7 +46,7 @@ func checkGVisor(c Config) error {
 // startGVisor starts one session as one OCI container under runsc. There is no
 // daemon and no image pull: the bundle is a directory this function writes and
 // the runtime executes, so a session costs a boot and nothing else.
-func startGVisor(c Config, spec beewire.WorkspaceSpec, volume, state string) (*process, error) {
+func startGVisor(c Config, spec beewire.WorkspaceSpec, volume, state, inferenceDir string) (*process, error) {
 	// The environment is the Provider's, not the one Hive named: a Bee hosts
 	// the image its operator prepared. Accepting a buyer's image name and
 	// silently running something else would be a lie about what the buyer got.
@@ -73,7 +73,7 @@ func startGVisor(c Config, spec beewire.WorkspaceSpec, volume, state string) (*p
 	if err := os.MkdirAll(bundle, 0o700); err != nil {
 		return nil, err
 	}
-	config, err := buildSpec(c, spec, volume, uint32(os.Getuid()), uint32(os.Getgid()))
+	config, err := buildSpec(c, spec, volume, inferenceDir, uint32(os.Getuid()), uint32(os.Getgid()))
 	if err != nil {
 		return nil, err
 	}

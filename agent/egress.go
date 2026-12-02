@@ -614,6 +614,12 @@ type workspaceSettings struct {
 	Cgroups bool `json:"cgroups,omitempty"`
 	// Command is the default terminal command when Hive names none.
 	Command []string `json:"command,omitempty"`
+	// Harnesses are the official agent harnesses this Bee offers. A harness
+	// sandbox has no network; its model traffic crosses the tunnel through the
+	// inference bridge.
+	Harnesses []string `json:"harnesses,omitempty"`
+	// InferenceBridge is the static binary mounted into harness sandboxes.
+	InferenceBridge string `json:"inference_bridge,omitempty"`
 	// MemoryMB is the default memory ceiling for one sandbox.
 	MemoryMB int `json:"memory_mb,omitempty"`
 	// CPU is the vCPU ceiling this Provider rents out. Zero means the host's
@@ -647,20 +653,23 @@ func (cfg *egressConfig) workspaces() (*workspace.Manager, error) {
 			root = filepath.Join(directory, "tokhive", "workspaces")
 		}
 		cfg.workspaceMgr, cfg.workspaceErr = workspace.New(workspace.Config{
-			Runtime:      cfg.Workspace.Runtime,
-			Environment:  cfg.Workspace.Environment,
-			Runsc:        cfg.Workspace.Runsc,
-			Cgroups:      cfg.Workspace.Cgroups,
-			Command:      cfg.Workspace.Command,
-			MemoryMB:     cfg.Workspace.MemoryMB,
-			CPU:          cfg.Workspace.CPU,
-			TTLSeconds:   cfg.Workspace.TTLSeconds,
-			VolumeMB:     cfg.Workspace.VolumeMB,
-			AllowNetwork: cfg.Workspace.AllowNetwork,
-			MaxSessions:  cfg.Workspace.MaxSessions,
+			Runtime:         cfg.Workspace.Runtime,
+			Environment:     cfg.Workspace.Environment,
+			Runsc:           cfg.Workspace.Runsc,
+			Cgroups:         cfg.Workspace.Cgroups,
+			Command:         cfg.Workspace.Command,
+			Harnesses:       cfg.Workspace.Harnesses,
+			InferenceBridge: cfg.Workspace.InferenceBridge,
+			MemoryMB:        cfg.Workspace.MemoryMB,
+			CPU:             cfg.Workspace.CPU,
+			TTLSeconds:      cfg.Workspace.TTLSeconds,
+			VolumeMB:        cfg.Workspace.VolumeMB,
+			AllowNetwork:    cfg.Workspace.AllowNetwork,
+			MaxSessions:     cfg.Workspace.MaxSessions,
 		}, root)
 		if cfg.workspaceErr == nil {
 			cfg.workspaceMgr.SetExitNotifier(cfg.reportWorkspaceExit)
+			cfg.workspaceMgr.SetInferenceDialer(cfg.dialWorkspaceInference)
 			cfg.workspaceLive.Store(cfg.workspaceMgr)
 		}
 	})
@@ -671,10 +680,27 @@ func (cfg *egressConfig) workspaces() (*workspace.Manager, error) {
 // Manager's default of one sandbox.
 func (cfg *egressConfig) workspaceLimits() beewire.WorkspaceLimits {
 	limits := beewire.WorkspaceLimits{MaxSessions: 1}
-	if cfg != nil && cfg.Workspace != nil && cfg.Workspace.MaxSessions > 0 {
-		limits.MaxSessions = cfg.Workspace.MaxSessions
+	if cfg != nil && cfg.Workspace != nil {
+		if cfg.Workspace.MaxSessions > 0 {
+			limits.MaxSessions = cfg.Workspace.MaxSessions
+		}
+		limits.Harnesses = append([]string(nil), cfg.Workspace.Harnesses...)
+		limits.Inference = cfg.Workspace.InferenceBridge != ""
 	}
 	return limits
+}
+
+// dialWorkspaceInference opens the stream a harness sandbox's model requests
+// travel on. Hive authenticates the Provider from the tunnel and the workspace
+// from the stream's open metadata, so the sandbox never holds a buyer key.
+func (cfg *egressConfig) dialWorkspaceInference(id string) (io.ReadWriteCloser, error) {
+	cfg.sessionMu.Lock()
+	session := cfg.session
+	cfg.sessionMu.Unlock()
+	if session == nil || session.Context.Err() != nil {
+		return nil, errors.New("workspace inference: the tunnel to Hive is offline")
+	}
+	return session.Mux.Dial(beewire.WorkspaceInferenceMetadata(id))
 }
 
 // reportLost sends the sandboxes the previous tunnel could not be told about.

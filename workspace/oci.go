@@ -2,11 +2,23 @@ package workspace
 
 import (
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"runtime"
 	"strconv"
 
 	"github.com/tokhive/bee/beewire"
+)
+
+// The harness bridge's place in a sandbox. The binary is mounted read-only
+// from the Provider's host; the socket is a per-session unix socket the Bee
+// serves, mounted read-only so the sandbox can connect but cannot replace it.
+const (
+	inferenceSocketDir  = "/run/tokhive"
+	inferenceSocketPath = inferenceSocketDir + "/inference.sock"
+	inferenceBridgePath = "/usr/local/bin/tokhive-bridge"
+	inferenceListen     = "127.0.0.1:18080"
+	inferenceBaseURL    = "http://" + inferenceListen
 )
 
 // A sandbox is an OCI container. The Provider builds an environment once —
@@ -156,12 +168,18 @@ var readonlyPaths = []string{
 }
 
 // buildSpec renders the bundle's config.json. volume is the session's only
-// writable host path; nothing else of the host is mounted, which is what keeps
-// a default like "share /Users" out of reach. hostUID and hostGID are the
-// account the Bee runs as, which is the one id the sandbox is mapped to.
-func buildSpec(c Config, spec beewire.WorkspaceSpec, volume string, hostUID, hostGID uint32) ([]byte, error) {
+// writable host path; inferenceDir holds the per-session inference socket when
+// the spec runs a harness. hostUID and hostGID are the account the Bee runs
+// as, which is the one id the sandbox is mapped to.
+func buildSpec(c Config, spec beewire.WorkspaceSpec, volume, inferenceDir string, hostUID, hostGID uint32) ([]byte, error) {
 	args := spec.Command
-	if len(args) == 0 {
+	if spec.Harness != "" {
+		harnessArgs, err := harnessCommand(spec)
+		if err != nil {
+			return nil, err
+		}
+		args = harnessArgs
+	} else if len(args) == 0 {
 		args = c.Command
 	}
 	if len(args) == 0 {
@@ -179,6 +197,21 @@ func buildSpec(c Config, spec beewire.WorkspaceSpec, volume string, hostUID, hos
 			Options: []string{"rbind", "nosuid", "nodev"}},
 		{Destination: "/tmp", Type: "tmpfs", Source: "tmpfs",
 			Options: []string{"nosuid", "nodev", "mode=1777", "size=" + strconv.Itoa(sandboxTmpMB) + "m"}},
+	}
+	if spec.Harness != "" {
+		if inferenceDir == "" {
+			return nil, errors.New("workspace: a harness sandbox needs an inference socket directory")
+		}
+		// The bridge is the only way model traffic leaves the sandbox. The
+		// socket directory is mounted read-only: connecting needs write
+		// permission on the socket inode, which gVisor still allows on a
+		// read-only bind, but creating or replacing files in it does not.
+		mounts = append(mounts,
+			ociMount{Destination: inferenceBridgePath, Type: "bind", Source: c.InferenceBridge,
+				Options: []string{"bind", "ro", "nosuid", "nodev"}},
+			ociMount{Destination: inferenceSocketDir, Type: "bind", Source: inferenceDir,
+				Options: []string{"rbind", "ro", "nosuid", "nodev"}},
+		)
 	}
 	// No host resolver or hosts file: v1 sandboxes have no network at all. Model
 	// traffic stays on the Hub path, and the Provider's LAN must not be one
@@ -247,6 +280,49 @@ func buildSpec(c Config, spec beewire.WorkspaceSpec, volume string, hostUID, hos
 	return json.MarshalIndent(out, "", "  ")
 }
 
+// harnessCommand wraps the official harness in the bridge. The bridge is what
+// gives the harness a loopback endpoint: the sandbox has no network, and the
+// only path out is the per-session unix socket the Bee forwards to Hive.
+func harnessCommand(spec beewire.WorkspaceSpec) ([]string, error) {
+	var inner []string
+	switch spec.Harness {
+	case beewire.HarnessCodex:
+		if len(spec.Command) > 0 {
+			inner = spec.Command
+		} else {
+			inner = []string{"codex", "exec", "--ephemeral", "--ignore-user-config",
+				"--skip-git-repo-check", "--sandbox", "workspace-write", "--cd", "/workspace", "--json"}
+			if spec.Model != "" {
+				inner = append(inner, "-m", spec.Model)
+			}
+			inner = append(inner,
+				"-c", `model_provider="hive"`,
+				"-c", `model_providers.hive.name="Hive"`,
+				"-c", `model_providers.hive.base_url="`+inferenceBaseURL+`/v1"`,
+				"-c", `model_providers.hive.env_key="HIVE_API_KEY"`,
+				"-c", `model_providers.hive.wire_api="responses"`,
+				"-c", `model_providers.hive.requires_openai_auth=false`,
+				"-c", `model_reasoning_effort="low"`,
+			)
+		}
+	case beewire.HarnessClaude:
+		if len(spec.Command) > 0 {
+			inner = spec.Command
+		} else {
+			inner = []string{"claude", "--bare", "--print", "--output-format", "stream-json", "--verbose",
+				"--permission-mode", "acceptEdits", "--allowed-tools", "Read,Write,Edit"}
+			if spec.Model != "" {
+				inner = append(inner, "--model", spec.Model)
+			}
+		}
+	default:
+		return nil, errors.New("workspace: unsupported harness " + strconv.Quote(spec.Harness))
+	}
+	bridge := []string{inferenceBridgePath, "--socket", inferenceSocketPath,
+		"--listen", inferenceListen, "--harness", spec.Harness, "--model", spec.Model, "--"}
+	return append(bridge, inner...), nil
+}
+
 // effectiveCPU is the vCPU ceiling the sandbox actually gets. The tier may
 // lower the Provider's consent ceiling but never raise it, and neither may
 // exceed the host's own CPU count.
@@ -270,6 +346,10 @@ func gvisorArgs(state, id, bundle string) []string {
 		"--root=" + filepath.Join(state, "runsc"),
 		"--network=none",
 		"--rootless",
+		// The harness reaches the Bee over the per-session unix socket that is
+		// bind-mounted into the sandbox; without this the sandbox cannot open
+		// a host socket even with no network.
+		"--host-uds=all",
 	}
 	return append(args, "run", "--bundle", bundle, id)
 }

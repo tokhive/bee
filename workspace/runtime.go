@@ -36,10 +36,12 @@ type process struct {
 
 // start begins a sandbox for spec. volume is the session's only writable host
 // path; state is where the runtime keeps its own files, outside that volume.
-func (c Config) start(spec beewire.WorkspaceSpec, volume, state string) (*process, error) {
+// inferenceDir holds the per-session inference socket when the spec runs a
+// harness.
+func (c Config) start(spec beewire.WorkspaceSpec, volume, state, inferenceDir string) (*process, error) {
 	switch c.Runtime {
 	case "gvisor":
-		return startGVisor(c, spec, volume, state)
+		return startGVisor(c, spec, volume, state, inferenceDir)
 	case "process":
 		return startProcess(spec, volume)
 	}

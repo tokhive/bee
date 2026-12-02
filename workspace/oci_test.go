@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,7 +14,7 @@ import (
 
 func bundle(t *testing.T, cfg Config, spec beewire.WorkspaceSpec, volume string) ociSpec {
 	t.Helper()
-	body, err := buildSpec(cfg, spec, volume, 501, 20)
+	body, err := buildSpec(cfg, spec, volume, "/state/inference", 501, 20)
 	if err != nil {
 		t.Fatalf("build spec: %v", err)
 	}
@@ -199,11 +200,79 @@ func TestBuildSpecHomeIsTheVolumeAndOnPath(t *testing.T) {
 	}
 }
 
+// A harness sandbox gets exactly two more pieces of the host, both read-only:
+// the bridge binary and the per-session socket directory. Its command is the
+// bridge, with the official harness behind it.
+func TestBuildSpecWrapsHarnessInTheBridge(t *testing.T) {
+	bridge := filepath.Join(t.TempDir(), "workspace-bridge")
+	if err := os.WriteFile(bridge, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Environment: "/env", InferenceBridge: bridge}
+	out := bundle(t, cfg, beewire.WorkspaceSpec{ID: "ws-1", Harness: beewire.HarnessCodex, Model: "gpt-5.1-codex"}, "/vol")
+
+	args := strings.Join(out.Process.Args, " ")
+	for _, want := range []string{
+		inferenceBridgePath,
+		"--socket " + inferenceSocketPath,
+		"--listen " + inferenceListen,
+		"--harness codex",
+		"--model gpt-5.1-codex",
+		"codex exec",
+		`model_providers.hive.base_url="http://127.0.0.1:18080/v1"`,
+	} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("args %q lack %q", args, want)
+		}
+	}
+	mount := mountAt(out, inferenceBridgePath)
+	if mount == nil || mount.Source != bridge || !slices.Contains(mount.Options, "ro") {
+		t.Fatalf("bridge mount: %+v", mount)
+	}
+	socket := mountAt(out, inferenceSocketDir)
+	if socket == nil || socket.Source != "/state/inference" || !slices.Contains(socket.Options, "ro") {
+		t.Fatalf("inference socket mount: %+v", socket)
+	}
+}
+
+// A harness configuration is refused before a sandbox starts when the
+// environment cannot run it or the bridge is missing.
+func TestValidateHarnesses(t *testing.T) {
+	root := t.TempDir()
+	bridge := filepath.Join(root, "bridge")
+	if err := os.WriteFile(bridge, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	environment := filepath.Join(root, "environment")
+	if err := os.MkdirAll(filepath.Join(environment, "usr", "local", "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Runtime: "gvisor", Environment: environment, InferenceBridge: bridge, Harnesses: []string{beewire.HarnessCodex}}
+	if err := cfg.validateHarnesses(); err == nil {
+		t.Fatal("harness accepted without its executable in the environment")
+	}
+	if err := os.Symlink("/usr/local/lib/node_modules/codex/bin/codex", filepath.Join(environment, "usr", "local", "bin", "codex")); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.validateHarnesses(); err != nil {
+		t.Fatalf("installed harness rejected: %v", err)
+	}
+	cfg.Harnesses = []string{"other"}
+	if err := cfg.validateHarnesses(); err == nil {
+		t.Fatal("unknown harness accepted")
+	}
+	cfg.Harnesses = []string{beewire.HarnessCodex}
+	cfg.InferenceBridge = ""
+	if err := cfg.validateHarnesses(); err == nil {
+		t.Fatal("harness accepted without a bridge")
+	}
+}
+
 // The runtime is driven directly: no daemon, no pull, no network, and cgroups
 // stay on so the declared ceilings are enforced.
 func TestGVisorArgs(t *testing.T) {
 	got := strings.Join(gvisorArgs("/state", "ws-1", "/state/bundle"), " ")
-	want := "--root=/state/runsc --network=none --rootless run --bundle /state/bundle ws-1"
+	want := "--root=/state/runsc --network=none --rootless --host-uds=all run --bundle /state/bundle ws-1"
 	if got != want {
 		t.Fatalf("args:\n got %s\nwant %s", got, want)
 	}

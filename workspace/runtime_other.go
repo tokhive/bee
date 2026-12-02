@@ -16,7 +16,7 @@ func checkGVisor(Config) error {
 	return fmt.Errorf("%w: gvisor runs on Linux only", ErrUnsupportedRuntime)
 }
 
-func startGVisor(Config, beewire.WorkspaceSpec, string, string) (*process, error) {
+func startGVisor(Config, beewire.WorkspaceSpec, string, string, string) (*process, error) {
 	return nil, fmt.Errorf("%w: gvisor runs on Linux only", ErrUnsupportedRuntime)
 }
 

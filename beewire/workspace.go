@@ -2,6 +2,7 @@ package beewire
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"io"
 )
@@ -21,6 +22,38 @@ const WorkspaceLimitsHeader = "X-Bee-Workspace"
 // WorkspaceLimits is the JSON value of WorkspaceLimitsHeader.
 type WorkspaceLimits struct {
 	MaxSessions int `json:"max_sessions"`
+	// Harnesses names the official agent harnesses this Bee can run in a
+	// sandbox. Empty means the Bee hosts a plain terminal only.
+	Harnesses []string `json:"harnesses,omitempty"`
+	// Inference says a harness's model traffic can be carried to Hive over
+	// this Bee's tunnel instead of requiring sandbox network access.
+	Inference bool `json:"inference,omitempty"`
+}
+
+// The official agent harnesses a Bee can host. The harness runs unmodified
+// inside the sandbox; only its model endpoint points at the workspace bridge.
+const (
+	HarnessCodex  = "codex"
+	HarnessClaude = "claude"
+)
+
+// WorkspaceInference is the open metadata of a Bee-initiated stream carrying
+// one sandbox's HTTP model requests to Hive: {"workspace_inference":{...}}.
+// The tunnel is already authenticated, and Hive checks the workspace belongs
+// to this Provider before serving it, so the sandbox never holds a buyer key.
+type WorkspaceInference struct {
+	ID string `json:"id"`
+}
+
+// WorkspaceInferenceMetadata is the open metadata a Bee sends when it opens a
+// stream for one sandbox's model traffic. Hive routes the stream by the id and
+// verifies the workspace belongs to the connecting Provider.
+func WorkspaceInferenceMetadata(id string) []byte {
+	open := struct {
+		WorkspaceInference WorkspaceInference `json:"workspace_inference"`
+	}{WorkspaceInference: WorkspaceInference{ID: id}}
+	raw, _ := json.Marshal(open)
+	return raw
 }
 
 // WorkspaceEvent is the open metadata of a Bee-initiated notification stream:
@@ -66,6 +99,13 @@ type WorkspaceSpec struct {
 	CPU      float64  `json:"cpu,omitempty"`
 	MemoryMB int      `json:"memory_mb,omitempty"`
 	TTL      int      `json:"ttl_s,omitempty"`
+	// Harness selects an official agent harness to run instead of a plain
+	// terminal. It must be one this Bee advertised; the Bee rejects one it did
+	// not offer rather than silently running something else.
+	Harness string `json:"harness,omitempty"`
+	// Model is the model the harness asks Hub for. The sandbox has no network;
+	// the workspace bridge carries these requests to Hive over the tunnel.
+	Model string `json:"model,omitempty"`
 }
 
 // Workspace frame kinds. Data carries terminal bytes in either direction; the

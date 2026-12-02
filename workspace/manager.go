@@ -94,6 +94,15 @@ type Config struct {
 	Cgroups bool `json:"cgroups,omitempty"`
 	// Command is the default entrypoint when a spec names none.
 	Command []string `json:"command,omitempty"`
+	// Harnesses are the official agent harnesses this Bee offers to run in a
+	// sandbox. Empty means plain terminals only. A spec naming one that is not
+	// listed here is refused.
+	Harnesses []string `json:"harnesses,omitempty"`
+	// InferenceBridge is the Linux binary mounted into a harness sandbox. It
+	// listens on the sandbox's loopback and forwards the harness's model
+	// requests to the per-session socket the Bee serves. Required when
+	// Harnesses is set.
+	InferenceBridge string `json:"inference_bridge,omitempty"`
 	// MemoryMB is the default memory ceiling. A workspace may ask for less but
 	// never more than this.
 	MemoryMB int `json:"memory_mb,omitempty"`
@@ -143,7 +152,87 @@ func (c Config) Validate() error {
 	if c.MaxSessions < 0 {
 		return errors.New("workspace: max_sessions must not be negative")
 	}
+	if err := c.validateHarnesses(); err != nil {
+		return err
+	}
 	return nil
+}
+
+// validateHarnesses refuses a harness configuration the environment cannot
+// honor before the first buyer is charged for a session that would fail. A
+// harness runs from the read-only environment, and its model traffic can only
+// leave the sandbox through the bridge, so all three must be present.
+func (c Config) validateHarnesses() error {
+	if len(c.Harnesses) == 0 {
+		return nil
+	}
+	if c.Runtime != "gvisor" {
+		return errors.New("workspace: harnesses need the gvisor runtime")
+	}
+	if c.InferenceBridge == "" {
+		return errors.New("workspace: harnesses need inference_bridge: the static binary that carries model traffic to the Bee")
+	}
+	if !filepath.IsAbs(c.InferenceBridge) {
+		return errors.New("workspace: inference_bridge must be an absolute path")
+	}
+	info, err := os.Stat(c.InferenceBridge)
+	if err != nil {
+		return fmt.Errorf("workspace: inference_bridge: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		return errors.New("workspace: inference_bridge must be an executable file")
+	}
+	seen := make(map[string]bool, len(c.Harnesses))
+	for _, harness := range c.Harnesses {
+		switch harness {
+		case beewire.HarnessCodex, beewire.HarnessClaude:
+		default:
+			return fmt.Errorf("workspace: unknown harness %q", harness)
+		}
+		if seen[harness] {
+			return fmt.Errorf("workspace: harness %q is listed twice", harness)
+		}
+		seen[harness] = true
+		if !harnessInstalled(c.Environment, harness) {
+			return fmt.Errorf("workspace: environment has no %s executable for the %s harness", harness, harness)
+		}
+	}
+	return nil
+}
+
+// harnessDirs are where an unpacked environment usually keeps executables.
+// The sandbox PATH puts /usr/local/bin first, matching this order.
+var harnessDirs = []string{"usr/local/bin", "usr/bin", "bin"}
+
+// harnessInstalled reports an executable the sandbox can find on its PATH.
+// A symlink is accepted on existence: npm and installer scripts link the
+// harness into place from elsewhere in the environment.
+func harnessInstalled(environment, harness string) bool {
+	for _, dir := range harnessDirs {
+		info, err := os.Lstat(filepath.Join(environment, dir, harness))
+		if err != nil {
+			continue
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return true
+		}
+		if info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// supportsHarness reports whether this Provider offered the harness. Hive is
+// expected to have scheduled only against what was advertised; the check is
+// what keeps a stale or forged spec from running an unvetted command.
+func (c Config) supportsHarness(harness string) bool {
+	for _, offered := range c.Harnesses {
+		if offered == harness {
+			return true
+		}
+	}
+	return false
 }
 
 // runsc is the gVisor binary this Bee drives.
@@ -189,6 +278,9 @@ type Manager struct {
 	// notify reports a natural exit to Hive while no buyer stream is attached.
 	// It is set by the agent and may be nil before the first tunnel.
 	notify func(id string, code int)
+	// inference opens the tunnel stream that carries a harness sandbox's model
+	// traffic to Hive. It is set by the agent and may be nil while offline.
+	inference inferenceDialer
 	// lost holds the sandboxes this Provider destroyed while Hive was
 	// unreachable. They are reported on the next connection, so Hive refunds
 	// them instead of waiting for the next status poll.
@@ -352,14 +444,37 @@ func (m *Manager) target(spec beewire.WorkspaceSpec) (*sandbox, error) {
 	// is root in the sandbox and could otherwise reach the sockets that are
 	// running it.
 	state := filepath.Join(m.root, "run", volumeName(spec.ID))
-	proc, err := m.cfg.start(spec, dir, state)
+	var proxy *inferenceProxy
+	if spec.Harness != "" {
+		// Hive is expected to have scheduled only against what this Bee
+		// advertised; a stale spec must not run a harness the Provider did not
+		// offer, and there is no bridge to carry its traffic.
+		if !m.cfg.supportsHarness(spec.Harness) {
+			_ = os.RemoveAll(dir)
+			return nil, fmt.Errorf("workspace: harness %q is not offered by this bee", spec.Harness)
+		}
+		var err error
+		proxy, err = newInferenceProxy(spec.ID, m.dialInference)
+		if err != nil {
+			_ = os.RemoveAll(dir)
+			return nil, err
+		}
+	}
+	inferenceDir := ""
+	if proxy != nil {
+		inferenceDir = proxy.dir
+	}
+	proc, err := m.cfg.start(spec, dir, state, inferenceDir)
 	if err != nil {
 		// A failed start leaves an empty volume behind; nothing else will ever
 		// remove it because the sandbox never entered the live map.
+		if proxy != nil {
+			proxy.Close()
+		}
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	sb := newSandbox(spec, proc, dir, m)
+	sb := newSandbox(spec, proc, dir, m, proxy)
 	m.live[spec.ID] = sb
 	go sb.run()
 	ttl := m.cfg.ttlFor(spec.TTL)
@@ -419,6 +534,27 @@ func (m *Manager) SetExitNotifier(fn func(id string, code int)) {
 	m.mu.Lock()
 	m.notify = fn
 	m.mu.Unlock()
+}
+
+// SetInferenceDialer installs the callback that opens the tunnel stream for a
+// harness sandbox's model traffic. Without it a harness session refuses its
+// requests rather than reaching any upstream directly.
+func (m *Manager) SetInferenceDialer(fn inferenceDialer) {
+	m.mu.Lock()
+	m.inference = fn
+	m.mu.Unlock()
+}
+
+// dialInference reads the current dialer under the lock, so a reconnect can
+// replace it while a sandbox is running.
+func (m *Manager) dialInference(id string) (io.ReadWriteCloser, error) {
+	m.mu.Lock()
+	dial := m.inference
+	m.mu.Unlock()
+	if dial == nil {
+		return nil, errors.New("workspace: inference is not connected")
+	}
+	return dial(id)
 }
 
 // Disconnected arms the destruction of every sandbox unless Hive is reachable
@@ -500,11 +636,12 @@ func (m *Manager) Live() int {
 
 // sandbox is one running sandbox and the bytes waiting for its buyer.
 type sandbox struct {
-	id   string
-	spec beewire.WorkspaceSpec
-	proc *process
-	dir  string
-	m    *Manager
+	id    string
+	spec  beewire.WorkspaceSpec
+	proc  *process
+	dir   string
+	m     *Manager
+	proxy *inferenceProxy
 
 	mu       sync.Mutex
 	cond     *sync.Cond
@@ -519,8 +656,8 @@ type sandbox struct {
 	attachSeq int64
 }
 
-func newSandbox(spec beewire.WorkspaceSpec, proc *process, dir string, m *Manager) *sandbox {
-	sb := &sandbox{id: spec.ID, spec: spec, proc: proc, dir: dir, m: m}
+func newSandbox(spec beewire.WorkspaceSpec, proc *process, dir string, m *Manager, proxy *inferenceProxy) *sandbox {
+	sb := &sandbox{id: spec.ID, spec: spec, proc: proc, dir: dir, m: m, proxy: proxy}
 	sb.cond = sync.NewCond(&sb.mu)
 	go sb.collect()
 	go sb.watchDisk()
@@ -636,6 +773,9 @@ func (m *Manager) recordFinished(id string, code int) {
 }
 
 func (sb *sandbox) discard() {
+	if sb.proxy != nil {
+		sb.proxy.Close()
+	}
 	if sb.proc.cleanup != nil {
 		sb.proc.cleanup()
 	}

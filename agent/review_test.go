@@ -1,8 +1,11 @@
 package bee
 
 import (
+	"context"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/tokhive/bee/beewire"
@@ -84,6 +87,24 @@ func TestReviewRemovesInstructionFilesEverywhere(t *testing.T) {
 	for _, kept := range []string{"src/main.go", "AGENTS.md"} {
 		if _, err := os.Stat(filepath.Join(repo, kept)); err != nil {
 			t.Fatalf("%s was removed", kept)
+		}
+	}
+}
+
+func TestReviewCommandTakesTheActionBeforeOrAfterOptions(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "bee.json")
+	for _, args := range [][]string{{"on", "--config", config}, {"--config", config, "on"}, {"--config", config}} {
+		var out strings.Builder
+		err := reviewCommand(context.Background(), args, &out)
+		// The configuration is not paired, so each form gets as far as
+		// reading it.
+		if err == nil || !strings.Contains(err.Error(), "not paired") {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	for _, args := range [][]string{{"on", "off"}, {"on", "--config", config, "off"}, {"start"}} {
+		if err := reviewCommand(context.Background(), args, io.Discard); err == nil || !strings.Contains(err.Error(), "usage: bee review") {
+			t.Fatalf("%v: %v", args, err)
 		}
 	}
 }

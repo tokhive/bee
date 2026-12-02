@@ -21,15 +21,23 @@ func reviewCommand(ctx context.Context, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("bee review", flag.ContinueOnError)
 	flags.SetOutput(out)
 	configPath := flags.String("config", "", "device configuration file")
+	// The action may come before the options or after them: flag stops at
+	// the first argument that is not an option.
+	action := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		action, args = args[0], args[1:]
+	}
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	action := "status"
-	if flags.NArg() > 1 {
+	if flags.NArg() > 1 || flags.NArg() == 1 && action != "" {
 		return errors.New("usage: bee review [on|off|status]")
 	}
 	if flags.NArg() == 1 {
 		action = flags.Arg(0)
+	}
+	if action == "" {
+		action = "status"
 	}
 	if action != "on" && action != "off" && action != "status" {
 		return errors.New("usage: bee review [on|off|status]")

@@ -144,10 +144,19 @@ type world struct {
 	authorizeWith string
 	// stats is how the dashboard's figures come back (see stats.go).
 	stats string
+	// hiveOnly are accounts Hive registered for the TokHive account that
+	// this computer has no sign-in for.
+	hiveOnly []hiveAccount
 	// state maps a platform to its sharing state and reason.
 	state  map[string][2]string
 	paused map[string]bool
 	quota  map[string][]window
+}
+
+type hiveAccount struct {
+	Platform           string `json:"platform"`
+	AccountFingerprint string `json:"account_fingerprint"`
+	Status             string `json:"status"`
 }
 
 func percent(n int) *int { return &n }
@@ -227,6 +236,10 @@ var scenarios = map[string]func(*world){
 	"invalid":   func(w *world) { w.binding, w.connection = "invalid", "disconnected" },
 	"opfail":    func(w *world) { w.failOps = true },
 	"cli":       func(w *world) { w.mode = "cli" },
+	"orphan": func(w *world) {
+		w.accounts = w.accounts[:1]
+		w.hiveOnly = []hiveAccount{{Platform: "openai", AccountFingerprint: "e57087c41b01" + strings.Repeat("0", 52), Status: "source_unavailable"}}
+	},
 	"pairexpired": func(w *world) {
 		w.binding, w.connection, w.accounts, w.pairWith = "unpaired", "disconnected", nil, "expire"
 	},
@@ -473,8 +486,32 @@ func (m *mock) handler() http.Handler {
 		if !m.desktop(w, "pairing_unavailable", "this Bee was started from the command line; pair it with bee login") {
 			return
 		}
+		var input struct {
+			Hive     string            `json:"hive"`
+			Name     string            `json:"name"`
+			Accounts map[string]string `json:"accounts"`
+		}
+		json.NewDecoder(r.Body).Decode(&input)
 		m.mu.Lock()
 		outcome := m.w.pairWith
+		// A paired device releases every account from its TokHive account first.
+		if m.w.binding == "paired" && len(m.w.accounts) > 0 {
+			for _, a := range m.w.accounts {
+				if c := input.Accounts[a.ID]; c != "carry" && c != "remove" {
+					m.mu.Unlock()
+					refuse(w, 409, "accounts_unhandled", `say for every account whether to "carry" it to the new TokHive account or "remove" it`)
+					return
+				}
+			}
+			if m.w.failOps {
+				m.mu.Unlock()
+				time.Sleep(time.Second)
+				refuse(w, 502, "release_unconfirmed", m.w.accounts[0].Platform+": mock: Hive did not confirm the release")
+				return
+			}
+			m.w.accounts = slices.DeleteFunc(m.w.accounts, func(a account) bool { return input.Accounts[a.ID] == "remove" })
+			defer m.publish("accounts")
+		}
 		m.mu.Unlock()
 		if outcome == "unreachable" {
 			time.Sleep(time.Second)
@@ -616,6 +653,41 @@ func (m *mock) handler() http.Handler {
 		}()
 		go m.publish("accounts")
 		writeJSON(w, 201, a)
+	})
+	mux.HandleFunc("GET /v1/hive-accounts", func(w http.ResponseWriter, r *http.Request) {
+		if !m.desktop(w, "accounts_unavailable", accountsUnavailable) {
+			return
+		}
+		m.mu.Lock()
+		found := []hiveAccount{}
+		if m.w.binding == "paired" {
+			for _, a := range m.w.hiveOnly {
+				if !slices.ContainsFunc(m.w.accounts, func(x account) bool { return x.Platform == a.Platform }) {
+					found = append(found, a)
+				}
+			}
+		}
+		m.mu.Unlock()
+		writeJSON(w, 200, map[string]any{"accounts": found})
+	})
+	mux.HandleFunc("DELETE /v1/hive-accounts/{platform}", func(w http.ResponseWriter, r *http.Request) {
+		if !m.desktop(w, "accounts_unavailable", accountsUnavailable) {
+			return
+		}
+		time.Sleep(600 * time.Millisecond)
+		platform := r.PathValue("platform")
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.w.failOps {
+			refuse(w, 502, "removal_unconfirmed", "mock: Hive did not confirm the release")
+			return
+		}
+		if slices.ContainsFunc(m.w.accounts, func(a account) bool { return a.Platform == platform }) {
+			refuse(w, 409, "platform_has_account", "this computer shares an account on this platform; remove it instead")
+			return
+		}
+		m.w.hiveOnly = slices.DeleteFunc(m.w.hiveOnly, func(a hiveAccount) bool { return a.Platform == platform })
+		writeJSON(w, 200, map[string]string{"released": platform})
 	})
 	mux.HandleFunc("DELETE /v1/accounts/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if !m.desktop(w, "accounts_unavailable", accountsUnavailable) {

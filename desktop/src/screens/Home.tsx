@@ -8,6 +8,7 @@ import { Callout } from "../components/ui/bits";
 import { accountsOf, cardStatus, globalIssue, managesAccounts, needsPerson, PLATFORMS, summaryText, type CardStatus } from "../lib/model";
 import { cn } from "../lib/utils";
 import { AccountRow, ROW_GRID } from "./AccountRow";
+import { HiveOrphans } from "./HiveOrphans";
 
 export function Home() {
   const { snapshot, t, syncingSince } = useApp();
@@ -52,6 +53,7 @@ export function Home() {
         <PageHeader title={t.nav.accounts} />
         <div className="min-h-0 flex-1 overflow-auto px-6 pb-6">
           {line}
+          <HiveOrphans />
           <div className="flex flex-col items-center gap-2.5 rounded-xl border border-dashed border-line-strong bg-card px-5 py-12 text-center">
             <h2 className="m-0 text-lg font-semibold">{t.home.emptyTitle}</h2>
             <p className="m-0 text-muted">{t.home.emptyText}</p>
@@ -77,6 +79,7 @@ export function Home() {
         {line}
         <h2 className="sr-only">{blocked || !overview ? t.summary.blocked : summaryText(states, t)}</h2>
         {!manage && overview && <Callout tone="info" className="mb-3">{t.home.cliAccounts}</Callout>}
+        <HiveOrphans />
         <div className={cn(ROW_GRID, "px-[15px] pb-1.5 text-[11.5px] font-medium text-faint")} aria-hidden="true">
           <span>{c.platform}</span>
           <span>{c.account}</span>

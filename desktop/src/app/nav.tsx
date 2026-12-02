@@ -1,5 +1,5 @@
 import * as React from "react";
-import type { Account, PlatformId } from "../lib/bee";
+import type { Account, Handover, PlatformId } from "../lib/bee";
 
 export type BindMode = "onboarding" | "switch" | "rebind";
 /** "import" is the method step with the file import open. */
@@ -8,7 +8,8 @@ export type AddStep = "platform" | "method" | "import" | "authorize";
 export type Screen =
   | { name: "welcome" }
   | { name: "bind"; mode: BindMode }
-  | { name: "wait"; mode: BindMode; hive?: string }
+  /** accounts says, for a switch, what to do with each account on this computer. */
+  | { name: "wait"; mode: BindMode; hive?: string; accounts?: Record<string, Handover> }
   | { name: "done" }
   | { name: "dashboard" }
   | { name: "accounts" }

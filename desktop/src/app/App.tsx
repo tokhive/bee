@@ -126,7 +126,7 @@ function renderScreen(screen: Screen) {
     case "bind":
       return <Bind mode={screen.mode} />;
     case "wait":
-      return <Wait mode={screen.mode} hive={screen.hive} />;
+      return <Wait mode={screen.mode} hive={screen.hive} accounts={screen.accounts} />;
     case "done":
       return <Done />;
     case "settings":

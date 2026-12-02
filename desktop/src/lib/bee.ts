@@ -18,6 +18,12 @@ export type Pairing = {
 
 export type PlatformId = "openai" | "claude" | "google";
 
+/** What to do with an account when the device switches TokHive account. */
+export type Handover = "carry" | "remove";
+
+/** An account Hive registered for this TokHive account that this computer has no sign-in for. */
+export type HiveAccount = { platform: PlatformId; account_fingerprint: string; status: string };
+
 export type Account = {
   id: string;
   platform: PlatformId;

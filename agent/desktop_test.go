@@ -97,7 +97,7 @@ func TestDesktopPairingSavesDeviceAndKeepsBackup(t *testing.T) {
 	r := newTestRunner(t, config)
 	r.status.setDevice(localState{Hive: "https://old.example", Name: "laptop", Credential: "bee_old"}, bindingReplaced)
 
-	started, err := r.startPairing(context.Background(), hive.URL, "")
+	started, err := r.startPairing(context.Background(), hive.URL, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestDesktopPairingRecoversLostRedeemAnswer(t *testing.T) {
 	hive := newFakePairingHive(t)
 	hive.loseRedeem = true
 	r := newTestRunner(t, shortConfigPath(t))
-	if _, err := r.startPairing(context.Background(), hive.URL, "laptop"); err != nil {
+	if _, err := r.startPairing(context.Background(), hive.URL, "laptop", nil); err != nil {
 		t.Fatal(err)
 	}
 	close(hive.approve)
@@ -151,7 +151,7 @@ func TestDesktopPairingEnds(t *testing.T) {
 		hive := newFakePairingHive(t)
 		hive.expiresIn = 200 * time.Millisecond
 		r := newTestRunner(t, shortConfigPath(t))
-		if _, err := r.startPairing(context.Background(), hive.URL, ""); err != nil {
+		if _, err := r.startPairing(context.Background(), hive.URL, "", nil); err != nil {
 			t.Fatal(err)
 		}
 		waitPairing(t, r, pairingExpired)
@@ -160,7 +160,7 @@ func TestDesktopPairingEnds(t *testing.T) {
 		hive := newFakePairingHive(t)
 		hive.outcome = "rejected"
 		r := newTestRunner(t, shortConfigPath(t))
-		if _, err := r.startPairing(context.Background(), hive.URL, ""); err != nil {
+		if _, err := r.startPairing(context.Background(), hive.URL, "", nil); err != nil {
 			t.Fatal(err)
 		}
 		close(hive.approve)
@@ -172,7 +172,7 @@ func TestDesktopPairingEnds(t *testing.T) {
 		hive := newFakePairingHive(t)
 		config := shortConfigPath(t)
 		r := newTestRunner(t, config)
-		if _, err := r.startPairing(context.Background(), hive.URL, ""); err != nil {
+		if _, err := r.startPairing(context.Background(), hive.URL, "", nil); err != nil {
 			t.Fatal(err)
 		}
 		r.cancelPairing()
@@ -188,8 +188,8 @@ func TestDesktopPairingEnds(t *testing.T) {
 	t.Run("replaced by a new attempt", func(t *testing.T) {
 		hive := newFakePairingHive(t)
 		r := newTestRunner(t, shortConfigPath(t))
-		first, _ := r.startPairing(context.Background(), hive.URL, "")
-		second, err := r.startPairing(context.Background(), hive.URL, "")
+		first, _ := r.startPairing(context.Background(), hive.URL, "", nil)
+		second, err := r.startPairing(context.Background(), hive.URL, "", nil)
 		if err != nil || first.Status != pairingPending || second.Status != pairingPending {
 			t.Fatalf("first %+v second %+v %v", first, second, err)
 		}
@@ -198,10 +198,10 @@ func TestDesktopPairingEnds(t *testing.T) {
 	})
 	t.Run("invalid input", func(t *testing.T) {
 		r := newTestRunner(t, shortConfigPath(t))
-		if _, err := r.startPairing(context.Background(), "ftp://hive.example", ""); !errors.Is(err, errInvalidPairingInput) {
+		if _, err := r.startPairing(context.Background(), "ftp://hive.example", "", nil); !errors.Is(err, errInvalidPairingInput) {
 			t.Fatalf("hive: %v", err)
 		}
-		if _, err := r.startPairing(context.Background(), "https://hive.example", strings.Repeat("x", 81)); !errors.Is(err, errInvalidPairingInput) {
+		if _, err := r.startPairing(context.Background(), "https://hive.example", strings.Repeat("x", 81), nil); !errors.Is(err, errInvalidPairingInput) {
 			t.Fatalf("name: %v", err)
 		}
 	})

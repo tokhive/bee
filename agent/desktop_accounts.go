@@ -23,6 +23,8 @@ type accountManager interface {
 	addAccount(ctx context.Context, request addAccountRequest) (accountRecord, error)
 	removeAccount(ctx context.Context, id string) error
 	confirmAccount(ctx context.Context, id string) (beewire.PlatformAccount, error)
+	hiveAccounts(ctx context.Context) ([]hiveAccount, error)
+	releaseHiveAccount(ctx context.Context, platform string) error
 }
 
 // accountDetection is what Bee found of a platform's official sign-in on
@@ -508,23 +510,37 @@ func readImportFile(path string) ([]byte, error) {
 }
 
 // removeAccount stops sharing an account and forgets it, here and in Hive.
-// On a live connection the platform is paused in Hive first and its streams
-// are given time to finish, so no buyer request is cut off. Hive then forgets
-// the account and releases its ownership, so the Provider's pages no longer
-// show it and anyone may register it again. Until Hive confirms that, the
-// account stays, and removing it again retries.
 func (r *desktopRunner) removeAccount(ctx context.Context, id string) error {
 	r.accountsMu.Lock()
 	defer r.accountsMu.Unlock()
-	records, err := readAccounts(r.configPath)
-	if err != nil {
-		return err
-	}
-	i := slices.IndexFunc(records, func(a accountRecord) bool { return a.ID == id })
-	if i < 0 {
+	record, ok := r.account(id)
+	if !ok {
 		return refuse(http.StatusNotFound, "not_found", "no account with this id")
 	}
-	record := records[i]
+	if err := r.release(ctx, record); err != nil {
+		return err
+	}
+	return r.forget(ctx, record)
+}
+
+// account is the record with id; the caller holds accountsMu.
+func (r *desktopRunner) account(id string) (accountRecord, bool) {
+	records := r.accounts()
+	i := slices.IndexFunc(records, func(a accountRecord) bool { return a.ID == id })
+	if i < 0 {
+		return accountRecord{}, false
+	}
+	return records[i], true
+}
+
+// release stops sharing an account and has Hive forget it, keeping it on
+// this computer. On a live connection the platform is paused in Hive first
+// and its streams are given time to finish, so no buyer request is cut off.
+// Hive then forgets the account and releases its ownership, so the
+// Provider's pages no longer show it and anyone may register it again. If
+// Hive does not confirm that, the account is shared again and nothing
+// changed. The caller holds accountsMu.
+func (r *desktopRunner) release(ctx context.Context, record accountRecord) error {
 	state, binding := r.status.device()
 	if binding == bindingPaired && r.status.currentConnection() == connectionConnected {
 		if _, err := updatePlatformSupply(ctx, r.client, state, record.Platform, true); err != nil {
@@ -543,7 +559,7 @@ func (r *desktopRunner) removeAccount(ctx context.Context, id string) error {
 			}
 		}
 		if n := open(); n > 0 {
-			slog.Warn("removing account with streams still open", "module", "accounts", "platform", record.Platform, "streams", n)
+			slog.Warn("releasing account with streams still open", "module", "accounts", "platform", record.Platform, "streams", n)
 		}
 	}
 	// The source stops first, so it cannot register the account again
@@ -552,16 +568,27 @@ func (r *desktopRunner) removeAccount(ctx context.Context, id string) error {
 	if binding == bindingPaired && supplyPlatform(record.Platform) {
 		err := removePlatformAccount(ctx, r.client, state, record.Platform)
 		if errors.Is(err, errAccountRemovalUnsupported) {
-			slog.Warn("Hive keeps the removed account: it does not support removing accounts", "module", "accounts", "platform", record.Platform)
+			slog.Warn("Hive keeps the released account: it does not support removing accounts", "module", "accounts", "platform", record.Platform)
 		} else if err != nil {
 			r.restartSource(ctx, record.Platform)
 			return refuse(http.StatusBadGateway, "removal_unconfirmed", err.Error())
 		}
 	}
+	return nil
+}
+
+// forget deletes a released account's record, egress setting and files.
+// The caller holds accountsMu.
+func (r *desktopRunner) forget(ctx context.Context, record accountRecord) error {
 	if err := removeEgressSource(ctx, defaultEgressPath(r.configPath), record.Platform); err != nil {
 		return err
 	}
-	if err := writeAccounts(r.configPath, slices.Delete(records, i, i+1)); err != nil {
+	records, err := readAccounts(r.configPath)
+	if err != nil {
+		return err
+	}
+	records = slices.DeleteFunc(records, func(a accountRecord) bool { return a.ID == record.ID })
+	if err := writeAccounts(r.configPath, records); err != nil {
 		return err
 	}
 	if ownsDirectory(record) {
@@ -572,6 +599,19 @@ func (r *desktopRunner) removeAccount(ctx context.Context, id string) error {
 	slog.Info("account removed", "module", "accounts", "platform", record.Platform)
 	r.status.publish(controlEvent{Name: "accounts", Data: map[string]string{"removed": record.ID}})
 	return nil
+}
+
+// share runs released accounts again and resumes their platforms in Hive,
+// confirming the switch Hive asks for, as adding them did. They register
+// with whichever TokHive account the device belongs to now.
+func (r *desktopRunner) share(records []accountRecord) {
+	for _, record := range records {
+		r.restartSource(context.Background(), record.Platform)
+		go r.startSharing(record)
+	}
+	if len(records) > 0 {
+		r.status.publish(controlEvent{Name: "accounts", Data: map[string]string{"shared": "again"}})
+	}
 }
 
 // restartSource runs platform's source again from the egress configuration,

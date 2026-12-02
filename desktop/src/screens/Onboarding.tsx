@@ -5,8 +5,9 @@ import { useApp } from "../app/context";
 import { useNav, type BindMode } from "../app/nav";
 import { Button } from "../components/ui/button";
 import { BeeGlyph, Callout } from "../components/ui/bits";
-import { toBeeError, type Pairing } from "../lib/bee";
-import { maskEmail } from "../lib/format";
+import { Segmented } from "../components/ui/segmented";
+import { toBeeError, type Account, type Handover, type Pairing, type PlatformId } from "../lib/bee";
+import { maskEmail, shortFingerprint } from "../lib/format";
 import { accountsOf, cardStatus } from "../lib/model";
 import { cn, isMac } from "../lib/utils";
 
@@ -82,6 +83,11 @@ export function Bind({ mode }: { mode: BindMode }) {
   const { go } = useNav();
   const current = snapshot?.overview?.hive ?? "";
   const [hive, setHive] = React.useState(current);
+  // Hive keeps accounts per TokHive account, so a paired device releases
+  // each one before switching: carried to the new account, or removed.
+  const accounts = mode === "switch" && snapshot?.overview?.binding === "paired" ? accountsOf(snapshot.overview) : [];
+  const [choices, setChoices] = React.useState<Record<string, Handover>>({});
+  const choiceOf = (account: Account): Handover => choices[account.id] ?? "carry";
   const title = mode === "switch" ? t.bind.switchTitle : mode === "rebind" ? t.bind.rebindTitle : t.bind.title;
   return (
     <Flow>
@@ -92,8 +98,48 @@ export function Bind({ mode }: { mode: BindMode }) {
       <p className="m-0 max-w-[62ch]">{t.bind.intro}</p>
       <Callout tone="info">{t.bind.onePerAccount}</Callout>
       {mode === "switch" && <Callout tone="info">{t.bind.switchNote}</Callout>}
+      {accounts.length > 0 && (
+        <section className="flex max-w-[640px] flex-col gap-2">
+          <h2 className="m-0 text-[15px] font-semibold">{t.bind.handoverTitle}</h2>
+          <p className="m-0 text-[13px] text-muted">{t.bind.handoverIntro}</p>
+          <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+            {accounts.map((account) => {
+              const name = t.platforms[account.platform].name;
+              return (
+                <li key={account.id} className="flex items-center justify-between gap-3 rounded-xl border border-line bg-card px-3.5 py-2.5">
+                  <div className="min-w-0">
+                    <div className="font-semibold">{name}</div>
+                    <div className="truncate text-[12.5px] text-muted">{maskEmail(account.email) || shortFingerprint(account.fingerprint)}</div>
+                  </div>
+                  <Segmented<Handover>
+                    label={t.bind.handoverChoice(name)}
+                    value={choiceOf(account)}
+                    options={[
+                      ["carry", t.bind.carry],
+                      ["remove", t.bind.remove],
+                    ]}
+                    onChange={(value) => setChoices((c) => ({ ...c, [account.id]: value }))}
+                  />
+                </li>
+              );
+            })}
+          </ul>
+          <p className="m-0 text-xs text-muted">{t.bind.handoverNote}</p>
+        </section>
+      )}
       <div>
-        <Button size="big" autoFocus onClick={() => go({ name: "wait", mode, hive: hive.trim() && hive.trim() !== current ? hive.trim() : undefined })}>
+        <Button
+          size="big"
+          autoFocus
+          onClick={() =>
+            go({
+              name: "wait",
+              mode,
+              hive: hive.trim() && hive.trim() !== current ? hive.trim() : undefined,
+              accounts: accounts.length ? Object.fromEntries(accounts.map((a) => [a.id, choiceOf(a)])) : undefined,
+            })
+          }
+        >
           {t.bind.start}
         </Button>
       </div>
@@ -121,12 +167,15 @@ function remaining(expires: string | undefined, now: number): number {
   return Math.max(0, Math.round((new Date(expires).getTime() - now) / 1000));
 }
 
-export function Wait({ mode, hive }: { mode: BindMode; hive?: string }) {
+export function Wait({ mode, hive, accounts }: { mode: BindMode; hive?: string; accounts?: Record<string, Handover> }) {
   const { t, shell, toast, explain } = useApp();
   const { go } = useNav();
   const [phase, setPhase] = React.useState<Phase>("starting");
   const [pairing, setPairing] = React.useState<Pairing | null>(null);
   const [problem, setProblem] = React.useState<string | null>(null);
+  // releaseFailed is set when the accounts could not be released, so no
+  // pairing started and the browser has nothing to confirm.
+  const [releaseFailed, setReleaseFailed] = React.useState(false);
   const [now, setNow] = React.useState(Date.now());
   const started = React.useRef(false);
   const finished = React.useRef(false);
@@ -144,8 +193,9 @@ export function Wait({ mode, hive }: { mode: BindMode; hive?: string }) {
   const start = React.useCallback(async () => {
     setPhase("starting");
     setProblem(null);
+    setReleaseFailed(false);
     try {
-      const answer = await shell.request<Pairing>("POST", "/v1/pairing", hive ? { hive } : {});
+      const answer = await shell.request<Pairing>("POST", "/v1/pairing", { ...(hive ? { hive } : {}), ...(accounts ? { accounts } : {}) });
       setPairing(answer);
       setPhase("pending");
       if (answer.verification_url) {
@@ -156,13 +206,25 @@ export function Wait({ mode, hive }: { mode: BindMode; hive?: string }) {
       }
     } catch (err) {
       const e = toBeeError(err);
+      if (e.code === "accounts_unhandled") {
+        // The accounts changed since the page listed them: choose again.
+        go({ name: "bind", mode });
+        return;
+      }
+      if (e.code === "release_unconfirmed") {
+        const platform = e.message.split(":")[0] as PlatformId;
+        setProblem(t.wait.releaseFailed(t.platforms[platform]?.name ?? platform));
+        setReleaseFailed(true);
+        setPhase("failed");
+        return;
+      }
       if (e.status === 0 || e.status === 502 || e.code === "hive_unavailable" || e.code === "BEE-HIVE-UNREACHABLE") setPhase("unreachable");
       else {
         setProblem(explain(e.code).cause);
         setPhase("failed");
       }
     }
-  }, [shell, hive, toast, t, explain]);
+  }, [shell, hive, accounts, toast, t, explain, go, mode]);
 
   React.useEffect(() => {
     if (started.current) return;
@@ -210,12 +272,14 @@ export function Wait({ mode, hive }: { mode: BindMode; hive?: string }) {
   };
 
   const clock = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+  // While the accounts are released there is nothing to confirm in the browser yet.
+  const handingOver = Boolean(accounts) && (phase === "starting" || releaseFailed);
   return (
     <Flow center>
       {mode === "onboarding" && <StepLabel>{t.step(1)}</StepLabel>}
-      <FlowTitle>{t.wait.title}</FlowTitle>
-      <p className="m-0 max-w-[62ch] text-muted">{t.wait.intro}</p>
-      {pairing?.user_code && (
+      <FlowTitle>{handingOver ? t.wait.releasingTitle : t.wait.title}</FlowTitle>
+      <p className="m-0 max-w-[62ch] text-muted">{handingOver ? t.wait.releasingIntro : t.wait.intro}</p>
+      {pairing?.user_code && !handingOver && (
         <div
           className={cn(
             "rounded-[10px] border border-line-strong bg-sunken px-7 py-3 font-mono text-[30px] font-semibold tracking-[.12em] tabular-nums",
@@ -230,7 +294,7 @@ export function Wait({ mode, hive }: { mode: BindMode; hive?: string }) {
           <>
             <div>
               <span className="spinner mr-1.5" aria-hidden="true" />
-              {phase === "starting" ? t.bind.starting : pairing?.waiting_for_old_device ? t.wait.oldDevice : t.wait.waiting}
+              {phase === "starting" ? (accounts ? t.wait.releasing : t.bind.starting) : pairing?.waiting_for_old_device ? t.wait.oldDevice : t.wait.waiting}
             </div>
             {phase === "pending" && pairing?.expires_at && <div className="text-[13px] text-muted">{t.wait.expiresIn(clock)}</div>}
           </>

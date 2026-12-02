@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../app/App";
 import { claude, codex, fakeShell, overview, platform, refuse, snapshot } from "./fakeShell";
-import type { Pairing, Snapshot } from "../lib/bee";
+import { BeeError, type Pairing, type Snapshot } from "../lib/bee";
 
 function show(first: Snapshot, settings = {}) {
   const shell = fakeShell(first, settings);
@@ -145,6 +145,77 @@ describe("first run and linking", () => {
     await userEvent.click(screen.getByRole("button", { name: "登录 TokHive 并绑定这台电脑" }));
     expect(await screen.findByText("已切换到新的 TokHive 账号", {}, { timeout: 3000 })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "2 个账号都在共享" })).toBeInTheDocument();
+  });
+});
+
+describe("switching TokHive account hands the accounts over", () => {
+  async function openSwitch() {
+    await userEvent.click(await screen.findByRole("button", { name: "设置" }));
+    await userEvent.click(screen.getByRole("button", { name: "切换账号" }));
+  }
+
+  it("each account is moved by default, or removed when chosen, and the choice goes with the pairing", async () => {
+    const shell = show(snapshot());
+    shell.answer((method) => (method === "POST" ? pending : { status: "pending" }));
+    await openSwitch();
+    expect(screen.getByRole("heading", { name: "这台电脑上的 AI 账号" })).toBeInTheDocument();
+    const openai = screen.getByRole("radiogroup", { name: "OpenAI 账号怎么处理" });
+    expect(within(screen.getByRole("radiogroup", { name: "Claude 账号怎么处理" })).getByRole("radio", { name: "带到新账号" })).toBeChecked();
+    await userEvent.click(within(openai).getByRole("radio", { name: "删除" }));
+    await userEvent.click(screen.getByRole("button", { name: "登录 TokHive 并绑定这台电脑" }));
+    await waitFor(() =>
+      expect(shell.calls).toContainEqual({ method: "POST", path: "/v1/pairing", body: { accounts: { [claude.id]: "carry", [codex.id]: "remove" } } }),
+    );
+  });
+
+  it("an account Hive cannot release stops the switch and says which", async () => {
+    const shell = show(snapshot());
+    shell.answer((method, path) => {
+      if (method === "POST" && path === "/v1/pairing") throw new BeeError(502, "release_unconfirmed", "openai: Hive request failed");
+    });
+    await openSwitch();
+    await userEvent.click(screen.getByRole("button", { name: "登录 TokHive 并绑定这台电脑" }));
+    expect(await screen.findByText(/OpenAI 账号没能从当前 TokHive 账号释放，所以没有切换/)).toBeInTheDocument();
+    // No pairing started, so there is nothing to confirm in the browser.
+    expect(screen.getByRole("heading", { name: "正在处理这台电脑上的 AI 账号" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "请在浏览器中确认绑定" })).not.toBeInTheDocument();
+  });
+
+  it("once the accounts are released, the page asks to confirm in the browser", async () => {
+    const shell = show(snapshot());
+    shell.answer((method) => (method === "POST" ? pending : { status: "pending" }));
+    await openSwitch();
+    await userEvent.click(screen.getByRole("button", { name: "登录 TokHive 并绑定这台电脑" }));
+    expect(await screen.findByRole("heading", { name: "请在浏览器中确认绑定" })).toBeInTheDocument();
+  });
+});
+
+describe("accounts Hive holds that this computer does not", () => {
+  const orphan = { platform: "openai", account_fingerprint: "e57087c41b01" + "0".repeat(52), status: "source_unavailable" };
+
+  it("are listed and can be released from TokHive", async () => {
+    const shell = show(snapshot({ overview: overview({ accounts: [] }), platforms: {} }));
+    let released = false;
+    shell.answer((method, path) => {
+      if (path === "/v1/hive-accounts") return { accounts: released ? [] : [orphan] };
+      if (method === "DELETE" && path === "/v1/hive-accounts/openai") {
+        released = true;
+        return { released: "openai" };
+      }
+    });
+    await openAccounts();
+    expect(await screen.findByText(/已登记在你的 TokHive 账号下，但这台电脑上没有它的登录/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "从 TokHive 释放" }));
+    expect(await screen.findByText("已从 TokHive 释放 OpenAI 账号")).toBeInTheDocument();
+    expect(screen.queryByText(/但这台电脑上没有它的登录/)).not.toBeInTheDocument();
+  });
+
+  it("can be added on this computer again", async () => {
+    const shell = show(snapshot({ overview: overview({ accounts: [] }), platforms: {} }));
+    shell.answer((_method, path) => (path === "/v1/hive-accounts" ? { accounts: [orphan] } : undefined));
+    await openAccounts();
+    await userEvent.click(await screen.findByRole("button", { name: "添加账号" }));
+    expect(shell.calls).toContainEqual({ method: "GET", path: "/v1/hive-accounts", body: undefined });
   });
 });
 

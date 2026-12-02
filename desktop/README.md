@@ -154,7 +154,9 @@ confirmed five seconds after pairing starts), `pairexpired` and `pairoffline`
 (pairing that expires or cannot reach TokHive), `sharing`, `empty`, `syncing`,
 `paused`, `quota`, `auth` and `authimport` (a sign-in to renew, here or
 imported), `switched` (the official client changed accounts), `inuse`,
-`restricted`, `opfail` (pause, resume, remove and switch fail), `reconnect`,
+`restricted`, `opfail` (pause, resume, remove and switch fail; switching
+TokHive account cannot release the accounts), `orphan` (TokHive holds an
+OpenAI account this computer has no sign-in for), `reconnect`,
 `replaced`, `invalid` and `cli` (a Bee run from the command line). A Google
 account signs in in the browser, and so can an OpenAI or Claude one: the
 sign-in finishes six seconds after it starts. `nogoogle` has no Google account

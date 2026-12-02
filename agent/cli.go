@@ -78,6 +78,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if command == "doctor" {
 		return doctor(ctx, args[1:], out)
 	}
+	if command == "review" {
+		return reviewCommand(ctx, args[1:], out)
+	}
 	if command == "setup" {
 		return setup(ctx, args[1:], out)
 	}

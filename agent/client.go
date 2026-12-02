@@ -183,6 +183,11 @@ func connect(ctx context.Context, state localState, egress *egressConfig, out io
 	endpoint := strings.Replace(strings.Replace(state.Hive, "https:", "wss:", 1), "http:", "ws:", 1) + path
 	metrics := beeMetrics(ctx)
 	defer metrics.disconnect()
+	if egress != nil && egress.review == nil {
+		if egress.review = newReviewWorker(ctx, state); egress.review != nil {
+			go egress.review.run(ctx)
+		}
+	}
 	attempted := false
 	delay := time.Second
 	conflicts := 0
@@ -201,7 +206,11 @@ func connect(ctx context.Context, state localState, egress *egressConfig, out io
 		slog.Info("connecting to Hive", "module", "connect", "endpoint", endpoint, "delay_backoff", delay.String())
 		header := http.Header{"Authorization": []string{"Bearer " + state.Credential}, "User-Agent": []string{userAgent()}}
 		if egress != nil {
-			header.Set(beewire.ControlsHeader, beewire.ControlCapabilities)
+			controls := beewire.ControlCapabilities
+			if egress.review != nil {
+				controls += "," + beewire.ControlAgentReview
+			}
+			header.Set(beewire.ControlsHeader, controls)
 		}
 		conn, response, err := websocket.Dial(handshake, endpoint, &websocket.DialOptions{HTTPClient: client, HTTPHeader: header})
 		cancel()

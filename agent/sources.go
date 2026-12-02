@@ -316,6 +316,10 @@ func (cfg *egressConfig) allowed(host string) bool {
 // control acts on a control stream Hive opened. A platform this Bee does not
 // observe is ignored.
 func (cfg *egressConfig) control(control beewire.Control) {
+	if control.Control == beewire.ControlAgentReview && cfg.review != nil {
+		cfg.review.wake()
+		return
+	}
 	if control.Control != beewire.ControlCapabilities {
 		egressDebug("control stream ignored: unknown control %q", control.Control)
 		return

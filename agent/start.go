@@ -26,7 +26,7 @@ Everyday:
   bee status                 what Bee is connected to and whether each account takes work
   bee pause --platform P     stop taking new work for openai, claude or google
   bee resume --platform P    take new work again
-  bee review on|off|status   take PR review tasks with your Claude Code sign-in (separate from supply)
+  bee review on|off|status   take PR review tasks with your Claude Code or agy sign-in (separate from supply)
   bee doctor                 check everything and explain what to fix
   bee version                show this build
 

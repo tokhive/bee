@@ -1,0 +1,174 @@
+package bee
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/tokhive/bee/beewire"
+)
+
+// agyReviewSettings is the only setting a review passes to agy: an empty
+// permissions.allow. In print mode agy denies every tool that needs
+// permission (commands, writes, reads outside the checkout, MCP calls), and
+// this replaces whatever the Provider allowed in their own settings.json for
+// this run.
+const agyReviewSettings = `{"permissions":{"allow":[]}}`
+
+// agyArguments run agy in print mode, reading the prompt from stdin (a diff
+// can exceed the length of one argument on Linux), with Hive's findings
+// schema, terminal restrictions and no slash commands or skills.
+func agyArguments(task beewire.AgentReviewTask) []string {
+	return []string{
+		"--model", task.Model,
+		"--input-format", "stream-json", "--output-format", "stream-json",
+		"--json-schema", string(task.Schema),
+		"--settings", agyReviewSettings,
+		"--disable-slash-commands", "--sandbox",
+	}
+}
+
+// agyPrompt is the one user message agy reads. agy has no option to append
+// to its system prompt, so Hive's system prompt comes first in the message.
+func agyPrompt(task beewire.AgentReviewTask) ([]byte, error) {
+	content := task.Prompt
+	if task.SystemPrompt != "" {
+		content = "Review instructions:\n\n" + task.SystemPrompt + "\n\n---\n\n" + task.Prompt
+	}
+	line, err := json.Marshal(map[string]any{"event": "user", "message": map[string]any{"content": content}})
+	if err != nil {
+		return nil, err
+	}
+	return append(line, '\n'), nil
+}
+
+// runAgy runs agy in the checkout and follows its stream like runClaude: the
+// usage of each model response against the cap, and the result.
+func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.AgentReviewTask, repo string) beewire.AgentReviewResult {
+	meter := run.meter
+	input, err := agyPrompt(task)
+	if err != nil {
+		return reviewFailure(nil, err.Error())
+	}
+	command := exec.CommandContext(run.ctx, w.agy, agyArguments(task)...)
+	command.Dir = repo
+	command.Stdin = strings.NewReader(string(input))
+	command.WaitDelay = 5 * time.Second
+	var stderr strings.Builder
+	command.Stderr = &limitedWriter{w: &stderr, left: 4096}
+	stdout, err := command.StdoutPipe()
+	if err != nil {
+		return reviewFailure(nil, err.Error())
+	}
+	if err := command.Start(); err != nil {
+		return reviewFailure(nil, "could not start agy: "+err.Error())
+	}
+	var final *agyResult
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 64<<10), 16<<20)
+	for scanner.Scan() {
+		var event agyEvent
+		if json.Unmarshal(scanner.Bytes(), &event) != nil {
+			continue
+		}
+		switch event.Event {
+		case "step_update":
+			step := event.Step
+			if step == nil || step.State != "DONE" || step.Type != "agent_response" || step.Usage == nil {
+				continue
+			}
+			id := fmt.Sprintf("%s/%d", step.Conversation, step.Index)
+			if meter.observe(reviewMessage{ID: id, Model: task.Model, Usage: step.Usage.message()}) {
+				run.halt(beewire.AgentReviewCapReached)
+			}
+		case "result":
+			final = event.Result
+		}
+	}
+	waitErr := command.Wait()
+	if run.outcome() != "" {
+		_, usage := meter.snapshot()
+		if final != nil && final.Usage != nil {
+			usage = map[string]beewire.AgentReviewUsage{task.Model: final.Usage.review()}
+		}
+		return beewire.AgentReviewResult{Usage: usage}
+	}
+	if ctx.Err() != nil {
+		_, usage := meter.snapshot()
+		return reviewFailure(usage, "the review ran past its deadline")
+	}
+	if final == nil {
+		_, usage := meter.snapshot()
+		message := "agy ended without a result"
+		if waitErr != nil {
+			message += ": " + waitErr.Error()
+		}
+		if text := strings.TrimSpace(stderr.String()); text != "" {
+			message += ": " + text
+		}
+		return reviewFailure(usage, message)
+	}
+	usage := map[string]beewire.AgentReviewUsage{}
+	if final.Usage != nil {
+		usage[task.Model] = final.Usage.review()
+	}
+	var findings struct {
+		Comments []beewire.AgentReviewComment `json:"comments"`
+	}
+	if final.Status != "SUCCESS" || len(final.Structured) == 0 || json.Unmarshal(final.Structured, &findings) != nil {
+		message := "agy did not finish the review"
+		if final.Status != "" && final.Status != "SUCCESS" {
+			message += ": " + strings.ToLower(final.Status)
+		}
+		if text := strings.TrimSpace(final.Error); text != "" {
+			message += ": " + text
+		}
+		return reviewFailure(usage, message)
+	}
+	return beewire.AgentReviewResult{Outcome: beewire.AgentReviewCompleted, Usage: usage, Comments: findings.Comments}
+}
+
+// agyEvent is a line of agy's stream-json output, as far as the Bee reads
+// it.
+type agyEvent struct {
+	Event  string     `json:"event"`
+	Step   *agyStep   `json:"step_update"`
+	Result *agyResult `json:"result"`
+}
+
+type agyStep struct {
+	Conversation string    `json:"conversation_id"`
+	Index        int       `json:"step_index"`
+	State        string    `json:"state"`
+	Type         string    `json:"step_type"`
+	Usage        *agyUsage `json:"usage"`
+}
+
+type agyResult struct {
+	Status     string          `json:"status"`
+	Error      string          `json:"error"`
+	Usage      *agyUsage       `json:"usage"`
+	Structured json.RawMessage `json:"structured_output"`
+}
+
+// agyUsage is agy's token count. input_tokens excludes cache reads, and
+// thinking tokens are counted apart from output tokens; the Gemini API bills
+// thinking as output, so they are added to it.
+type agyUsage struct {
+	Input     int64 `json:"input_tokens"`
+	Output    int64 `json:"output_tokens"`
+	Thinking  int64 `json:"thinking_tokens"`
+	CacheRead int64 `json:"cache_read_tokens"`
+}
+
+func (u agyUsage) review() beewire.AgentReviewUsage {
+	return beewire.AgentReviewUsage{Input: u.Input, Output: u.Output + u.Thinking, CacheRead: u.CacheRead}
+}
+
+func (u agyUsage) message() reviewMessageUsage {
+	return reviewMessageUsage{Input: u.Input, Output: u.Output + u.Thinking, CacheRead: u.CacheRead}
+}

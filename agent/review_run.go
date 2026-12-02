@@ -31,11 +31,15 @@ const (
 	reviewFileLimit     = 200_000
 )
 
-// reviewInstructionFiles are the names claude reads instructions, settings
-// or tool servers from. The pull request controls the checkout, so the Bee
-// removes them wherever they are; the base branch's CLAUDE.md reaches claude
-// through the appended system prompt instead.
-var reviewInstructionFiles = map[string]bool{"CLAUDE.md": true, "CLAUDE.local.md": true, ".mcp.json": true}
+// reviewInstructionFiles and reviewInstructionDirs are where claude and agy
+// read instructions, rules, workflows, settings or tool servers from. The
+// pull request controls the checkout, so the Bee removes them wherever they
+// are, whichever CLI runs; the base branch's CLAUDE.md reaches the agent
+// through Hive's system prompt instead.
+var (
+	reviewInstructionFiles = map[string]bool{"CLAUDE.md": true, "CLAUDE.local.md": true, ".mcp.json": true, "GEMINI.md": true, "AGENTS.md": true}
+	reviewInstructionDirs  = map[string]bool{".claude": true, ".gemini": true, ".agent": true, ".agents": true}
+)
 
 // review runs one task: download, clean, run claude, and collect the
 // outcome. The checkout is deleted afterwards, whatever happens.
@@ -77,7 +81,17 @@ func (w *reviewWorker) prepareAndRun(ctx context.Context, run *reviewRun, task b
 	if err := removeInstructionFiles(repo); err != nil {
 		return reviewFailure(nil, "could not prepare the repository: "+err.Error())
 	}
-	return w.runClaude(ctx, run, task, repo)
+	switch task.Executor {
+	case "", beewire.AgentReviewClaude:
+		if w.claude != "" {
+			return w.runClaude(ctx, run, task, repo)
+		}
+	case beewire.AgentReviewAgy:
+		if w.agy != "" {
+			return w.runAgy(ctx, run, task, repo)
+		}
+	}
+	return reviewFailure(nil, "this Bee cannot run the "+task.Executor+" executor")
 }
 
 // reviewRun is one task in progress: its meter, and the context a stop or
@@ -251,15 +265,15 @@ func (l *limitedReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// removeInstructionFiles deletes every CLAUDE.md, CLAUDE.local.md and
-// .mcp.json, and every .claude directory, anywhere in the checkout.
+// removeInstructionFiles deletes every reviewInstructionFiles file and
+// reviewInstructionDirs directory anywhere in the checkout.
 func removeInstructionFiles(repo string) error {
 	var remove []string
 	err := filepath.WalkDir(repo, func(p string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if entry.IsDir() && entry.Name() == ".claude" {
+		if entry.IsDir() && reviewInstructionDirs[entry.Name()] {
 			remove = append(remove, p)
 			return filepath.SkipDir
 		}

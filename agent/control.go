@@ -338,8 +338,9 @@ func (c *controlServer) handler() http.Handler {
 			writeControlError(w, http.StatusBadRequest, "invalid_request", `body must be {} or {"hive": "...", "name": "...", "accounts": {"<id>": "carry"|"remove"}}`)
 			return
 		}
-		// Releasing accounts waits for their streams, as removing one does.
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+		// Releasing accounts waits for their streams, as removing one does,
+		// and ends before the desktop app stops waiting for the answer.
+		ctx, cancel := context.WithTimeout(r.Context(), 140*time.Second)
 		defer cancel()
 		pairing, err := c.pairer.startPairing(ctx, input.Hive, input.Name, input.Accounts)
 		if err != nil {

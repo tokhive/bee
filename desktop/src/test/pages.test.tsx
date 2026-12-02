@@ -1,4 +1,4 @@
-import { act, render, screen, within, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App";
@@ -147,6 +147,37 @@ describe("the dashboard's figures", () => {
     await waitFor(() => expect(statsCalls(shell, "earnings")).toHaveLength(2));
     await userEvent.click(screen.getByRole("button", { name: "刷新" }));
     await waitFor(() => expect(statsCalls(shell, "tokens")).toHaveLength(3));
+  });
+
+  it("turns the refresh icon while asking, finishing the turn it is on", async () => {
+    const shell = show(snapshot());
+    await screen.findByTestId("earnings-total");
+    const button = screen.getByRole("button", { name: "刷新" });
+    const icon = button.firstElementChild!;
+    // The first answer is in: the turn under way ends and the icon stops.
+    await waitFor(() => {
+      fireEvent.animationIteration(icon);
+      expect(button).toHaveAttribute("aria-busy", "false");
+    });
+
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const request = vi.mocked(shell.request);
+    const answer = request.getMockImplementation()!;
+    request.mockImplementation(async (method, path, body) => {
+      if (path.startsWith("/v1/stats/")) await held;
+      return answer(method, path, body);
+    });
+    await userEvent.click(button);
+    // Figures already shown stay, and the icon turns until Bee answers.
+    expect(button).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByTestId("earnings-total")).toHaveTextContent(/78\.25/);
+    fireEvent.animationIteration(icon);
+    expect(button).toHaveAttribute("aria-busy", "true");
+    await act(async () => release());
+    expect(button).toHaveAttribute("aria-busy", "true");
+    fireEvent.animationIteration(icon);
+    expect(button).toHaveAttribute("aria-busy", "false");
   });
 
   it("names the TokHive server unless it is the production one", async () => {

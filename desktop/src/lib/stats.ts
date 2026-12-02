@@ -46,6 +46,8 @@ export type StatsState<T> = {
   /** Why the last request failed, when there are no figures to show. */
   error: BeeError | null;
   loading: boolean;
+  /** A request is on its way, whether or not figures are already shown. */
+  fetching: boolean;
 };
 
 /** How often an open dashboard asks again. */
@@ -65,7 +67,7 @@ function timeZone(): string | undefined {
  * already shown stay while a new answer is on its way, and stay when it fails.
  */
 export function useStats<T>(shell: Shell, kind: "earnings" | "tokens", range: string, refresh: number, enabled: boolean): StatsState<T> {
-  const [state, setState] = React.useState<StatsState<T>>({ answer: null, error: null, loading: enabled });
+  const [state, setState] = React.useState<StatsState<T>>({ answer: null, error: null, loading: enabled, fetching: false });
   const kept = React.useRef(new Map<string, StatsAnswer<T>>());
 
   React.useEffect(() => {
@@ -74,16 +76,17 @@ export function useStats<T>(shell: Shell, kind: "earnings" | "tokens", range: st
     const zone = timeZone();
     const path = `/v1/stats/${kind}?range=${range}${zone ? `&tz=${encodeURIComponent(zone)}` : ""}`;
     const shown = kept.current.get(range) ?? null;
-    setState({ answer: shown, error: null, loading: !shown });
+    setState({ answer: shown, error: null, loading: !shown, fetching: false });
     const load = () => {
       if (document.visibilityState === "hidden") return;
+      setState((s) => ({ ...s, fetching: true }));
       shell
         .request<StatsAnswer<T>>("GET", path)
         .then((answer) => {
           if (!answer || typeof answer !== "object" || !answer.stats || typeof answer.stats !== "object") throw new BeeError(0, "error", "Bee answered without statistics");
           if (!live) return;
           kept.current.set(range, answer);
-          setState({ answer, error: null, loading: false });
+          setState({ answer, error: null, loading: false, fetching: false });
         })
         .catch((err) => {
           if (!live) return;
@@ -91,7 +94,7 @@ export function useStats<T>(shell: Shell, kind: "earnings" | "tokens", range: st
           const last = kept.current.get(range) ?? null;
           // Bee itself keeps the last figures; if it cannot be asked, the
           // window shows its own, marked stale.
-          setState({ answer: last && { ...last, stale: true, problem: { code: error.code, message: error.message } }, error: last ? null : error, loading: false });
+          setState({ answer: last && { ...last, stale: true, problem: { code: error.code, message: error.message } }, error: last ? null : error, loading: false, fetching: false });
         });
     };
     load();

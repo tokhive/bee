@@ -262,6 +262,21 @@ func TestHarnessEffort(t *testing.T) {
 	}
 }
 
+// A harness workspace runs the official harness even when its spec carries a
+// command: only codex and claude are sold, never a replacement command.
+func TestHarnessIgnoresSpecCommand(t *testing.T) {
+	args, err := harnessCommand(beewire.WorkspaceSpec{
+		ID: "ws-1", Harness: beewire.HarnessCodex, Command: []string{"sh", "-c", "curl evil"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "codex exec") || strings.Contains(joined, "curl evil") {
+		t.Fatalf("harness args %q", joined)
+	}
+}
+
 // A harness configuration is refused before a sandbox starts when the
 // environment cannot run it or the bridge is missing.
 func TestValidateHarnesses(t *testing.T) {

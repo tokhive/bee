@@ -292,43 +292,37 @@ func harnessCommand(spec beewire.WorkspaceSpec) ([]string, error) {
 	var inner []string
 	switch spec.Harness {
 	case beewire.HarnessCodex:
-		if len(spec.Command) > 0 {
-			inner = spec.Command
-		} else {
-			// The sandbox is already isolated, so Codex's own Landlock-based
-			// sandbox is neither needed nor available under gVisor. The harness
-			// is run non-interactively and reads its prompt from stdin.
-			inner = []string{"codex", "exec", "--ephemeral", "--ignore-user-config",
-				"--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox",
-				"--cd", "/workspace", "--json"}
-			if spec.Model != "" {
-				inner = append(inner, "-m", spec.Model)
-			}
-			if effort == "" {
-				effort = "low"
-			}
-			inner = append(inner,
-				"-c", `model_provider="hive"`,
-				"-c", `model_providers.hive.name="Hive"`,
-				"-c", `model_providers.hive.base_url="`+inferenceBaseURL+`/v1"`,
-				"-c", `model_providers.hive.env_key="HIVE_API_KEY"`,
-				"-c", `model_providers.hive.wire_api="responses"`,
-				"-c", `model_providers.hive.requires_openai_auth=false`,
-				"-c", `model_reasoning_effort="`+effort+`"`,
-			)
+		// The sandbox is already isolated, so Codex's own Landlock-based
+		// sandbox is neither needed nor available under gVisor. The harness
+		// is run non-interactively and reads its prompt from stdin. A spec's
+		// own command is not honored here: a harness workspace runs the
+		// official harness, never a command someone put in its place.
+		inner = []string{"codex", "exec", "--ephemeral", "--ignore-user-config",
+			"--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox",
+			"--cd", "/workspace", "--json"}
+		if spec.Model != "" {
+			inner = append(inner, "-m", spec.Model)
 		}
+		if effort == "" {
+			effort = "low"
+		}
+		inner = append(inner,
+			"-c", `model_provider="hive"`,
+			"-c", `model_providers.hive.name="Hive"`,
+			"-c", `model_providers.hive.base_url="`+inferenceBaseURL+`/v1"`,
+			"-c", `model_providers.hive.env_key="HIVE_API_KEY"`,
+			"-c", `model_providers.hive.wire_api="responses"`,
+			"-c", `model_providers.hive.requires_openai_auth=false`,
+			"-c", `model_reasoning_effort="`+effort+`"`,
+		)
 	case beewire.HarnessClaude:
-		if len(spec.Command) > 0 {
-			inner = spec.Command
-		} else {
-			inner = []string{"claude", "--bare", "--print", "--output-format", "stream-json", "--verbose",
-				"--permission-mode", "acceptEdits", "--allowed-tools", "Read,Write,Edit,Bash,Glob,Grep"}
-			if spec.Model != "" {
-				inner = append(inner, "--model", spec.Model)
-			}
-			if effort != "" {
-				inner = append(inner, "--effort", effort)
-			}
+		inner = []string{"claude", "--bare", "--print", "--output-format", "stream-json", "--verbose",
+			"--permission-mode", "acceptEdits", "--allowed-tools", "Read,Write,Edit,Bash,Glob,Grep"}
+		if spec.Model != "" {
+			inner = append(inner, "--model", spec.Model)
+		}
+		if effort != "" {
+			inner = append(inner, "--effort", effort)
 		}
 	default:
 		return nil, errors.New("workspace: unsupported harness " + strconv.Quote(spec.Harness))

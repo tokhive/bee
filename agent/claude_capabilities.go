@@ -381,11 +381,14 @@ func claudeSpendDisabled(raw json.RawMessage) bool {
 	return spend.Severity == "" || spend.Severity == "normal" || spend.Severity == "warning" || spend.Severity == "critical"
 }
 
+// parseClaudeQuotaValue reads one usage window: its utilization and reset
+// time, which it requires, and the monetary and lock fields, which must be
+// empty. Fields it does not know are ignored, as unknown buckets are: on
+// 2026-12-02 every window gained utilization_precise beside utilization, and
+// refusing it reported every Claude account as capabilities_unknown.
 func parseClaudeQuotaValue(raw json.RawMessage) (claudeQuotaValue, bool) {
 	var value claudeQuotaValue
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&value) != nil || value.Used == nil || math.IsNaN(*value.Used) || math.IsInf(*value.Used, 0) || *value.Used < 0 || *value.Used > 10000 {
+	if json.Unmarshal(raw, &value) != nil || value.Used == nil || math.IsNaN(*value.Used) || math.IsInf(*value.Used, 0) || *value.Used < 0 || *value.Used > 10000 {
 		return value, false
 	}
 	// Non-null monetary or lock fields may add constraints the wire format cannot represent.

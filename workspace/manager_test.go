@@ -130,6 +130,37 @@ func TestSandboxEchoesOverOneAttach(t *testing.T) {
 	waitFor(t, func() bool { return m.Live() == 0 })
 }
 
+// An input-EOF frame closes the sandbox's stdin and leaves the attach running,
+// so a one-shot harness starts once its prompt is complete and its answer is
+// still streamed back.
+func TestInputEOFClosesStdinWithoutDetaching(t *testing.T) {
+	m := newTestManager(t, 2)
+	sandbox, hive := pair()
+	spec := beewire.WorkspaceSpec{ID: "ws-input-eof", Action: beewire.WorkspaceAttach, Command: []string{"/bin/cat"}}
+	go func() { m.Serve(context.Background(), sandbox, spec) }()
+
+	frames := collect(hive)
+	awaitKind(t, frames, beewire.FrameReady)
+	if err := beewire.WriteWorkspaceFrame(hive, beewire.FrameData, []byte("prompt")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := beewire.WriteWorkspaceFrame(hive, beewire.FrameInputEOF, nil); err != nil {
+		t.Fatalf("write eof: %v", err)
+	}
+	var output strings.Builder
+	for {
+		got := awaitKind(t, frames, beewire.FrameData, beewire.FrameExit)
+		if got.kind == beewire.FrameExit {
+			break
+		}
+		output.Write(got.payload)
+	}
+	if output.String() != "prompt" {
+		t.Fatalf("output %q, want the prompt echoed before the exit", output.String())
+	}
+	waitFor(t, func() bool { return m.Live() == 0 })
+}
+
 // Detaching ends the attach but leaves the sandbox running, which is what
 // lets a buyer close the tab without ending the session.
 func TestDetachKeepsSandboxRunning(t *testing.T) {

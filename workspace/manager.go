@@ -842,7 +842,9 @@ func (sb *sandbox) attach(ctx context.Context, rw io.ReadWriteCloser) error {
 }
 
 // feed copies the buyer's input into the sandbox until the stream fails, then
-// releases the pump: the stream is how an attach learns the buyer is gone.
+// releases the pump: the stream is how an attach learns the buyer is gone. An
+// input-EOF frame closes stdin without ending the attach, which is how a
+// one-shot harness is told its prompt is complete and left to answer.
 func (sb *sandbox) feed(rw io.Reader, attach int64) {
 	defer sb.detach(attach)
 	for {
@@ -850,11 +852,15 @@ func (sb *sandbox) feed(rw io.Reader, attach int64) {
 		if err != nil {
 			return
 		}
-		if kind != beewire.FrameData {
-			continue
-		}
-		if _, err := sb.proc.stdin.Write(payload); err != nil {
-			return
+		switch kind {
+		case beewire.FrameData:
+			if _, err := sb.proc.stdin.Write(payload); err != nil {
+				return
+			}
+		case beewire.FrameInputEOF:
+			// The pump keeps running: the harness answers after its prompt is
+			// complete, and its output is what the attach is for.
+			_ = sb.proc.stdin.Close()
 		}
 	}
 }

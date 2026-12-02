@@ -219,7 +219,9 @@ func TestBuildSpecWrapsHarnessInTheBridge(t *testing.T) {
 		"--harness codex",
 		"--model gpt-5.1-codex",
 		"codex exec",
+		"--dangerously-bypass-approvals-and-sandbox",
 		`model_providers.hive.base_url="http://127.0.0.1:18080/v1"`,
+		`model_reasoning_effort="low"`,
 	} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("args %q lack %q", args, want)
@@ -232,6 +234,31 @@ func TestBuildSpecWrapsHarnessInTheBridge(t *testing.T) {
 	socket := mountAt(out, inferenceSocketDir)
 	if socket == nil || socket.Source != "/state/inference" || !slices.Contains(socket.Options, "ro") {
 		t.Fatalf("inference socket mount: %+v", socket)
+	}
+}
+
+// An effort reaches the harness as a single value, and a value that could
+// change the command line is refused.
+func TestHarnessEffort(t *testing.T) {
+	codex, err := harnessCommand(beewire.WorkspaceSpec{ID: "ws-1", Harness: beewire.HarnessCodex, Model: "gpt-5", Effort: "high"})
+	if err != nil {
+		t.Fatalf("codex harness: %v", err)
+	}
+	if args := strings.Join(codex, " "); !strings.Contains(args, `model_reasoning_effort="high"`) {
+		t.Fatalf("codex args %q lack the effort", args)
+	}
+	claude, err := harnessCommand(beewire.WorkspaceSpec{ID: "ws-1", Harness: beewire.HarnessClaude, Effort: "max"})
+	if err != nil {
+		t.Fatalf("claude harness: %v", err)
+	}
+	args := strings.Join(claude, " ")
+	for _, want := range []string{"--effort max", "--allowed-tools Read,Write,Edit,Bash,Glob,Grep"} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("claude args %q lack %q", args, want)
+		}
+	}
+	if _, err := harnessCommand(beewire.WorkspaceSpec{ID: "ws-1", Harness: beewire.HarnessCodex, Effort: `x"`}); err == nil {
+		t.Fatal("an effort outside the safe set was accepted")
 	}
 }
 

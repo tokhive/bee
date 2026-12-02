@@ -16,6 +16,9 @@ func TestWorkspaceFramesRoundTrip(t *testing.T) {
 	if err := WriteWorkspaceFrame(&wire, FrameExit, []byte(`{"code":0}`)); err != nil {
 		t.Fatalf("write exit: %v", err)
 	}
+	if err := WriteWorkspaceFrame(&wire, FrameInputEOF, nil); err != nil {
+		t.Fatalf("write input eof: %v", err)
+	}
 
 	kind, payload, err := ReadWorkspaceFrame(&wire)
 	if err != nil || kind != FrameData || !bytes.Equal(payload, want) {
@@ -25,8 +28,12 @@ func TestWorkspaceFramesRoundTrip(t *testing.T) {
 	if err != nil || kind != FrameExit || string(payload) != `{"code":0}` {
 		t.Fatalf("second frame = %d %q %v", kind, payload, err)
 	}
+	kind, payload, err = ReadWorkspaceFrame(&wire)
+	if err != nil || kind != FrameInputEOF || len(payload) != 0 {
+		t.Fatalf("third frame = %d %q %v", kind, payload, err)
+	}
 	if _, _, err := ReadWorkspaceFrame(&wire); err == nil {
-		t.Fatal("expected the stream to end after two frames")
+		t.Fatal("expected the stream to end after three frames")
 	}
 }
 
@@ -47,7 +54,7 @@ func TestWorkspaceFrameRejectsUnknownKind(t *testing.T) {
 // A harness workspace names the harness and model Hive scheduled, and the
 // limits a Bee announces say which harnesses it can actually run.
 func TestWorkspaceHarnessFieldsRoundTrip(t *testing.T) {
-	spec := WorkspaceSpec{ID: "ws_1", Harness: HarnessCodex, Model: "gpt-5.1-codex"}
+	spec := WorkspaceSpec{ID: "ws_1", Harness: HarnessCodex, Model: "gpt-5.1-codex", Effort: "high"}
 	raw, err := json.Marshal(spec)
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +63,7 @@ func TestWorkspaceHarnessFieldsRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if decoded.Harness != HarnessCodex || decoded.Model != spec.Model {
+	if decoded.Harness != HarnessCodex || decoded.Model != spec.Model || decoded.Effort != "high" {
 		t.Fatalf("harness fields = %+v", decoded)
 	}
 	limits := WorkspaceLimits{MaxSessions: 2, Harnesses: []string{HarnessCodex, HarnessClaude}, Inference: true}

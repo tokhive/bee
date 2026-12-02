@@ -3,6 +3,7 @@ package workspace
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -284,16 +285,27 @@ func buildSpec(c Config, spec beewire.WorkspaceSpec, volume, inferenceDir string
 // gives the harness a loopback endpoint: the sandbox has no network, and the
 // only path out is the per-session unix socket the Bee forwards to Hive.
 func harnessCommand(spec beewire.WorkspaceSpec) ([]string, error) {
+	effort, err := harnessEffort(spec.Effort)
+	if err != nil {
+		return nil, err
+	}
 	var inner []string
 	switch spec.Harness {
 	case beewire.HarnessCodex:
 		if len(spec.Command) > 0 {
 			inner = spec.Command
 		} else {
+			// The sandbox is already isolated, so Codex's own Landlock-based
+			// sandbox is neither needed nor available under gVisor. The harness
+			// is run non-interactively and reads its prompt from stdin.
 			inner = []string{"codex", "exec", "--ephemeral", "--ignore-user-config",
-				"--skip-git-repo-check", "--sandbox", "workspace-write", "--cd", "/workspace", "--json"}
+				"--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox",
+				"--cd", "/workspace", "--json"}
 			if spec.Model != "" {
 				inner = append(inner, "-m", spec.Model)
+			}
+			if effort == "" {
+				effort = "low"
 			}
 			inner = append(inner,
 				"-c", `model_provider="hive"`,
@@ -302,7 +314,7 @@ func harnessCommand(spec beewire.WorkspaceSpec) ([]string, error) {
 				"-c", `model_providers.hive.env_key="HIVE_API_KEY"`,
 				"-c", `model_providers.hive.wire_api="responses"`,
 				"-c", `model_providers.hive.requires_openai_auth=false`,
-				"-c", `model_reasoning_effort="low"`,
+				"-c", `model_reasoning_effort="`+effort+`"`,
 			)
 		}
 	case beewire.HarnessClaude:
@@ -310,17 +322,44 @@ func harnessCommand(spec beewire.WorkspaceSpec) ([]string, error) {
 			inner = spec.Command
 		} else {
 			inner = []string{"claude", "--bare", "--print", "--output-format", "stream-json", "--verbose",
-				"--permission-mode", "acceptEdits", "--allowed-tools", "Read,Write,Edit"}
+				"--permission-mode", "acceptEdits", "--allowed-tools", "Read,Write,Edit,Bash,Glob,Grep"}
 			if spec.Model != "" {
 				inner = append(inner, "--model", spec.Model)
+			}
+			if effort != "" {
+				inner = append(inner, "--effort", effort)
 			}
 		}
 	default:
 		return nil, errors.New("workspace: unsupported harness " + strconv.Quote(spec.Harness))
 	}
 	bridge := []string{inferenceBridgePath, "--socket", inferenceSocketPath,
-		"--listen", inferenceListen, "--harness", spec.Harness, "--model", spec.Model, "--"}
+		"--listen", inferenceListen, "--harness", spec.Harness, "--model", spec.Model}
+	if effort != "" {
+		bridge = append(bridge, "--effort", effort)
+	}
+	bridge = append(bridge, "--")
 	return append(bridge, inner...), nil
+}
+
+// harnessEffort keeps an effort a single config value: it is written into a
+// Codex -c key=value and passed to Claude as one argv element, so a value
+// outside this set is refused rather than allowed to change either.
+func harnessEffort(effort string) (string, error) {
+	if effort == "" {
+		return "", nil
+	}
+	if len(effort) > 32 {
+		return "", errors.New("workspace: effort is too long")
+	}
+	for _, r := range effort {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+		default:
+			return "", fmt.Errorf("workspace: invalid effort %q", effort)
+		}
+	}
+	return effort, nil
 }
 
 // effectiveCPU is the vCPU ceiling the sandbox actually gets. The tier may

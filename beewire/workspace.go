@@ -106,18 +106,24 @@ type WorkspaceSpec struct {
 	// Model is the model the harness asks Hub for. The sandbox has no network;
 	// the workspace bridge carries these requests to Hive over the tunnel.
 	Model string `json:"model,omitempty"`
+	// Effort is the reasoning effort the harness asks for, empty for the
+	// harness's default.
+	Effort string `json:"effort,omitempty"`
 }
 
 // Workspace frame kinds. Data carries terminal bytes in either direction; the
 // others are JSON and travel Bee to Hive only. Status answers a status stream:
 // it says whether the sandbox is still live, so Hive can decide about the next
-// block without charging for a machine that is gone.
+// block without charging for a machine that is gone. InputEOF carries no
+// payload: it closes the sandbox's stdin, which is how a non-interactive
+// harness learns its prompt is complete.
 const (
-	FrameData   byte = 1
-	FrameExit   byte = 2
-	FrameError  byte = 3
-	FrameReady  byte = 4
-	FrameStatus byte = 5
+	FrameData     byte = 1
+	FrameExit     byte = 2
+	FrameError    byte = 3
+	FrameReady    byte = 4
+	FrameStatus   byte = 5
+	FrameInputEOF byte = 6
 )
 
 // MaxWorkspaceFrame bounds one frame. The tunnel carries frames of up to 1 MiB
@@ -188,7 +194,7 @@ func ReadWorkspaceFrame(r io.Reader) (byte, []byte, error) {
 		return 0, nil, ErrWorkspaceFrame
 	}
 	switch kind {
-	case FrameData, FrameExit, FrameError, FrameReady, FrameStatus:
+	case FrameData, FrameExit, FrameError, FrameReady, FrameStatus, FrameInputEOF:
 	default:
 		return 0, nil, ErrWorkspaceFrame
 	}

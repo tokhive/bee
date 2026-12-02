@@ -15,8 +15,9 @@ import (
 
 // Agent mode PR review (hive ADR 0053): when the Provider turns review tasks
 // on, Hive hands this Bee pull requests to review with the Provider's own
-// Claude Code sign-in. The Bee downloads the head commit, removes the files
-// that could instruct claude, runs `claude -p` read only, keeps the running
+// sign-in: Claude Code (`claude -p`) for Claude models, the Antigravity CLI
+// (`agy`) for Gemini models. The Bee downloads the head commit, removes the
+// files that could instruct the agent, runs it read only, keeps the running
 // cost against the buyer's cap, and reports the findings and the tokens used.
 // The switch lives in Hive, apart from every platform's supply switch.
 
@@ -40,9 +41,11 @@ var reviewHeartbeat = 20 * time.Second
 // a running review reports over HTTPS and goes on while the tunnel
 // reconnects.
 type reviewWorker struct {
-	state   localState
-	client  *http.Client
+	state  localState
+	client *http.Client
+	// claude and agy are the CLIs found, empty for one that is not.
 	claude  string
+	agy     string
 	version string
 	wakeup  chan struct{}
 	// execute runs one task; tests replace it.
@@ -54,22 +57,48 @@ type reviewWorker struct {
 	pausedUntil time.Time
 }
 
-// newReviewWorker returns nil when Claude Code is not installed: such a Bee
-// does not offer review tasks to Hive at all. BEE_CLAUDE_BIN names the
-// claude to run instead of the one on PATH.
+// newReviewWorker returns nil when neither Claude Code nor the Antigravity
+// CLI is installed: such a Bee does not offer review tasks to Hive at all.
+// BEE_CLAUDE_BIN and BEE_AGY_BIN name the CLIs to run instead of the ones on
+// PATH.
 func newReviewWorker(ctx context.Context, state localState) *reviewWorker {
-	path, err := exec.LookPath("claude")
-	if bin := os.Getenv("BEE_CLAUDE_BIN"); bin != "" {
-		path, err = exec.LookPath(bin)
-	}
-	if err != nil {
+	claude, agy := reviewCLI("claude", "BEE_CLAUDE_BIN"), reviewCLI("agy", "BEE_AGY_BIN")
+	if claude == "" && agy == "" {
 		return nil
 	}
 	client := httpClient()
 	client.Timeout = 30 * time.Second
-	w := &reviewWorker{state: state, client: client, claude: path, version: claudeVersion(ctx), wakeup: make(chan struct{}, 1), running: map[string]bool{}}
+	w := &reviewWorker{state: state, client: client, claude: claude, agy: agy, wakeup: make(chan struct{}, 1), running: map[string]bool{}}
+	if claude != "" {
+		w.version = claudeVersion(ctx)
+	}
 	w.execute = w.review
 	return w
+}
+
+// reviewCLI finds a CLI by name on PATH, or as the environment variable
+// names it; empty when it is not there.
+func reviewCLI(name, override string) string {
+	if bin := os.Getenv(override); bin != "" {
+		name = bin
+	}
+	path, err := exec.LookPath(name)
+	if err != nil {
+		return ""
+	}
+	return path
+}
+
+// executors are the CLIs this Bee can run tasks with.
+func (w *reviewWorker) executors() []string {
+	var out []string
+	if w.claude != "" {
+		out = append(out, beewire.AgentReviewClaude)
+	}
+	if w.agy != "" {
+		out = append(out, beewire.AgentReviewAgy)
+	}
+	return out
 }
 
 // wake asks the worker to claim now; Hive announced a waiting task.
@@ -123,7 +152,7 @@ func (w *reviewWorker) claim(ctx context.Context) {
 			return
 		}
 		var answer beewire.AgentReviewClaimResponse
-		err := callStateLimit(ctx, w.client, w.state, "/api/bee/agent-review/claim", http.MethodPost, reviewClaimLimit, beewire.AgentReviewClaim{Running: running, ClaudeVersion: w.version}, &answer)
+		err := callStateLimit(ctx, w.client, w.state, "/api/bee/agent-review/claim", http.MethodPost, reviewClaimLimit, beewire.AgentReviewClaim{Running: running, ClaudeVersion: w.version, Executors: w.executors()}, &answer)
 		if err != nil {
 			var failure *apiFailure
 			if !errors.As(err, &failure) || failure.Status != http.StatusNotFound {

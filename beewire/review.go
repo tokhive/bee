@@ -24,6 +24,14 @@ const ControlAgentReview = "agent_review"
 // AgentReviewConcurrency is how many tasks one Bee runs at once.
 const AgentReviewConcurrency = 3
 
+// Agent review executors: the coding agent CLI a task runs with. The model
+// decides it: Claude models run with Claude Code, Gemini models with the
+// Antigravity CLI.
+const (
+	AgentReviewClaude = "claude"
+	AgentReviewAgy    = "agy"
+)
+
 // AgentReviewSwitch turns review tasks on or off for the Provider. It is set
 // separately from every platform's supply switch: sharing Claude supply does
 // not take review tasks, and taking review tasks does not share Claude
@@ -35,9 +43,13 @@ type AgentReviewSwitch struct {
 // AgentReviewClaim asks Hive for a task. Running lists the tasks the Bee is
 // still running, so Hive counts them rather than trusting its own record of
 // a Bee that restarted.
+//
+// Executors are the CLIs this Bee can run tasks with. A Bee from before agy
+// support sends none, which Hive reads as claude alone.
 type AgentReviewClaim struct {
 	Running       []string `json:"running"`
 	ClaudeVersion string   `json:"claude_version"`
+	Executors     []string `json:"executors,omitempty"`
 }
 
 // AgentReviewClaimResponse carries the task the Bee now holds, or none.
@@ -56,7 +68,9 @@ type AgentReviewClaimResponse struct {
 // schema, so their wording can change without a Bee release. The Bee passes
 // them to claude as they are.
 type AgentReviewTask struct {
-	ID           string          `json:"id"`
+	ID string `json:"id"`
+	// Executor is the CLI to run, AgentReviewClaude when empty.
+	Executor     string          `json:"executor,omitempty"`
 	Repository   string          `json:"repository"`
 	PullRequest  int             `json:"pull_request"`
 	BaseSHA      string          `json:"base_sha"`

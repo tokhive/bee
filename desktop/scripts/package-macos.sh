@@ -133,6 +133,7 @@ dmg=$out/Bee_${version}_$arch.dmg
 mkdir -p "$work/dmg"
 ditto "$app" "$work/dmg/Bee.app"
 ln -s /Applications "$work/dmg/Applications"
+node scripts/dmg-ds-store.mjs "$work/dmg/.DS_Store"
 hdiutil create -quiet -volname Bee -srcfolder "$work/dmg" -fs HFS+ -format UDZO -ov "$dmg"
 if [ "$identity" != - ]; then
   codesign --force $timestamp --sign "$identity" "$dmg"

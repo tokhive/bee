@@ -35,9 +35,14 @@ type WorkspaceEvent struct {
 
 // WorkspaceLost says the Bee destroyed the sandbox because it could not reach
 // Hive for the whole disconnect grace period. Hive treats it as a lost
-// Provider, not as the buyer ending the session, so the block is refunded by
-// the platform.
+// Provider, not as the buyer ending the session, so the block in progress is
+// refunded before it is ever settled to the Provider.
 const WorkspaceLost = "lost"
+
+// WorkspaceBusyCode is the problem code a Bee reports when another terminal is
+// already attached. Hive refuses the new attach without ending the session the
+// first terminal is using.
+const WorkspaceBusyCode = "BEE-WORKSPACE-BUSY"
 
 // A workspace stream's action. Attach starts the sandbox if it is not running
 // and streams its terminal; stop takes the whole sandbox down; status reports

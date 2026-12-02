@@ -264,8 +264,18 @@ func (m *Manager) Serve(ctx context.Context, rw io.ReadWriteCloser, spec beewire
 	}
 	if err := sb.attach(ctx, rw); err != nil && !errors.Is(err, errDetached) {
 		slog.Warn("workspace attach failed", "module", "workspace", "workspace", spec.ID, "error", err)
-		writeProblem(rw, "BEE-WORKSPACE-ATTACH", err.Error())
+		writeProblem(rw, attachProblem(err), err.Error())
 	}
+}
+
+// attachProblem is the code Hive sees when an attach fails. "busy" is
+// separated because a second terminal is not a lost Provider: the first
+// terminal is still being served, so Hive must not refund its block.
+func attachProblem(err error) string {
+	if errors.Is(err, ErrWorkspaceBusy) {
+		return beewire.WorkspaceBusyCode
+	}
+	return "BEE-WORKSPACE-ATTACH"
 }
 
 // status answers a status stream without changing anything. A sandbox that

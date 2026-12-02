@@ -387,6 +387,30 @@ func TestExitNotifierFiresOnNaturalExit(t *testing.T) {
 	}
 }
 
+// A second attach is refused with its own code, so Hive can tell a busy
+// terminal from a lost Provider and leave the first session's block alone.
+func TestSecondAttachIsRefusedAsBusy(t *testing.T) {
+	m := newTestManager(t, 2)
+	firstSandbox, firstHive := pair()
+	spec := beewire.WorkspaceSpec{ID: "ws-busy", Action: beewire.WorkspaceAttach, Command: []string{"/bin/cat"}}
+	go m.Serve(context.Background(), firstSandbox, spec)
+	awaitKind(t, collect(firstHive), beewire.FrameReady)
+
+	secondSandbox, secondHive := pair()
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		m.Serve(context.Background(), secondSandbox, spec)
+	}()
+	got := awaitKind(t, collect(secondHive), beewire.FrameError)
+	var problem beewire.WorkspaceError
+	if err := json.Unmarshal(got.payload, &problem); err != nil || problem.Code != beewire.WorkspaceBusyCode {
+		t.Fatalf("busy refusal = %+v (err %v), want code %s", problem, err, beewire.WorkspaceBusyCode)
+	}
+	<-served
+	m.Stop("ws-busy")
+}
+
 func waitFor(t *testing.T, ok func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

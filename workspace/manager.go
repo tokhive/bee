@@ -51,6 +51,11 @@ func (e *exitedError) Error() string {
 // nobody is watching is not worth the Provider's memory.
 const maxBuffered = 256 << 10
 
+// volumeMarker is written into every sandbox volume. Orphan reaping removes
+// only directories that carry it, so a misconfigured root cannot delete the
+// operator's own files.
+const volumeMarker = ".tokhive-workspace"
+
 const (
 	// diskCheckEvery is how often a sandbox volume is measured. The runtime has
 	// no disk quota of its own, so this watchdog is what bounds it.
@@ -177,6 +182,10 @@ type Manager struct {
 	mu       sync.Mutex
 	live     map[string]*sandbox
 	finished map[string]exitedSandbox
+	// stopped remembers IDs that were stopped before their attach reached the
+	// Manager. Without it, a stop that loses the race to target would be lost
+	// and the sandbox would run untracked until its own TTL.
+	stopped map[string]time.Time
 	// notify reports a natural exit to Hive while no buyer stream is attached.
 	// It is set by the agent and may be nil before the first tunnel.
 	notify func(id string, code int)
@@ -230,7 +239,9 @@ func New(cfg Config, root string) (*Manager, error) {
 	reapOrphans(cfg, root)
 	return &Manager{
 		cfg: cfg, root: root,
-		live: map[string]*sandbox{}, finished: map[string]exitedSandbox{},
+		live:     map[string]*sandbox{},
+		finished: map[string]exitedSandbox{},
+		stopped:  map[string]time.Time{},
 	}, nil
 }
 
@@ -322,11 +333,19 @@ func (m *Manager) target(spec beewire.WorkspaceSpec) (*sandbox, error) {
 	if record, ok := m.finished[spec.ID]; ok {
 		return nil, &exitedError{code: record.code}
 	}
+	if _, ok := m.stopped[spec.ID]; ok {
+		return nil, ErrStopped
+	}
 	if len(m.live) >= m.cfg.MaxSessions {
 		return nil, ErrTooMany
 	}
 	dir := filepath.Join(m.root, volumeName(spec.ID))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	// The marker tells a later Bee that this directory is a sandbox volume it
+	// may remove, not whatever else the operator happened to keep under root.
+	if err := os.WriteFile(filepath.Join(dir, volumeMarker), []byte("tokhive workspace volume\n"), 0o600); err != nil {
 		return nil, err
 	}
 	// The runtime's own state sits beside the volume, never inside it: a buyer
@@ -335,6 +354,9 @@ func (m *Manager) target(spec beewire.WorkspaceSpec) (*sandbox, error) {
 	state := filepath.Join(m.root, "run", volumeName(spec.ID))
 	proc, err := m.cfg.start(spec, dir, state)
 	if err != nil {
+		// A failed start leaves an empty volume behind; nothing else will ever
+		// remove it because the sandbox never entered the live map.
+		_ = os.RemoveAll(dir)
 		return nil, err
 	}
 	sb := newSandbox(spec, proc, dir, m)
@@ -368,12 +390,27 @@ func (m *Manager) Stop(id string) {
 	sb := m.live[id]
 	delete(m.live, id)
 	delete(m.finished, id)
+	m.recordStopped(id)
 	m.mu.Unlock()
 	if sb == nil {
 		return
 	}
 	sb.stop()
 	slog.Info("workspace stopped", "module", "workspace", "workspace", id)
+}
+
+// recordStopped remembers a stop even when the sandbox has not started yet.
+// target checks it under the same lock, so a stop that arrives before the
+// attach cannot be overwritten by the sandbox it was meant to prevent.
+// Caller holds m.mu.
+func (m *Manager) recordStopped(id string) {
+	now := time.Now()
+	for key, at := range m.stopped {
+		if now.Sub(at) > finishedRetention {
+			delete(m.stopped, key)
+		}
+	}
+	m.stopped[id] = now
 }
 
 // SetExitNotifier installs the callback that reports a natural exit while no

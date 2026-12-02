@@ -4,7 +4,6 @@ package workspace
 
 import (
 	"io"
-	"os"
 	"os/exec"
 
 	"github.com/tokhive/bee/beewire"
@@ -24,7 +23,18 @@ func startProcess(spec beewire.WorkspaceSpec, dir string) (*process, error) {
 	}
 	cmd := exec.Command(command[0], command[1:]...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "HOME="+dir)
+	// The Provider's own environment may hold API keys and account state. The
+	// development runtime runs buyer code, so it gets a fresh environment and
+	// never inherits the Bee's.
+	cmd.Env = []string{
+		"PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+		"HOME=" + dir,
+		"TMPDIR=" + dir,
+		"USER=workspace",
+		"LOGNAME=workspace",
+		"SHELL=/bin/sh",
+		"LANG=C.UTF-8",
+	}
 	cmd.Stderr = io.Discard
 	setGroup(cmd)
 	stdin, stdout, err := pipes(cmd)

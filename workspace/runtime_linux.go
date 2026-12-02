@@ -139,6 +139,11 @@ func reapOrphans(c Config, root string) {
 		if entries, err := os.ReadDir(filepath.Join(root, "run")); err == nil {
 			for _, entry := range entries {
 				name := entry.Name()
+				// Only names this package could have written; a stray entry is
+				// not a runtime state directory.
+				if !validWorkspaceID(name) {
+					continue
+				}
 				state := filepath.Join(root, "run", name)
 				killGVisor(c, state, "ws-"+name)
 				_ = os.RemoveAll(state)
@@ -147,7 +152,9 @@ func reapOrphans(c Config, root string) {
 		}
 	}
 	// A volume with no live sandbox is an orphan too, including one left by a
-	// crash between creating the volume and starting the runtime.
+	// crash between creating the volume and starting the runtime. Only a
+	// directory carrying the volume marker is removed: root is operator
+	// configuration, and a misconfigured one must not delete their files.
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return
@@ -156,6 +163,14 @@ func reapOrphans(c Config, root string) {
 		if entry.Name() == "run" {
 			continue
 		}
-		_ = os.RemoveAll(filepath.Join(root, entry.Name()))
+		dir := filepath.Join(root, entry.Name())
+		info, err := entry.Info()
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, volumeMarker)); err != nil {
+			continue
+		}
+		_ = os.RemoveAll(dir)
 	}
 }

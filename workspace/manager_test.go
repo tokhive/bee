@@ -217,6 +217,33 @@ func TestStopActionEndsSandbox(t *testing.T) {
 	waitFor(t, func() bool { return m.Live() == 0 })
 }
 
+// A stop that reaches the Manager before the attach must not be overwritten by
+// the sandbox the attach would otherwise start.
+func TestStopBeforeAttachPreventsStart(t *testing.T) {
+	m := newTestManager(t, 1)
+	m.Stop("ws-early")
+
+	sandbox, hive := pair()
+	spec := beewire.WorkspaceSpec{ID: "ws-early", Action: beewire.WorkspaceAttach, Command: []string{"/bin/cat"}}
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		m.Serve(context.Background(), sandbox, spec)
+	}()
+	got := awaitKind(t, collect(hive), beewire.FrameError)
+	var problem beewire.WorkspaceError
+	if err := json.Unmarshal(got.payload, &problem); err != nil {
+		t.Fatal(err)
+	}
+	if problem.Code != "BEE-WORKSPACE-START" {
+		t.Fatalf("stop-before-attach problem = %+v", problem)
+	}
+	<-served
+	if m.Live() != 0 {
+		t.Fatalf("stopped workspace started %d sandboxes", m.Live())
+	}
+}
+
 // A Provider that has not consented hosts nothing.
 func TestUnconfiguredManagerRejected(t *testing.T) {
 	if _, err := New(Config{Runtime: "nowhere"}, t.TempDir()); err == nil {

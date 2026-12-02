@@ -616,6 +616,11 @@ type workspaceSettings struct {
 	Command []string `json:"command,omitempty"`
 	// MemoryMB is the default memory ceiling for one sandbox.
 	MemoryMB int `json:"memory_mb,omitempty"`
+	// CPU is the vCPU ceiling this Provider rents out. Zero means the host's
+	// CPU count; a higher value is capped to it.
+	CPU float64 `json:"cpu,omitempty"`
+	// TTLSeconds bounds one sandbox, including a Hive that stopped talking.
+	TTLSeconds int `json:"ttl_seconds,omitempty"`
 	// VolumeMB bounds one sandbox's writable volume; zero means 2048.
 	VolumeMB int `json:"volume_mb,omitempty"`
 	// AllowNetwork is refused: v1 sandboxes have no outbound network.
@@ -648,6 +653,8 @@ func (cfg *egressConfig) workspaces() (*workspace.Manager, error) {
 			Cgroups:      cfg.Workspace.Cgroups,
 			Command:      cfg.Workspace.Command,
 			MemoryMB:     cfg.Workspace.MemoryMB,
+			CPU:          cfg.Workspace.CPU,
+			TTLSeconds:   cfg.Workspace.TTLSeconds,
 			VolumeMB:     cfg.Workspace.VolumeMB,
 			AllowNetwork: cfg.Workspace.AllowNetwork,
 			MaxSessions:  cfg.Workspace.MaxSessions,

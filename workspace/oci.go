@@ -3,6 +3,7 @@ package workspace
 import (
 	"encoding/json"
 	"path/filepath"
+	"runtime"
 	"strconv"
 
 	"github.com/tokhive/bee/beewire"
@@ -237,10 +238,27 @@ func buildSpec(c Config, spec beewire.WorkspaceSpec, volume string, hostUID, hos
 			ReadonlyPaths: readonlyPaths,
 		},
 	}
-	if spec.CPU > 0 {
-		out.Linux.Resources.CPU = &ociCPU{Quota: int64(spec.CPU * 100000), Period: 100000}
+	if spec.CPU > 0 || c.CPU > 0 {
+		quota := int64(effectiveCPU(c, spec) * 100000)
+		if quota > 0 {
+			out.Linux.Resources.CPU = &ociCPU{Quota: quota, Period: 100000}
+		}
 	}
 	return json.MarshalIndent(out, "", "  ")
+}
+
+// effectiveCPU is the vCPU ceiling the sandbox actually gets. The tier may
+// lower the Provider's consent ceiling but never raise it, and neither may
+// exceed the host's own CPU count.
+func effectiveCPU(c Config, spec beewire.WorkspaceSpec) float64 {
+	maxCPU := c.CPU
+	if maxCPU <= 0 || maxCPU > float64(runtime.NumCPU()) {
+		maxCPU = float64(runtime.NumCPU())
+	}
+	if spec.CPU <= 0 || spec.CPU > maxCPU {
+		return maxCPU
+	}
+	return spec.CPU
 }
 
 // gvisorArgs is the command line for one session. Network is always off: v1

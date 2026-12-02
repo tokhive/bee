@@ -3,9 +3,9 @@
 //
 // Hive is the only authority over a workspace's life: it decides when one
 // starts, how long it may live, and when it ends. What the Bee owns is the
-// machine-time in between, which is why a sandbox outlives the attach that
-// started it — a buyer who closes the tab keeps the sandbox, and keeps paying
-// for it, until Hive says otherwise.
+// machine-time in between. A buyer who closes the tab makes Hive end the
+// workspace, and the Bee destroys the sandbox when Hive says so or when the
+// tunnel has been gone for DisconnectGrace.
 package workspace
 
 import (
@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -63,6 +64,9 @@ const (
 	// unreachable for this long the Provider destroys what it can no longer be
 	// told to stop. The window covers a reconnect with backoff.
 	DisconnectGrace = 60 * time.Second
+	// defaultTTLSeconds is the Bee's backstop when the Provider does not set
+	// one. Hive normally ends a workspace well before this.
+	defaultTTLSeconds = 3600
 )
 
 // Config is the Provider's consent to host workspaces: how many, with which
@@ -85,8 +89,15 @@ type Config struct {
 	Cgroups bool `json:"cgroups,omitempty"`
 	// Command is the default entrypoint when a spec names none.
 	Command []string `json:"command,omitempty"`
-	// MemoryMB is the default memory ceiling.
+	// MemoryMB is the default memory ceiling. A workspace may ask for less but
+	// never more than this.
 	MemoryMB int `json:"memory_mb,omitempty"`
+	// CPU is the vCPU ceiling this Provider agrees to rent. A workspace may ask
+	// for less but never more. Zero means the host's CPU count.
+	CPU float64 `json:"cpu,omitempty"`
+	// TTLSeconds bounds how long one sandbox may live, including a Hive that
+	// stopped talking. Zero means one hour.
+	TTLSeconds int `json:"ttl_seconds,omitempty"`
 	// AllowNetwork is refused: v1 sandboxes have no outbound network, because
 	// model traffic stays on the Hub path and a NAT to the Provider's LAN is
 	// exactly what the isolation boundary exists to prevent.
@@ -118,6 +129,12 @@ func (c Config) Validate() error {
 	default:
 		return ErrUnsupportedRuntime
 	}
+	if c.CPU < 0 {
+		return errors.New("workspace: cpu must not be negative")
+	}
+	if c.TTLSeconds < 0 {
+		return errors.New("workspace: ttl_seconds must not be negative")
+	}
 	if c.MaxSessions < 0 {
 		return errors.New("workspace: max_sessions must not be negative")
 	}
@@ -130,6 +147,19 @@ func (c Config) runsc() string {
 		return c.Runsc
 	}
 	return "runsc"
+}
+
+// ttlFor clamps a workspace's requested life to the Provider's ceiling. A
+// missing or oversized request gets the ceiling, never an unbounded lifetime.
+func (c Config) ttlFor(seconds int) int {
+	max := c.TTLSeconds
+	if max <= 0 {
+		max = defaultTTLSeconds
+	}
+	if seconds <= 0 || seconds > max {
+		return max
+	}
+	return seconds
 }
 
 // exitedSandbox is what is left of a sandbox after it ended: the code, and
@@ -174,6 +204,12 @@ func New(cfg Config, root string) (*Manager, error) {
 	if cfg.MemoryMB <= 0 {
 		cfg.MemoryMB = 1024
 	}
+	if cfg.CPU <= 0 || cfg.CPU > float64(runtime.NumCPU()) {
+		cfg.CPU = float64(runtime.NumCPU())
+	}
+	if cfg.TTLSeconds <= 0 {
+		cfg.TTLSeconds = defaultTTLSeconds
+	}
 	if cfg.VolumeMB <= 0 {
 		cfg.VolumeMB = 2048
 	}
@@ -202,8 +238,8 @@ func New(cfg Config, root string) (*Manager, error) {
 // what this Bee still holds.
 func (m *Manager) Serve(ctx context.Context, rw io.ReadWriteCloser, spec beewire.WorkspaceSpec) {
 	defer rw.Close()
-	if spec.ID == "" || len(spec.ID) > 128 {
-		writeProblem(rw, "BEE-WORKSPACE-SPEC", "workspace id missing or too long")
+	if !validWorkspaceID(spec.ID) {
+		writeProblem(rw, "BEE-WORKSPACE-SPEC", "workspace id must be 1-128 letters, digits, '-' or '_'")
 		return
 	}
 	switch spec.Action {
@@ -294,10 +330,7 @@ func (m *Manager) target(spec beewire.WorkspaceSpec) (*sandbox, error) {
 	sb := newSandbox(spec, proc, dir, m)
 	m.live[spec.ID] = sb
 	go sb.run()
-	ttl := spec.TTL
-	if ttl <= 0 {
-		ttl = 600
-	}
+	ttl := m.cfg.ttlFor(spec.TTL)
 	// The TTL is the Bee's own backstop. Hive ends a workspace on its clock;
 	// this only catches a Hive that stopped talking. It is bound to this
 	// sandbox so a timer left over from an exited session cannot erase the exit
@@ -532,8 +565,13 @@ func (m *Manager) retire(sb *sandbox, code int) {
 	}
 	notify := m.notify
 	m.mu.Unlock()
+	sb.mu.Lock()
+	attached := sb.attached
+	sb.mu.Unlock()
 	sb.discard()
-	if natural && notify != nil {
+	// An attached terminal gets FrameExit on its stream; a second notification
+	// would make Hive process the same exit twice.
+	if natural && !attached && notify != nil {
 		go notify(sb.id, code)
 	}
 }
@@ -692,6 +730,21 @@ func writeExit(w io.Writer, code int) error {
 
 func writeProblem(w io.Writer, code, message string) {
 	_ = writeFrame(w, beewire.FrameError, beewire.WorkspaceError{Code: code, Message: message})
+}
+
+// validWorkspaceID keeps an id a single safe path element. Hive generates
+// URL-safe ids, and a Bee must not turn a malformed one into a host path.
+func validWorkspaceID(id string) bool {
+	if len(id) == 0 || len(id) > 128 {
+		return false
+	}
+	for _, r := range id {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // volumeName maps a workspace id onto a single safe path element.

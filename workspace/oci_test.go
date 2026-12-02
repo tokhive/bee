@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -97,6 +98,55 @@ func TestBuildSpecCapsMemoryAtTheProvider(t *testing.T) {
 	}
 	if out := bundle(t, cfg, beewire.WorkspaceSpec{ID: "ws-1"}, "/vol"); out.Linux.Resources.Memory.Limit != 2048<<20 {
 		t.Fatalf("memory limit %d, want the provider default", out.Linux.Resources.Memory.Limit)
+	}
+}
+
+// CPU follows the same rule as memory: the tier may lower the Provider's
+// consent ceiling but never raise it, and neither can exceed the host.
+func TestBuildSpecCapsCPUAtTheProvider(t *testing.T) {
+	cores := runtime.NumCPU()
+	if cores > 2 {
+		cores = 2
+	}
+	cfg := Config{Environment: "/env", CPU: float64(cores)}
+	if out := bundle(t, cfg, beewire.WorkspaceSpec{ID: "ws-1", CPU: float64(cores + 1)}, "/vol"); out.Linux.Resources.CPU == nil || out.Linux.Resources.CPU.Quota != int64(cores)*100000 {
+		t.Fatalf("cpu quota %+v, want the provider ceiling", out.Linux.Resources.CPU)
+	}
+	if out := bundle(t, cfg, beewire.WorkspaceSpec{ID: "ws-1", CPU: 1}, "/vol"); out.Linux.Resources.CPU == nil || out.Linux.Resources.CPU.Quota != 100000 {
+		t.Fatalf("cpu quota %+v, want the tier ceiling", out.Linux.Resources.CPU)
+	}
+	if out := bundle(t, cfg, beewire.WorkspaceSpec{ID: "ws-1"}, "/vol"); out.Linux.Resources.CPU == nil || out.Linux.Resources.CPU.Quota != int64(cores)*100000 {
+		t.Fatalf("cpu quota %+v, want the provider default", out.Linux.Resources.CPU)
+	}
+}
+
+func TestWorkspaceIDMustBeSafe(t *testing.T) {
+	for _, id := range []string{"ws_1", "ws-1", "A0_9-x"} {
+		if !validWorkspaceID(id) {
+			t.Fatalf("rejected %q", id)
+		}
+	}
+	for _, id := range []string{"", "../x", "ws/1", "ws 1", "ws\x001", strings.Repeat("a", 129)} {
+		if validWorkspaceID(id) {
+			t.Fatalf("accepted %q", id)
+		}
+	}
+}
+
+func TestTTLIsCappedByTheProvider(t *testing.T) {
+	cfg := Config{TTLSeconds: 1800}
+	for _, tc := range []struct {
+		requested int
+		want      int
+	}{
+		{requested: 0, want: 1800},
+		{requested: -1, want: 1800},
+		{requested: 60, want: 60},
+		{requested: 3600, want: 1800},
+	} {
+		if got := cfg.ttlFor(tc.requested); got != tc.want {
+			t.Fatalf("ttlFor(%d) = %d, want %d", tc.requested, got, tc.want)
+		}
 	}
 }
 

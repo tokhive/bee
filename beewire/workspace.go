@@ -51,7 +51,8 @@ const (
 // WorkspaceSpec is the open metadata of a workspace stream. It is the whole
 // authority the Bee gets: which image, how much of the machine, how long. A
 // stream that carries one has already been authorized by Hive, which is why it
-// does not go through the egress target allowlist.
+// does not go through the egress target allowlist. CPU, MemoryMB and TTL are
+// requests: the Bee clamps each to its own configured ceiling.
 type WorkspaceSpec struct {
 	ID       string   `json:"id"`
 	Action   string   `json:"action,omitempty"`

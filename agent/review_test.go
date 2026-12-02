@@ -3,10 +3,14 @@ package bee
 import (
 	"context"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/tokhive/bee/beewire"
 )
@@ -106,5 +110,47 @@ func TestReviewCommandTakesTheActionBeforeOrAfterOptions(t *testing.T) {
 		if err := reviewCommand(context.Background(), args, io.Discard); err == nil || !strings.Contains(err.Error(), "usage: bee review") {
 			t.Fatalf("%v: %v", args, err)
 		}
+	}
+}
+
+// The heartbeat starts with the task, so a slow download is reported, and a
+// stop Hive asks for ends the download.
+func TestReviewReportsProgressWhileDownloadingAndStopsWhenAsked(t *testing.T) {
+	previous := reviewHeartbeat
+	reviewHeartbeat = 20 * time.Millisecond
+	t.Cleanup(func() { reviewHeartbeat = previous })
+	var reports atomic.Int32
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/bee/agent-review/tasks/task-1/progress" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if reports.Add(1) < 3 {
+			_, _ = io.WriteString(w, `{}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"stop":true,"reason":"the review is no longer wanted"}`)
+	}))
+	t.Cleanup(hive.Close)
+	// The archive never arrives.
+	archive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	t.Cleanup(archive.Close)
+	w := &reviewWorker{state: localState{Hive: hive.URL, Credential: "bee_test"}, client: httpClient(), claude: "claude-is-never-run"}
+	task := beewire.AgentReviewTask{ID: "task-1", ArchiveURL: archive.URL, CapUSD: "2.00", Deadline: time.Now().Add(time.Minute)}
+	done := make(chan beewire.AgentReviewResult, 1)
+	go func() { done <- w.review(context.Background(), task) }()
+	select {
+	case result := <-done:
+		if result.Outcome != beewire.AgentReviewStopped || result.Usage == nil {
+			t.Fatalf("result: %+v", result)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the download was not stopped")
+	}
+	if reports.Load() < 3 {
+		t.Fatalf("progress reports during the download: %d", reports.Load())
 	}
 }

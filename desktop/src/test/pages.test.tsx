@@ -226,11 +226,11 @@ describe("appearance and keeping awake", () => {
     expect(shell.setSettings).toHaveBeenCalledWith({ prevent_sleep: true });
   });
 
-  it("shows a collapsed shortcuts reference and sidebar hints on macOS only", async () => {
+  it("shows a shortcuts group and sidebar hints on macOS only", async () => {
     // Non-macOS (default jsdom UA): shortcuts section is omitted.
     const { unmount } = render(<App shell={fakeShell(snapshot())} />);
     await userEvent.click(await screen.findByRole("button", { name: "设置" }));
-    expect(screen.queryByText("快捷键")).toBeNull();
+    expect(screen.queryByRole("region", { name: "快捷键" })).toBeNull();
     unmount();
 
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
@@ -239,15 +239,12 @@ describe("appearance and keeping awake", () => {
     expect(within(nav).getByRole("button", { name: "仪表盘" })).toHaveAttribute("title", "仪表盘 ⌘1");
     expect(within(nav).getByRole("button", { name: "设置" })).toHaveAttribute("title", "设置 ⌘4");
     await userEvent.click(within(nav).getByRole("button", { name: "设置" }));
-    const summary = screen.getByText("快捷键");
-    const details = summary.closest("details");
-    expect(details).not.toBeNull();
-    expect(details).not.toHaveAttribute("open");
-    await userEvent.click(summary);
-    expect(details).toHaveAttribute("open");
-    expect(within(details!).getByText("⌘1–⌘4")).toBeInTheDocument();
-    expect(within(details!).getByText("⌘R")).toBeInTheDocument();
-    expect(within(details!).getByText("⌘Q")).toBeInTheDocument();
+    const group = screen.getByRole("region", { name: "快捷键" });
+    expect(within(screen.getByRole("region", { name: "通用" })).queryByText("⌘R")).toBeNull();
+    expect(within(group).getByText("⌘1–⌘4")).toBeInTheDocument();
+    expect(within(group).getByText("刷新数据")).toBeInTheDocument();
+    expect(within(group).getByText("⌘R")).toBeInTheDocument();
+    expect(within(group).getByText("⌘Q")).toBeInTheDocument();
   });
 });
 

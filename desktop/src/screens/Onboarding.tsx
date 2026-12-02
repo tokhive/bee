@@ -173,6 +173,9 @@ export function Wait({ mode, hive, accounts }: { mode: BindMode; hive?: string; 
   const [phase, setPhase] = React.useState<Phase>("starting");
   const [pairing, setPairing] = React.useState<Pairing | null>(null);
   const [problem, setProblem] = React.useState<string | null>(null);
+  // releaseFailed is set when the accounts could not be released, so no
+  // pairing started and the browser has nothing to confirm.
+  const [releaseFailed, setReleaseFailed] = React.useState(false);
   const [now, setNow] = React.useState(Date.now());
   const started = React.useRef(false);
   const finished = React.useRef(false);
@@ -190,6 +193,7 @@ export function Wait({ mode, hive, accounts }: { mode: BindMode; hive?: string; 
   const start = React.useCallback(async () => {
     setPhase("starting");
     setProblem(null);
+    setReleaseFailed(false);
     try {
       const answer = await shell.request<Pairing>("POST", "/v1/pairing", { ...(hive ? { hive } : {}), ...(accounts ? { accounts } : {}) });
       setPairing(answer);
@@ -210,6 +214,7 @@ export function Wait({ mode, hive, accounts }: { mode: BindMode; hive?: string; 
       if (e.code === "release_unconfirmed") {
         const platform = e.message.split(":")[0] as PlatformId;
         setProblem(t.wait.releaseFailed(t.platforms[platform]?.name ?? platform));
+        setReleaseFailed(true);
         setPhase("failed");
         return;
       }
@@ -267,12 +272,14 @@ export function Wait({ mode, hive, accounts }: { mode: BindMode; hive?: string; 
   };
 
   const clock = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+  // While the accounts are released there is nothing to confirm in the browser yet.
+  const handingOver = Boolean(accounts) && (phase === "starting" || releaseFailed);
   return (
     <Flow center>
       {mode === "onboarding" && <StepLabel>{t.step(1)}</StepLabel>}
-      <FlowTitle>{t.wait.title}</FlowTitle>
-      <p className="m-0 max-w-[62ch] text-muted">{t.wait.intro}</p>
-      {pairing?.user_code && (
+      <FlowTitle>{handingOver ? t.wait.releasingTitle : t.wait.title}</FlowTitle>
+      <p className="m-0 max-w-[62ch] text-muted">{handingOver ? t.wait.releasingIntro : t.wait.intro}</p>
+      {pairing?.user_code && !handingOver && (
         <div
           className={cn(
             "rounded-[10px] border border-line-strong bg-sunken px-7 py-3 font-mono text-[30px] font-semibold tracking-[.12em] tabular-nums",

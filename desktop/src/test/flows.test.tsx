@@ -176,6 +176,17 @@ describe("switching TokHive account hands the accounts over", () => {
     await openSwitch();
     await userEvent.click(screen.getByRole("button", { name: "登录 TokHive 并绑定这台电脑" }));
     expect(await screen.findByText(/OpenAI 账号没能从当前 TokHive 账号释放，所以没有切换/)).toBeInTheDocument();
+    // No pairing started, so there is nothing to confirm in the browser.
+    expect(screen.getByRole("heading", { name: "正在处理这台电脑上的 AI 账号" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "请在浏览器中确认绑定" })).not.toBeInTheDocument();
+  });
+
+  it("once the accounts are released, the page asks to confirm in the browser", async () => {
+    const shell = show(snapshot());
+    shell.answer((method) => (method === "POST" ? pending : { status: "pending" }));
+    await openSwitch();
+    await userEvent.click(screen.getByRole("button", { name: "登录 TokHive 并绑定这台电脑" }));
+    expect(await screen.findByRole("heading", { name: "请在浏览器中确认绑定" })).toBeInTheDocument();
   });
 });
 

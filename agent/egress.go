@@ -46,6 +46,8 @@ type egressConfig struct {
 	VertexAPI    *officialAPISource `json:"vertex_api,omitempty"`
 	Reseller     *resellerSource    `json:"reseller,omitempty"`
 	Capabilities *capabilitySource  `json:"capabilities,omitempty"`
+	// review runs Agent mode review tasks, nil when the Bee cannot.
+	review *reviewWorker
 	// synchronizeOverride replaces the platform workers in connection tests.
 	synchronizeOverride     func(context.Context, localState, string, io.Writer) (<-chan error, func())
 	accountGeneration       int64

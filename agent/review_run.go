@@ -278,6 +278,12 @@ type limitedReader struct {
 
 func (l *limitedReader) Read(p []byte) (int, error) {
 	if l.left <= 0 {
+		// The limit is used up: only a further byte goes over it, so an
+		// archive of exactly the limit still reaches io.EOF.
+		var next [1]byte
+		if n, err := io.ReadFull(l.r, next[:]); n == 0 {
+			return 0, err
+		}
 		l.exceeded = true
 		return 0, errors.New("download limit reached")
 	}

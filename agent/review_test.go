@@ -353,12 +353,18 @@ func TestReviewDownloadHoldsTheArchiveLimitToTheLastByte(t *testing.T) {
 	size := int64(len(body))
 	for _, streamed := range []bool{false, true} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if streamed {
-				// Flushing first drops Content-Length, so only the limit on
-				// the body itself applies.
-				w.(http.Flusher).Flush()
+			if !streamed {
+				_, _ = io.WriteString(w, body)
+				return
 			}
+			// Flushing first drops Content-Length, so only the limit on the
+			// body itself applies. Flushing the archive before the end of
+			// the response makes the body hand over its last byte before
+			// it reports io.EOF.
+			w.(http.Flusher).Flush()
 			_, _ = io.WriteString(w, body)
+			w.(http.Flusher).Flush()
+			time.Sleep(50 * time.Millisecond)
 		}))
 		t.Cleanup(server.Close)
 

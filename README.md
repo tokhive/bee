@@ -222,7 +222,7 @@ When upgrading, rename the old `TOKHIVE_` logging and timing variables to
 
 ### Local control interface
 
-On macOS and Linux, `bee run` serves a local control interface for the desktop app at `control/bee.sock` next to the device configuration, for example `~/Library/Application Support/tokhive/control/bee.sock`. It is HTTP + JSON on a Unix socket in a directory only the user running Bee can enter, and Bee refuses connections from any other user. It never returns a credential.
+`bee run` serves a local control interface for the desktop app at `control/bee.sock` next to the device configuration, for example `~/Library/Application Support/tokhive/control/bee.sock`. It is HTTP + JSON on a Unix socket in a directory only the user running Bee can enter, and Bee refuses connections from any other user. It never returns a credential. On Windows it is served instead on the named pipe `\\.\pipe\tokhive-bee-<id>`, where `<id>` is the first 32 hex digits of the SHA-256 of the configuration's absolute path with ASCII letters lowercased; only the user running Bee may open it, clients on other computers are refused, and Bee does not take a pipe that someone else created first.
 
 | Request | Purpose |
 | --- | --- |
@@ -319,6 +319,7 @@ cmd/bee/     command-line entry point
 agent/       pairing, authorization sync, egress relay, setup and doctor
 beewire/     wire types shared by Bee and Hive
 relay/       multiplexed tunnel sessions over WebSocket
+localpipe/   the Windows named pipe of the local control interface
 logx/        structured logging
 telemetry/   metrics and diagnostic timing logs
 docs/        error code reference

@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -19,14 +18,8 @@ import (
 
 // The control interface lets a local client, such as the desktop app, see and
 // steer a running Bee. It is HTTP + JSON on a socket only the user running Bee
-// can reach, with changes pushed as server-sent events. The interface never
-// returns a credential.
-
-// controlSocketPath is where a Bee using the device configuration at
-// configPath serves its control interface.
-func controlSocketPath(configPath string) string {
-	return filepath.Join(filepath.Dir(configPath), "control", "bee.sock")
-}
+// can reach (a Unix socket, on Windows a named pipe), with changes pushed as
+// server-sent events. The interface never returns a credential.
 
 // maxSocketPath is the longest socket path both macOS (104 bytes including the
 // terminating NUL) and Linux (108) accept.

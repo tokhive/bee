@@ -12,6 +12,8 @@ mod settings;
 mod state;
 mod tray;
 mod updates;
+#[cfg(windows)]
+mod win;
 
 use hyper::Method;
 use serde_json::Value;

@@ -29,7 +29,22 @@ pub fn holder(config: &Path) -> Option<Occupied> {
     }
 }
 
-#[cfg(not(unix))]
+/// Whether another process holds the lock beside the device configuration.
+/// Bee locks it with LockFileEx, which the standard library's try_lock also
+/// uses here. Windows has no lsof to name the holder.
+#[cfg(windows)]
+pub fn holder(config: &Path) -> Option<Occupied> {
+    let mut lock = config.as_os_str().to_owned();
+    lock.push(".lock");
+    let file = std::fs::OpenOptions::new().read(true).write(true).open(&lock).ok()?;
+    match file.try_lock() {
+        Ok(()) => None,
+        Err(std::fs::TryLockError::WouldBlock) => Some(Occupied { pid: None }),
+        Err(std::fs::TryLockError::Error(_)) => None,
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn holder(_config: &Path) -> Option<Occupied> {
     None
 }

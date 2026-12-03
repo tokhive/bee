@@ -327,3 +327,40 @@ echo '{"type":"result","subtype":"success","is_error":false,"structured_output":
 		t.Fatalf("the Bee still offers %v", executors)
 	}
 }
+
+// A review cut short says why: the task's deadline, or the Bee stopping.
+func TestReviewTellsTheDeadlineFromTheBeeStopping(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "claude")
+	body := `#!/bin/sh
+cat > /dev/null
+exec sleep 30
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	archive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gz := gzip.NewWriter(w)
+		tw := tar.NewWriter(gz)
+		_ = tw.WriteHeader(&tar.Header{Name: "repo-sha/main.go", Mode: 0o644, Size: 13, Typeflag: tar.TypeReg})
+		_, _ = tw.Write([]byte("package main\n"))
+		_ = tw.Close()
+		_ = gz.Close()
+	}))
+	t.Cleanup(archive.Close)
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, `{}`) }))
+	t.Cleanup(hive.Close)
+	w := &reviewWorker{state: localState{Hive: hive.URL, Credential: "bee_test"}, client: httpClient(), claude: script}
+	task := func(deadline time.Duration) beewire.AgentReviewTask {
+		return beewire.AgentReviewTask{ID: "t", Executor: beewire.AgentReviewClaude, ArchiveURL: archive.URL, Model: "claude-sonnet-5-5", CapUSD: "1.00", Schema: json.RawMessage(`{}`), Deadline: time.Now().Add(deadline)}
+	}
+	result := w.review(context.Background(), task(time.Second))
+	if result.Outcome != beewire.AgentReviewFailed || result.Error != "the review ran past its deadline" {
+		t.Fatalf("past the deadline: %+v", result)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(time.Second, cancel)
+	result = w.review(ctx, task(time.Minute))
+	if result.Outcome != beewire.AgentReviewFailed || result.Error != "the Bee stopped before the review finished" {
+		t.Fatalf("the Bee stopping: %+v", result)
+	}
+}

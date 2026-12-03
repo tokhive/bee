@@ -97,6 +97,15 @@ func (w *reviewWorker) prepareAndRun(ctx context.Context, run *reviewRun, task b
 	return reviewFailure(nil, "this Bee cannot run the "+task.Executor+" executor")
 }
 
+// reviewInterrupted says why a review's context ended before the CLI
+// finished: the task's deadline, or the Bee stopping.
+func reviewInterrupted(ctx context.Context) string {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "the review ran past its deadline"
+	}
+	return "the Bee stopped before the review finished"
+}
+
 // reviewRun is one task in progress: its meter, and the context a stop or
 // the cap cancels, with the outcome that cancelled it.
 type reviewRun struct {
@@ -397,7 +406,7 @@ func (w *reviewWorker) runClaude(ctx context.Context, run *reviewRun, task beewi
 	}
 	if ctx.Err() != nil {
 		_, usage := meter.snapshot()
-		return reviewFailure(usage, "the review ran past its deadline")
+		return reviewFailure(usage, reviewInterrupted(ctx))
 	}
 	if final == nil {
 		_, usage := meter.snapshot()

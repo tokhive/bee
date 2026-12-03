@@ -364,3 +364,59 @@ exec sleep 30
 		t.Fatalf("the Bee stopping: %+v", result)
 	}
 }
+
+// A review the Bee's stopping cut short is not reported: Hive takes the task
+// back when the Bee claims again, and may give it to this Bee. A review that
+// failed on its own is reported.
+func TestReviewWorkerLeavesATaskToHiveWhenTheBeeStops(t *testing.T) {
+	for _, stop := range []bool{true, false} {
+		var claims, finishes atomic.Int32
+		hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/bee/agent-review/claim":
+				if claims.Add(1) == 1 {
+					_, _ = io.WriteString(w, `{"task":{"id":"task-1","deadline":"`+time.Now().Add(time.Minute).Format(time.RFC3339)+`"}}`)
+					return
+				}
+				_, _ = io.WriteString(w, `{}`)
+			case "/api/bee/agent-review/tasks/task-1/finish":
+				finishes.Add(1)
+				_, _ = io.WriteString(w, `{}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		ctx, cancel := context.WithCancel(context.Background())
+		w := &reviewWorker{state: localState{Hive: hive.URL, Credential: "bee_test"}, client: httpClient(), claude: "claude-is-never-run", wakeup: make(chan struct{}, 1), running: map[string]bool{}}
+		started := make(chan struct{})
+		w.execute = func(ctx context.Context, task beewire.AgentReviewTask) beewire.AgentReviewResult {
+			close(started)
+			if !stop {
+				return reviewFailure(nil, "claude is not signed in")
+			}
+			<-ctx.Done()
+			return reviewFailure(nil, reviewInterrupted(ctx))
+		}
+		w.claim(ctx)
+		<-started
+		if stop {
+			cancel()
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			w.mu.Lock()
+			left := len(w.running)
+			w.mu.Unlock()
+			if left == 0 || time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+		hive.Close()
+		if want := map[bool]int32{true: 0, false: 1}[stop]; finishes.Load() != want {
+			t.Fatalf("stop=%v: finish reports %d, want %d", stop, finishes.Load(), want)
+		}
+	}
+}

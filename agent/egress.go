@@ -34,6 +34,9 @@ type egressConfig struct {
 	// desktopProxy is set when ConnectProxy came from the desktop app's own
 	// network settings rather than from this file.
 	desktopProxy bool
+	// hiveProxy is set when the desktop app's network settings also send
+	// Bee's connections to Hive through that proxy.
+	hiveProxy    bool
 	Targets      []string           `json:"targets"`
 	InboxKeyID   string             `json:"inbox_key_id"`
 	Credential   tee.Secret         `json:"credential"`

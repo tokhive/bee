@@ -154,7 +154,7 @@ export function tokensAnswer(range: Tokens["range"] = "24h", change: Partial<Tok
   };
 }
 
-export const noProxy: Network = { connect_proxy: "", active_proxy: "", source: "", editable: true, env_override: false, restart_required: false };
+export const noProxy: Network = { connect_proxy: "", hive_via_proxy: true, active_proxy: "", source: "", editable: true, env_override: false, restart_required: false };
 
 type Handler = (method: string, path: string, body: unknown) => unknown;
 

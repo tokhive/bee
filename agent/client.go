@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -85,8 +86,28 @@ func hiveOrigin(raw string) (string, error) {
 	return u.Scheme + "://" + u.Host, nil
 }
 
+// hiveTransport carries Bee's requests and its connection to Hive when the
+// desktop app's network setting sends them through the local proxy; nil
+// leaves them to the default transport, which follows HTTPS_PROXY alone.
+var hiveTransport atomic.Pointer[http.Transport]
+
+// useHiveProxy sends Bee's connections to Hive through the local proxy at
+// address (host:port), or, with "", leaves them direct. An HTTPS_PROXY that
+// is set keeps its meaning, and Hive on this machine is never proxied.
+func useHiveProxy(address string) {
+	if address == "" {
+		hiveTransport.Store(nil)
+		return
+	}
+	hiveTransport.Store(officialTransport(address).(*http.Transport))
+}
+
 func httpClient() *http.Client {
-	return &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if transport := hiveTransport.Load(); transport != nil {
+		client.Transport = transport
+	}
+	return client
 }
 
 func call(ctx context.Context, client *http.Client, origin, path, method, secret string, input, output any) error {

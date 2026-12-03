@@ -20,7 +20,8 @@ import (
 // queries, OAuth refresh and the Claude profile — through connect_proxy when
 // the process has no HTTPS_PROXY, so one proxy setting covers both the TEE
 // tunnel and these requests. An HTTPS_PROXY that is set keeps its meaning,
-// NO_PROXY included. Requests to Hive never use this transport.
+// NO_PROXY included, and loopback hosts are never proxied. Requests to Hive
+// use it only when the desktop app's network setting says so (useHiveProxy).
 func officialTransport(connectProxy string) http.RoundTripper {
 	proxy, _ := officialProxyPolicy(connectProxy)
 	transport := http.DefaultTransport.(*http.Transport).Clone()

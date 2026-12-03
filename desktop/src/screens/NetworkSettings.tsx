@@ -1,9 +1,11 @@
-// The proxy Bee's connections to the official services go through. It is kept
-// by Bee and applies when Bee starts, so saving it may offer a restart.
+// The proxy Bee's connections to the official services go through, and, when
+// ticked, its connections to TokHive too. It is kept by Bee and applies when
+// Bee starts, so saving it may offer a restart.
 import * as React from "react";
 import { useApp } from "../app/context";
 import { Button } from "../components/ui/button";
 import { toBeeError, type Network, type NetworkCheck } from "../lib/bee";
+import { cn } from "../lib/utils";
 
 export function NetworkSettings() {
   const { t, shell, snapshot, toast } = useApp();
@@ -13,8 +15,9 @@ export function NetworkSettings() {
   // A Bee that predates this setting answers 404; there is nothing to show.
   const [unsupported, setUnsupported] = React.useState(false);
   const [draft, setDraft] = React.useState("");
+  const [hiveDraft, setHiveDraft] = React.useState(true);
   const [busy, setBusy] = React.useState<"" | "test" | "save" | "restart">("");
-  const [result, setResult] = React.useState<{ ok: boolean; text: string } | null>(null);
+  const [result, setResult] = React.useState<{ ok: boolean; text: string }[] | null>(null);
   const edited = React.useRef(false);
 
   // The saved value is read when the page opens and again whenever a new
@@ -28,7 +31,10 @@ export function NetworkSettings() {
         if (typeof next?.connect_proxy !== "string") throw new Error("not a network setting");
         setNetwork(next);
         setFailed(false);
-        if (!edited.current) setDraft(next.connect_proxy);
+        if (!edited.current) {
+          setDraft(next.connect_proxy);
+          setHiveDraft(next.hive_via_proxy ?? true);
+        }
         setBusy((now) => (now === "restart" ? "" : now));
       })
       .catch((err) => live && (toBeeError(err).status === 404 ? setUnsupported(true) : setFailed(true)));
@@ -39,6 +45,11 @@ export function NetworkSettings() {
 
   const proxy = draft.trim();
   const editable = Boolean(network?.editable);
+  // A Bee that predates the choice keeps TokHive off the proxy and would
+  // refuse a body that names it.
+  const hiveChoice = typeof network?.hive_via_proxy === "boolean";
+  const hive = hiveChoice ? { hive_via_proxy: proxy !== "" && hiveDraft } : {};
+  const changed = network !== null && (proxy !== network.connect_proxy || (hiveChoice && proxy !== "" && hiveDraft !== network.hive_via_proxy));
 
   const problemText = (code: string, fallback: string) => t.network.problems[code] ?? fallback;
 
@@ -46,10 +57,12 @@ export function NetworkSettings() {
     setBusy("test");
     setResult(null);
     try {
-      const check = await shell.request<NetworkCheck>("POST", "/v1/network/check", { connect_proxy: proxy });
-      setResult(check.ok ? { ok: true, text: t.network.testOk(check.target, proxy !== "") } : { ok: false, text: problemText(check.problem?.code ?? "", t.network.testFailed) });
+      const check = await shell.request<NetworkCheck>("POST", "/v1/network/check", { connect_proxy: proxy, ...hive });
+      const lines = [check.ok ? { ok: true, text: t.network.testOk(check.target, proxy !== "") } : { ok: false, text: problemText(check.problem?.code ?? "", t.network.testFailed) }];
+      if (check.hive) lines.push(check.hive.ok ? { ok: true, text: t.network.hiveOk } : { ok: false, text: t.network.hiveProblems[check.hive.problem?.code ?? ""] ?? t.network.hiveFailed });
+      setResult(lines);
     } catch (err) {
-      setResult({ ok: false, text: toBeeError(err).code === "invalid_proxy" ? t.network.invalid : t.network.testFailed });
+      setResult([{ ok: false, text: toBeeError(err).code === "invalid_proxy" ? t.network.invalid : t.network.testFailed }]);
     } finally {
       setBusy("");
     }
@@ -59,14 +72,16 @@ export function NetworkSettings() {
     setBusy("save");
     setResult(null);
     try {
-      const next = await shell.request<Network>("PUT", "/v1/network", { connect_proxy: proxy });
+      // With no proxy the box is greyed out and what it shows is not saved.
+      const next = await shell.request<Network>("PUT", "/v1/network", { connect_proxy: proxy, ...(proxy !== "" ? hive : {}) });
       edited.current = false;
       setNetwork(next);
       setDraft(next.connect_proxy);
-      if (!next.restart_required) setResult({ ok: true, text: t.network.saved });
+      setHiveDraft(next.hive_via_proxy ?? true);
+      if (!next.restart_required) setResult([{ ok: true, text: t.network.saved }]);
     } catch (err) {
       const code = toBeeError(err).code;
-      setResult({ ok: false, text: code === "invalid_proxy" ? t.network.invalid : t.network.saveFailed });
+      setResult([{ ok: false, text: code === "invalid_proxy" ? t.network.invalid : t.network.saveFailed }]);
     } finally {
       setBusy("");
     }
@@ -121,16 +136,32 @@ export function NetworkSettings() {
             <Button variant="secondary" disabled={busy !== ""} onClick={test}>
               {busy === "test" ? t.network.testing : t.network.test}
             </Button>
-            <Button disabled={busy !== "" || proxy === network.connect_proxy} onClick={save}>
+            <Button disabled={busy !== "" || !changed} onClick={save}>
               {t.network.save}
             </Button>
           </div>
           <p className="m-0 text-[12px] text-faint">{t.network.hint}</p>
-          {result && (
-            <p role="status" className={result.ok ? "m-0 text-good" : "m-0 text-bad"}>
-              {result.text}
-            </p>
+          {hiveChoice && (
+            <label className={cn("flex w-fit items-center gap-2", proxy === "" ? "cursor-default text-faint" : "cursor-pointer")}>
+              <input
+                type="checkbox"
+                checked={hiveDraft}
+                disabled={proxy === ""}
+                onChange={(e) => {
+                  edited.current = true;
+                  setHiveDraft(e.target.checked);
+                  setResult(null);
+                }}
+                className="m-0 size-3.5 cursor-[inherit] accent-btn"
+              />
+              {t.network.hive}
+            </label>
           )}
+          {result?.map((line) => (
+            <p key={line.text} role="status" className={line.ok ? "m-0 text-good" : "m-0 text-bad"}>
+              {line.text}
+            </p>
+          ))}
           {network.restart_required && (
             <div className="flex flex-wrap items-center gap-2" role="status">
               <span>{busy === "restart" ? t.network.restarting : ownBee ? t.network.restartNeeded : t.network.restartByHand}</span>

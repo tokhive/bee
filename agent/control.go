@@ -527,14 +527,15 @@ func (c *controlServer) handler() http.Handler {
 	mux.HandleFunc("PUT /v1/network", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
 			ConnectProxy *string `json:"connect_proxy"`
+			HiveViaProxy *bool   `json:"hive_via_proxy"`
 		}
 		decoder := json.NewDecoder(io.LimitReader(r.Body, 4096))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&input); err != nil || input.ConnectProxy == nil {
-			writeControlError(w, http.StatusBadRequest, "invalid_request", `body must be {"connect_proxy": "http://127.0.0.1:7890"}, or an empty string for no proxy`)
+			writeControlError(w, http.StatusBadRequest, "invalid_request", `body must be {"connect_proxy": "http://127.0.0.1:7890", "hive_via_proxy": true}, or an empty string for no proxy`)
 			return
 		}
-		network, err := c.setNetwork(*input.ConnectProxy)
+		network, err := c.setNetwork(*input.ConnectProxy, input.HiveViaProxy)
 		if err != nil {
 			writeAccountError(w, err)
 			return
@@ -544,14 +545,15 @@ func (c *controlServer) handler() http.Handler {
 	mux.HandleFunc("POST /v1/network/check", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
 			ConnectProxy *string `json:"connect_proxy"`
+			HiveViaProxy bool    `json:"hive_via_proxy"`
 		}
 		decoder := json.NewDecoder(io.LimitReader(r.Body, 4096))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&input); err != nil || input.ConnectProxy == nil {
-			writeControlError(w, http.StatusBadRequest, "invalid_request", `body must be {"connect_proxy": "http://127.0.0.1:7890"}, or an empty string to try without a proxy`)
+			writeControlError(w, http.StatusBadRequest, "invalid_request", `body must be {"connect_proxy": "http://127.0.0.1:7890", "hive_via_proxy": true}, or an empty string to try without a proxy`)
 			return
 		}
-		result, err := c.checkNetwork(r.Context(), *input.ConnectProxy)
+		result, err := c.checkNetwork(r.Context(), *input.ConnectProxy, input.HiveViaProxy)
 		if err != nil {
 			writeAccountError(w, err)
 			return

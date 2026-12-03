@@ -12,9 +12,10 @@ async function openNetwork(network: Partial<Network> = {}, change: Parameters<ty
   shell.answer((method, path, body) => {
     if (path === "/v1/network" && method === "GET") return current;
     if (path === "/v1/network" && method === "PUT") {
-      const value = (body as { connect_proxy: string }).connect_proxy;
+      const { connect_proxy: value, hive_via_proxy: hive } = body as { connect_proxy: string; hive_via_proxy?: boolean };
       if (value && !/^http:\/\/127\.0\.0\.1:\d+$/.test(value)) refuse(400, "invalid_proxy");
-      current = { ...current, connect_proxy: value, source: value ? "desktop" : "", restart_required: value !== current.active_proxy };
+      const hiveViaProxy = value === "" ? true : (hive ?? current.hive_via_proxy);
+      current = { ...current, connect_proxy: value, hive_via_proxy: hiveViaProxy, source: value ? "desktop" : "", restart_required: value !== current.active_proxy || hiveViaProxy !== current.hive_via_proxy };
       return current;
     }
     if (path === "/v1/network/check") return check;
@@ -28,11 +29,11 @@ describe("network proxy setting", () => {
   it("saves a proxy and offers a restart that applies it", async () => {
     const { shell } = await openNetwork();
     const field = await screen.findByLabelText("代理地址");
-    expect(screen.getByText(/连接 TokHive 本身不走这个代理/)).toBeInTheDocument();
+    expect(screen.queryByText(/不走这个代理/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
     await userEvent.type(field, " http://127.0.0.1:7890 ");
     await userEvent.click(screen.getByRole("button", { name: "保存" }));
-    expect(shell.calls.at(-1)).toMatchObject({ method: "PUT", path: "/v1/network", body: { connect_proxy: "http://127.0.0.1:7890" } });
+    expect(shell.calls.at(-1)).toMatchObject({ method: "PUT", path: "/v1/network", body: { connect_proxy: "http://127.0.0.1:7890", hive_via_proxy: true } });
     expect(await screen.findByText("已保存，重启后台服务后生效。")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "现在重启" }));
     expect(shell.restartService).toHaveBeenCalled();
@@ -79,6 +80,66 @@ describe("network proxy setting", () => {
     setCheck({ ok: false, target: "chatgpt.com:443", problem: { code: "proxy_refused", message: "x" } });
     await userEvent.click(screen.getByRole("button", { name: "测试" }));
     expect(await screen.findByText(/代理收到了请求，但不肯连到官方服务/)).toBeInTheDocument();
+  });
+
+  it("sends TokHive through the proxy unless it is unticked", async () => {
+    const { shell } = await openNetwork();
+    await screen.findByLabelText("代理地址");
+    const hive = screen.getByRole("checkbox", { name: "连接 TokHive 也走这个代理" });
+    // Ticked by default, and greyed out with no proxy to go through.
+    expect(hive).toBeChecked();
+    expect(hive).toBeDisabled();
+
+    await userEvent.type(screen.getByLabelText("代理地址"), "http://127.0.0.1:7890");
+    expect(hive).toBeEnabled();
+    await userEvent.click(hive);
+    expect(hive).not.toBeChecked();
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(shell.calls.at(-1)).toMatchObject({ method: "PUT", path: "/v1/network", body: { connect_proxy: "http://127.0.0.1:7890", hive_via_proxy: false } });
+    expect(await screen.findByText("已保存，重启后台服务后生效。")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+
+    // Changing only the choice can be saved too.
+    await userEvent.click(hive);
+    expect(screen.getByRole("button", { name: "保存" })).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(shell.calls.at(-1)).toMatchObject({ method: "PUT", body: { connect_proxy: "http://127.0.0.1:7890", hive_via_proxy: true } });
+  });
+
+  it("shows the saved choice", async () => {
+    await openNetwork({ connect_proxy: "http://127.0.0.1:7890", hive_via_proxy: false, source: "desktop" });
+    expect(await screen.findByRole("checkbox", { name: "连接 TokHive 也走这个代理" })).not.toBeChecked();
+  });
+
+  it("tests TokHive through the proxy when it is ticked", async () => {
+    const { shell, setCheck } = await openNetwork();
+    await userEvent.type(await screen.findByLabelText("代理地址"), "http://127.0.0.1:7890");
+    setCheck({ ok: true, target: "chatgpt.com:443", hive: { ok: true, target: "tokhive.com:443" } });
+    await userEvent.click(screen.getByRole("button", { name: "测试" }));
+    expect(shell.calls.at(-1)).toMatchObject({ method: "POST", path: "/v1/network/check", body: { connect_proxy: "http://127.0.0.1:7890", hive_via_proxy: true } });
+    expect(await screen.findByText("可以通过这个代理连上 chatgpt.com:443。")).toBeInTheDocument();
+    expect(screen.getByText("也可以通过这个代理连上 TokHive。")).toBeInTheDocument();
+
+    setCheck({ ok: true, target: "chatgpt.com:443", hive: { ok: false, target: "tokhive.com:443", problem: { code: "hive_refused", message: "x" } } });
+    await userEvent.click(screen.getByRole("button", { name: "测试" }));
+    expect(await screen.findByText(/代理不肯连到 TokHive/)).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("checkbox", { name: "连接 TokHive 也走这个代理" }));
+    setCheck({ ok: true, target: "chatgpt.com:443" });
+    await userEvent.click(screen.getByRole("button", { name: "测试" }));
+    expect(shell.calls.at(-1)).toMatchObject({ body: { connect_proxy: "http://127.0.0.1:7890", hive_via_proxy: false } });
+    expect(await screen.findByText("可以通过这个代理连上 chatgpt.com:443。")).toBeInTheDocument();
+    expect(screen.queryByText(/TokHive/, { selector: "p[role=status]" })).not.toBeInTheDocument();
+  });
+
+  it("leaves the choice out for a Bee that predates it", async () => {
+    const { shell } = await openNetwork({ hive_via_proxy: undefined });
+    await userEvent.type(await screen.findByLabelText("代理地址"), "http://127.0.0.1:7890");
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "测试" }));
+    expect(shell.calls.at(-1)?.body).toEqual({ connect_proxy: "http://127.0.0.1:7890" });
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(shell.calls.at(-1)?.body).toEqual({ connect_proxy: "http://127.0.0.1:7890" });
   });
 
   it("tests without a proxy when the box is empty", async () => {

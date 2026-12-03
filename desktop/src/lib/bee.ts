@@ -70,10 +70,12 @@ export type PlatformState = {
   };
 };
 
-/** The proxy for Bee's connections to the official services (not to Hive). */
+/** The proxy for Bee's connections to the official services, and optionally to Hive. */
 export type Network = {
   /** What Bee uses after its next start. */
   connect_proxy: string;
+  /** Whether Bee's connections to Hive also go through connect_proxy after its next start. Absent from a Bee that predates the choice. */
+  hive_via_proxy?: boolean;
   /** What it uses now. */
   active_proxy: string;
   /** "desktop" (changeable here), "egress" (set in Bee's own configuration) or "". */
@@ -84,7 +86,13 @@ export type Network = {
   restart_required: boolean;
 };
 
-export type NetworkCheck = { ok: boolean; target: string; problem?: { code: string; message: string } };
+export type NetworkCheck = {
+  ok: boolean;
+  target: string;
+  problem?: { code: string; message: string };
+  /** The way to Hive through the proxy, when that was asked for and could be tried. */
+  hive?: { ok: boolean; target: string; problem?: { code: string; message: string } };
+};
 
 export type Snapshot = {
   service: ServiceState;

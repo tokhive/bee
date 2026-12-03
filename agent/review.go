@@ -199,7 +199,17 @@ func (w *reviewWorker) claim(ctx context.Context) {
 		slog.Info("review task started", "module", "review", "task", task.ID, "repository", task.Repository, "pull_request", task.PullRequest, "model", task.Model)
 		go func() {
 			result := w.execute(ctx, task)
-			w.finish(context.WithoutCancel(ctx), task, result)
+			if ctx.Err() != nil && result.Outcome == beewire.AgentReviewFailed {
+				// The Bee is stopping, and the review with it. That is not
+				// the review failing here: reported as a failure, Hive would
+				// never give the task to this Bee again. Unreported, Hive
+				// takes it back when this Bee claims after it restarts, and
+				// may hand it straight back; if the Bee stays away, once its
+				// heartbeat lapses.
+				slog.Info("review task left to Hive: the Bee stopped", "module", "review", "task", task.ID)
+			} else {
+				w.finish(context.WithoutCancel(ctx), task, result)
+			}
 			w.mu.Lock()
 			delete(w.running, task.ID)
 			w.mu.Unlock()

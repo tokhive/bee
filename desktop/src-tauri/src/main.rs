@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod alerts;
+mod bar;
 mod control;
 mod logs;
 mod occupied;
@@ -56,6 +57,8 @@ struct Shared {
     data_dir: Mutex<Option<PathBuf>>,
     /// Holds off idle sleep while an account shares, if the person asked.
     awake: power::Awake,
+    /// Whether the menu bar or taskbar is light or dark, last we looked.
+    bar: Mutex<bar::Bar>,
 }
 
 /// Whether this desktop shows tray icons. GNOME shows none unless an
@@ -127,12 +130,17 @@ fn bee_path() -> PathBuf {
     exe.parent().map(|dir| dir.join("bee")).unwrap_or_else(|| PathBuf::from("bee"))
 }
 
-fn tray_icon(state: TrayState) -> Image<'static> {
-    let raw: &[u8] = match state {
-        TrayState::Good => include_bytes!("../icons/tray-good.png"),
-        TrayState::Attention => include_bytes!("../icons/tray-attention.png"),
-        TrayState::Paused => include_bytes!("../icons/tray-paused.png"),
-        TrayState::Off => include_bytes!("../icons/tray-off.png"),
+fn tray_icon(state: TrayState, bar: bar::Bar) -> Image<'static> {
+    use bar::Bar::{Dark, Light};
+    let raw: &[u8] = match (state, bar) {
+        (TrayState::Good, Light) => include_bytes!("../icons/tray-good-light.png"),
+        (TrayState::Good, Dark) => include_bytes!("../icons/tray-good-dark.png"),
+        (TrayState::Attention, Light) => include_bytes!("../icons/tray-attention-light.png"),
+        (TrayState::Attention, Dark) => include_bytes!("../icons/tray-attention-dark.png"),
+        (TrayState::Paused, Light) => include_bytes!("../icons/tray-paused-light.png"),
+        (TrayState::Paused, Dark) => include_bytes!("../icons/tray-paused-dark.png"),
+        (TrayState::Off, Light) => include_bytes!("../icons/tray-off-light.png"),
+        (TrayState::Off, Dark) => include_bytes!("../icons/tray-off-dark.png"),
     };
     Image::from_bytes(raw).expect("tray icon")
 }
@@ -191,8 +199,7 @@ async fn refresh(app: &AppHandle, shared: &Shared) {
     if changed {
         eprintln!("[bee-desktop] tray {:?}: {}", snapshot.tray, snapshot.summary);
         if let Some(tray) = app.tray_by_id("main") {
-            let _ = tray.set_icon(Some(tray_icon(snapshot.tray)));
-            let _ = tray.set_icon_as_template(true);
+            let _ = tray.set_icon(Some(tray_icon(snapshot.tray, *shared.bar.lock().unwrap())));
             let _ = tray.set_tooltip(Some(format!("Bee · {}", snapshot.summary)));
         }
     }
@@ -224,6 +231,29 @@ fn watch(app: AppHandle, shared: Arc<Shared>) {
             let _ = tokio::time::timeout(Duration::from_secs(60), shared.refresh.notified()).await;
             // Let a burst of events settle into one read.
             tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    });
+}
+
+/// Swaps the tray icon between its dark and white mark when the menu bar or
+/// taskbar changes between light and dark. Nothing announces that for the
+/// menu bar alone (the wallpaper can darken it), so this looks every two seconds.
+fn watch_bar(app: AppHandle, shared: Arc<Shared>) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let now = bar::current(&app);
+            let changed = {
+                let mut last = shared.bar.lock().unwrap();
+                std::mem::replace(&mut *last, now) != now
+            };
+            if changed {
+                eprintln!("[bee-desktop] bar {now:?}");
+                let state = shared.snapshot.lock().unwrap().tray;
+                if let Some(tray) = app.tray_by_id("main") {
+                    let _ = tray.set_icon(Some(tray_icon(state, now)));
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
         }
     });
 }
@@ -650,6 +680,7 @@ fn main() {
         updates: updates::Updates::new(),
         data_dir: Mutex::new(None),
         awake: power::Awake::default(),
+        bar: Mutex::new(bar::Bar::Light),
     });
     let background = std::env::args().any(|arg| arg == BACKGROUND_ARG);
 
@@ -706,8 +737,7 @@ fn main() {
             }
             set_app_menu(app.handle(), shared.settings.lock().unwrap().resolved_language());
             TrayIconBuilder::with_id("main")
-                .icon(tray_icon(TrayState::Off))
-                .icon_as_template(true)
+                .icon(tray_icon(TrayState::Off, *shared.bar.lock().unwrap()))
                 .tooltip("Bee")
                 .on_menu_event(|app, event| tray_menu_event(app, event.id.as_ref()))
                 .build(app)?;
@@ -717,6 +747,7 @@ fn main() {
             let service = shared.service.clone();
             tauri::async_runtime::spawn(async move { service.run().await });
             watch(app.handle().clone(), shared.clone());
+            watch_bar(app.handle().clone(), shared.clone());
             watch_updates(app.handle().clone(), shared.clone());
             Ok(())
         })

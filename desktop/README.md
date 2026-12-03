@@ -123,10 +123,16 @@ instead of showing an old log.
 
 The app icon and the four menu bar icons (sharing, needs attention, all
 paused, background service stopped) are drawn from the TokHive mark in
-`src-tauri/icons/src/*.svg`. The menu bar icons are black on transparent and
-shown as macOS template images, so the system colours them for a light or dark
-menu bar. After changing a source, regenerate the PNG, ICNS and ICO files
-(needs `rsvg-convert` from librsvg):
+`src-tauri/icons/src/*.svg`. In the tray the mark stays the same and a corner
+badge carries the state: a green check, a red exclamation, an amber pause, or a
+hollow grey ring with the mark faded. The badges are in colour, so these are
+not macOS template images: each state is built twice, a dark mark for a light
+menu bar or taskbar (`tray-*-light.png`) and a white one for a dark bar
+(`tray-*-dark.png`). The app checks the bar every two seconds (`src/bar.rs`):
+on macOS the appearance of the tray's own button, which follows the menu bar
+even when the wallpaper darkens it; on Windows `SystemUsesLightTheme`; on Linux
+it assumes a dark panel. After changing a source, regenerate the PNG, ICNS and
+ICO files (needs `rsvg-convert` from librsvg):
 
 ```sh
 sh scripts/build-icons.sh

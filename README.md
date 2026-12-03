@@ -151,7 +151,7 @@ A remote Hive must be reached over HTTPS; plain HTTP is accepted only for `local
 | `bee doctor [--egress-config PATH] [--json]` | Run every check in order and report `ok`, `WARN`, `FAIL` or `skip`, each with a fix. Read-only, so it is safe to run while `bee run` is running. |
 | `bee supply-status --platform P` | Show whether Hive is currently sending work to the account on platform `P`, and why not. |
 | `bee pause` / `bee resume --platform P` | Stop or restart new work for one platform. |
-| `bee review on\|off\|status` | Take PR review tasks with this machine's Claude Code (Claude models) or Antigravity CLI (Gemini models) sign-in, or stop. Separate from supplying Claude. |
+| `bee review on\|off\|status` | Take PR review tasks with this machine's Claude Code (Claude models) or Antigravity CLI (Gemini models) sign-in, or stop. Separate from supplying Claude. Reviews never use a third-party API key or endpoint: agy tasks are refused while one is configured, and claude reviews stop unless claude answers from Anthropic. |
 | `bee account-status --platform P` | Show the confirmed account and any account change waiting for confirmation. |
 | `bee confirm-account --platform P --account-fingerprint FP` | Accept a new account after you switched accounts in the official client. |
 | `bee codex-status` / `bee claude-status` | Inspect the local official login without contacting Hive. |

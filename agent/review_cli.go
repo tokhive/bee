@@ -78,5 +78,19 @@ func reviewCommand(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprintln(out, "PR review tasks: off")
 	}
 	fmt.Fprintln(out, "This is separate from supplying Claude: bee pause and bee resume do not change it.")
+	for _, r := range reviewReadinessOf() {
+		label := reviewExecutorLabel(r.Executor)
+		switch {
+		case !r.Installed:
+			fmt.Fprintf(out, "%s: not installed\n", label)
+		case r.Blocked != "":
+			fmt.Fprintf(out, "%s: refused, %s. Remove it to take these tasks: a third-party API cannot vouch for the model.\n", label, r.Blocked)
+		default:
+			fmt.Fprintf(out, "%s: ready\n", label)
+		}
+		for _, warning := range r.Warnings {
+			fmt.Fprintf(out, "  note: %s is set; reviews ignore it and check that claude answers from Anthropic\n", warning)
+		}
+	}
 	return nil
 }

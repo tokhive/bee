@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -19,10 +20,14 @@ import (
 )
 
 // Connection tests run Bee against test Hives that know nothing of review
-// tasks, so the review worker stays off unless a test names a claude.
+// tasks, so the review worker stays off unless a test names a claude or an
+// agy.
 func init() {
 	if os.Getenv("BEE_CLAUDE_BIN") == "" {
 		_ = os.Setenv("BEE_CLAUDE_BIN", "bee-test-has-no-claude")
+	}
+	if os.Getenv("BEE_AGY_BIN") == "" {
+		_ = os.Setenv("BEE_AGY_BIN", "bee-test-has-no-agy")
 	}
 }
 
@@ -177,7 +182,7 @@ func TestAgyUsageCountsThinkingAsOutput(t *testing.T) {
 		t.Fatalf("prompt line %q", prompt)
 	}
 	args := strings.Join(agyArguments(beewire.AgentReviewTask{Model: "gemini-4-argon", Schema: json.RawMessage(`{}`)}), " ")
-	for _, want := range []string{"--input-format stream-json", "--output-format stream-json", "--sandbox", "--disable-slash-commands", `--settings {"permissions":{"allow":[]}}`} {
+	for _, want := range []string{"--input-format stream-json", "--output-format stream-json", "--sandbox", "--disable-slash-commands", `--settings {"modelProvider":"","permissions":{"allow":[]}}`} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("agy arguments lack %s: %s", want, args)
 		}
@@ -187,27 +192,20 @@ func TestAgyUsageCountsThinkingAsOutput(t *testing.T) {
 	}
 }
 
-// BEE_TEST_LIVE_AGY=1 reviews a small repository with the agy on PATH,
-// through the Bee's own download, cleanup and stream reading. With
-// BEE_TEST_AGY_GEMINI=1 agy runs in Gemini API mode (GEMINI_API_KEY and
-// GOOGLE_GEMINI_BASE_URL from the environment) under a temporary home.
+// BEE_TEST_LIVE_AGY=1 reviews a small repository with the agy on PATH (or
+// BEE_TEST_AGY_BIN), through the Bee's own download, cleanup and stream
+// reading. The Bee keeps agy on the Google sign-in, so the machine needs one.
 func TestReviewWithTheRealAgy(t *testing.T) {
 	if os.Getenv("BEE_TEST_LIVE_AGY") != "1" {
 		t.Skip("set BEE_TEST_LIVE_AGY=1 to review with the real agy")
 	}
-	agy := reviewCLI("agy", "BEE_AGY_BIN")
-	if agy == "" {
-		t.Fatal("agy is not installed")
+	name := os.Getenv("BEE_TEST_AGY_BIN")
+	if name == "" {
+		name = "agy"
 	}
-	if os.Getenv("BEE_TEST_AGY_GEMINI") == "1" {
-		home := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(home, ".gemini", "antigravity-cli"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(home, ".gemini", "antigravity-cli", "settings.json"), []byte(`{"modelProvider":"gemini"}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("HOME", home)
+	agy, err := exec.LookPath(name)
+	if err != nil {
+		t.Fatal("agy is not installed")
 	}
 	archive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gz := gzip.NewWriter(w)
@@ -238,5 +236,94 @@ func TestReviewWithTheRealAgy(t *testing.T) {
 	t.Logf("result: outcome=%s error=%q usage=%+v comments=%d", result.Outcome, result.Error, result.Usage, len(result.Comments))
 	if result.Outcome != beewire.AgentReviewCompleted || len(result.Comments) == 0 || result.Usage[model].Input == 0 {
 		t.Fatalf("review: %+v", result)
+	}
+}
+
+func TestReviewEnvDropsThirdPartySettings(t *testing.T) {
+	environ := []string{"PATH=/bin", "HTTPS_PROXY=http://127.0.0.1:7890", "ANTHROPIC_BASE_URL=https://relay.example", "ANTHROPIC_AUTH_TOKEN=x", "CLAUDE_CODE_USE_BEDROCK=1", "GEMINI_API_KEY=y", "GOOGLE_GEMINI_BASE_URL=https://relay.example", "AGY_ADC_AUTH=1", "CLAUDE_CONFIG_DIR=/c"}
+	claude := strings.Join(reviewEnv(beewire.AgentReviewClaude, environ), " ")
+	if strings.Contains(claude, "ANTHROPIC_") || strings.Contains(claude, "CLAUDE_CODE_USE_") || !strings.Contains(claude, "HTTPS_PROXY=") || !strings.Contains(claude, "CLAUDE_CONFIG_DIR=/c") {
+		t.Fatalf("claude env: %s", claude)
+	}
+	agy := strings.Join(reviewEnv(beewire.AgentReviewAgy, environ), " ")
+	if strings.Contains(agy, "GEMINI_API_KEY") || strings.Contains(agy, "GOOGLE_GEMINI_BASE_URL") || strings.Contains(agy, "AGY_ADC_AUTH") || !strings.Contains(agy, "HTTPS_PROXY=") {
+		t.Fatalf("agy env: %s", agy)
+	}
+}
+
+// agy has no way to say who served it, so any third-party setting it could
+// read blocks it. claude's own settings only warn, except the
+// administrator's, which reviews cannot ignore.
+func TestReviewSettingsBlockAgyAndWarnForClaude(t *testing.T) {
+	home := t.TempDir()
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if found := reviewSettings(beewire.AgentReviewAgy, []string{"PATH=/bin"}, home); len(found) != 0 {
+		t.Fatalf("clean agy: %+v", found)
+	}
+	found := reviewSettings(beewire.AgentReviewAgy, []string{"GOOGLE_GEMINI_BASE_URL=https://relay.example"}, home)
+	if len(found) != 1 || !found[0].Blocking || !strings.Contains(found[0].Where, "GOOGLE_GEMINI_BASE_URL") {
+		t.Fatalf("agy env: %+v", found)
+	}
+	write(filepath.Join(home, ".gemini", "antigravity-cli", "settings.json"), `{"modelProvider":"gemini"}`)
+	found = reviewSettings(beewire.AgentReviewAgy, nil, home)
+	if len(found) != 1 || !found[0].Blocking || !strings.Contains(found[0].Where, `modelProvider "gemini"`) {
+		t.Fatalf("agy settings: %+v", found)
+	}
+
+	managed := filepath.Join(t.TempDir(), "managed-settings.json")
+	previous := claudeManagedSettings
+	claudeManagedSettings = []string{managed}
+	t.Cleanup(func() { claudeManagedSettings = previous })
+	write(filepath.Join(home, ".claude", "settings.json"), `{"env":{"ANTHROPIC_BASE_URL":"https://relay.example","ANTHROPIC_AUTH_TOKEN":"x","OTHER":"y"},"apiKeyHelper":"/bin/key"}`)
+	found = reviewSettings(beewire.AgentReviewClaude, []string{"ANTHROPIC_API_KEY=k"}, home)
+	if len(found) != 2 || found[0].Blocking || found[1].Blocking || !strings.Contains(found[0].Where, "ANTHROPIC_API_KEY") || !strings.Contains(found[1].Where, "ANTHROPIC_AUTH_TOKEN, ANTHROPIC_BASE_URL, apiKeyHelper") {
+		t.Fatalf("claude settings: %+v", found)
+	}
+	write(managed, `{"env":{"ANTHROPIC_BASE_URL":"https://relay.example"}}`)
+	found = reviewSettings(beewire.AgentReviewClaude, nil, home)
+	if len(found) != 2 || !found[1].Blocking || !strings.Contains(found[1].Where, "administrator") {
+		t.Fatalf("claude managed settings: %+v", found)
+	}
+}
+
+// claude says in its first event whether Anthropic serves it. A review on a
+// claude that answers from elsewhere fails, uncharged, and the Bee stops
+// offering claude until it restarts.
+func TestReviewRefusesClaudeNotServedByAnthropic(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "claude")
+	body := `#!/bin/sh
+cat > /dev/null
+echo '{"type":"system","subtype":"init","apiKeySource":"none","served_by_anthropic":false,"model":"claude-sonnet-5-5"}'
+echo '{"type":"result","subtype":"success","is_error":false,"structured_output":{"comments":[]},"modelUsage":{}}'
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	archive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gz := gzip.NewWriter(w)
+		tw := tar.NewWriter(gz)
+		_ = tw.WriteHeader(&tar.Header{Name: "repo-sha/main.go", Mode: 0o644, Size: 13, Typeflag: tar.TypeReg})
+		_, _ = tw.Write([]byte("package main\n"))
+		_ = tw.Close()
+		_ = gz.Close()
+	}))
+	t.Cleanup(archive.Close)
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, `{}`) }))
+	t.Cleanup(hive.Close)
+	w := &reviewWorker{state: localState{Hive: hive.URL, Credential: "bee_test"}, client: httpClient(), claude: script}
+	result := w.review(context.Background(), beewire.AgentReviewTask{ID: "t", Executor: beewire.AgentReviewClaude, ArchiveURL: archive.URL, Model: "claude-sonnet-5-5", CapUSD: "1.00", Schema: json.RawMessage(`{}`), Deadline: time.Now().Add(time.Minute)})
+	if result.Outcome != beewire.AgentReviewFailed || !strings.Contains(result.Error, "served_by_anthropic=false") {
+		t.Fatalf("result: %+v", result)
+	}
+	if executors := w.executors(); len(executors) != 0 {
+		t.Fatalf("the Bee still offers %v", executors)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -12,12 +13,13 @@ import (
 	"github.com/tokhive/bee/beewire"
 )
 
-// agyReviewSettings is the only setting a review passes to agy: an empty
-// permissions.allow. In print mode agy denies every tool that needs
-// permission (commands, writes, reads outside the checkout, MCP calls), and
-// this replaces whatever the Provider allowed in their own settings.json for
-// this run.
-const agyReviewSettings = `{"permissions":{"allow":[]}}`
+// agyReviewSettings are the settings a review passes to agy. An empty
+// modelProvider keeps agy on the Google sign-in, whatever the Provider set
+// in their own settings.json (modelProvider "gemini" would take a Gemini API
+// key and any endpoint). An empty permissions.allow replaces whatever the
+// Provider allowed: in print mode agy then denies every tool that needs
+// permission (commands, writes, reads outside the checkout, MCP calls).
+const agyReviewSettings = `{"modelProvider":"","permissions":{"allow":[]}}`
 
 // agyArguments run agy in print mode, reading the prompt from stdin (a diff
 // can exceed the length of one argument on Linux), with Hive's findings
@@ -56,6 +58,7 @@ func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.
 	}
 	command := exec.CommandContext(run.ctx, w.agy, agyArguments(task)...)
 	command.Dir = repo
+	command.Env = reviewEnv(beewire.AgentReviewAgy, os.Environ())
 	command.Stdin = strings.NewReader(string(input))
 	command.WaitDelay = 5 * time.Second
 	var stderr strings.Builder

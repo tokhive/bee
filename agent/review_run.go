@@ -63,7 +63,10 @@ func (w *reviewWorker) review(ctx context.Context, task beewire.AgentReviewTask)
 		if result.Usage == nil {
 			result.Usage = map[string]beewire.AgentReviewUsage{}
 		}
-		return beewire.AgentReviewResult{Outcome: outcome, Usage: result.Usage}
+		run.mu.Lock()
+		failure := run.failure
+		run.mu.Unlock()
+		return beewire.AgentReviewResult{Outcome: outcome, Error: failure, Usage: result.Usage}
 	}
 	return result
 }
@@ -102,6 +105,8 @@ type reviewRun struct {
 	meter  *reviewMeter
 	mu     sync.Mutex
 	why    string
+	// failure says why a run halted as failed.
+	failure string
 }
 
 func newReviewRun(ctx context.Context, meter *reviewMeter) *reviewRun {
@@ -115,6 +120,16 @@ func (r *reviewRun) halt(outcome string) {
 	r.mu.Lock()
 	if r.why == "" {
 		r.why = outcome
+	}
+	r.mu.Unlock()
+	r.cancel()
+}
+
+// fail ends the task as failed, for reason; the first outcome stands.
+func (r *reviewRun) fail(reason string) {
+	r.mu.Lock()
+	if r.why == "" {
+		r.why, r.failure = beewire.AgentReviewFailed, reason
 	}
 	r.mu.Unlock()
 	r.cancel()
@@ -318,6 +333,7 @@ func (w *reviewWorker) runClaude(ctx context.Context, run *reviewRun, task beewi
 	meter := run.meter
 	command := exec.CommandContext(run.ctx, w.claude, reviewArguments(task)...)
 	command.Dir = repo
+	command.Env = reviewEnv(beewire.AgentReviewClaude, os.Environ())
 	command.Stdin = strings.NewReader(task.Prompt)
 	command.WaitDelay = 5 * time.Second
 	var stderr strings.Builder
@@ -330,6 +346,7 @@ func (w *reviewWorker) runClaude(ctx context.Context, run *reviewRun, task beewi
 		return reviewFailure(nil, "could not start claude: "+err.Error())
 	}
 	var final *reviewResultEvent
+	firstParty := false
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 64<<10), 16<<20)
 	for scanner.Scan() {
@@ -338,6 +355,23 @@ func (w *reviewWorker) runClaude(ctx context.Context, run *reviewRun, task beewi
 			continue
 		}
 		switch event.Type {
+		case "system":
+			if event.Subtype != "init" {
+				continue
+			}
+			// claude says who serves it before it calls the model: the
+			// subscription straight from Anthropic, or not.
+			if event.ServedByAnthropic == nil || !*event.ServedByAnthropic || event.APIKeySource != "none" {
+				served := "unknown"
+				if event.ServedByAnthropic != nil {
+					served = fmt.Sprint(*event.ServedByAnthropic)
+				}
+				reason := fmt.Sprintf("claude is not answering from the Claude subscription directly (served_by_anthropic=%s, apiKeySource=%q); remove third-party API settings and restart Bee", served, event.APIKeySource)
+				w.refuse(beewire.AgentReviewClaude, reason)
+				run.fail(reason)
+				continue
+			}
+			firstParty = true
 		case "assistant":
 			if event.Message != nil && meter.observe(*event.Message) {
 				run.halt(beewire.AgentReviewCapReached)
@@ -377,6 +411,9 @@ func (w *reviewWorker) runClaude(ctx context.Context, run *reviewRun, task beewi
 		return reviewFailure(usage, message)
 	}
 	usage := final.usage()
+	if !firstParty {
+		return reviewFailure(usage, "claude did not say it answered from the Claude subscription directly")
+	}
 	if final.IsError || final.Subtype != "success" || final.StructuredOutput == nil {
 		message := "claude did not finish the review"
 		if text := strings.TrimSpace(final.Result); text != "" {
@@ -407,9 +444,13 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 // reviewEvent is a line of claude's stream-json output, as far as the Bee
 // reads it.
 type reviewEvent struct {
-	Type      string           `json:"type"`
-	Message   *reviewMessage   `json:"message"`
-	RateLimit *reviewRateLimit `json:"rate_limit_info"`
+	Type    string `json:"type"`
+	Subtype string `json:"subtype"`
+	// ServedByAnthropic and APIKeySource are in the init event.
+	ServedByAnthropic *bool            `json:"served_by_anthropic"`
+	APIKeySource      string           `json:"apiKeySource"`
+	Message           *reviewMessage   `json:"message"`
+	RateLimit         *reviewRateLimit `json:"rate_limit_info"`
 }
 
 type reviewMessage struct {

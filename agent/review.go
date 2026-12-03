@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"time"
 
@@ -53,6 +54,10 @@ type reviewWorker struct {
 
 	mu      sync.Mutex
 	running map[string]bool
+	// refused holds the executors a review caught answering from somewhere
+	// other than their vendor, with why, until the Bee restarts.
+	refused      map[string]string
+	blockedNoted map[string]string
 	// pausedUntil holds claims back while claude's usage limit is reached.
 	pausedUntil time.Time
 }
@@ -89,16 +94,36 @@ func reviewCLI(name, override string) string {
 	return path
 }
 
-// executors are the CLIs this Bee can run tasks with.
+// executors are the CLIs this Bee can run tasks with now: installed, and
+// not refused for a third-party setting (reviewBlocked).
 func (w *reviewWorker) executors() []string {
 	var out []string
-	if w.claude != "" {
-		out = append(out, beewire.AgentReviewClaude)
+	for executor, path := range map[string]string{beewire.AgentReviewClaude: w.claude, beewire.AgentReviewAgy: w.agy} {
+		if path == "" {
+			continue
+		}
+		if why := w.reviewBlocked(executor); why != "" {
+			w.noteBlocked(executor, why)
+			continue
+		}
+		out = append(out, executor)
 	}
-	if w.agy != "" {
-		out = append(out, beewire.AgentReviewAgy)
-	}
+	slices.Sort(out)
 	return out
+}
+
+// noteBlocked logs once per reason that an executor is not offered.
+func (w *reviewWorker) noteBlocked(executor, why string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.blockedNoted == nil {
+		w.blockedNoted = map[string]string{}
+	}
+	if w.blockedNoted[executor] == why {
+		return
+	}
+	w.blockedNoted[executor] = why
+	slog.Warn("review tasks refused for an executor", "module", "review", "executor", executor, "reason", why)
 }
 
 // wake asks the worker to claim now; Hive announced a waiting task.
@@ -151,8 +176,12 @@ func (w *reviewWorker) claim(ctx context.Context) {
 		if paused || len(running) >= beewire.AgentReviewConcurrency {
 			return
 		}
+		executors := w.executors()
+		if len(executors) == 0 {
+			return
+		}
 		var answer beewire.AgentReviewClaimResponse
-		err := callStateLimit(ctx, w.client, w.state, "/api/bee/agent-review/claim", http.MethodPost, reviewClaimLimit, beewire.AgentReviewClaim{Running: running, ClaudeVersion: w.version, Executors: w.executors()}, &answer)
+		err := callStateLimit(ctx, w.client, w.state, "/api/bee/agent-review/claim", http.MethodPost, reviewClaimLimit, beewire.AgentReviewClaim{Running: running, ClaudeVersion: w.version, Executors: executors}, &answer)
 		if err != nil {
 			var failure *apiFailure
 			if !errors.As(err, &failure) || failure.Status != http.StatusNotFound {

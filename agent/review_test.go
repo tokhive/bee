@@ -327,3 +327,53 @@ echo '{"type":"result","subtype":"success","is_error":false,"structured_output":
 		t.Fatalf("the Bee still offers %v", executors)
 	}
 }
+
+// The archive limit is the largest download Bee accepts: an archive of
+// exactly that size unpacks, and one only a few bytes larger is refused even
+// when GitHub sends no Content-Length and the extra bytes are the gzip
+// trailer, which the tar reader stops short of.
+func TestReviewDownloadHoldsTheArchiveLimitToTheLastByte(t *testing.T) {
+	var archive strings.Builder
+	gz := gzip.NewWriter(&archive)
+	tw := tar.NewWriter(gz)
+	content := "package main\n"
+	if err := tw.WriteHeader(&tar.Header{Name: "octo-app-abc123/main.go", Mode: 0o600, Size: int64(len(content)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(tw, content); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	body := archive.String()
+	size := int64(len(body))
+	for _, streamed := range []bool{false, true} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if streamed {
+				// Flushing first drops Content-Length, so only the limit on
+				// the body itself applies.
+				w.(http.Flusher).Flush()
+			}
+			_, _ = io.WriteString(w, body)
+		}))
+		t.Cleanup(server.Close)
+
+		dir := filepath.Join(t.TempDir(), "repo")
+		if err := downloadRepository(context.Background(), server.URL, size, dir); err != nil {
+			t.Fatalf("streamed=%v: an archive of exactly the limit: %v", streamed, err)
+		}
+		if got, err := os.ReadFile(filepath.Join(dir, "main.go")); err != nil || string(got) != content {
+			t.Fatalf("streamed=%v: main.go: %q, %v", streamed, got, err)
+		}
+		for _, over := range []int64{1, 8, 20} {
+			err := downloadRepository(context.Background(), server.URL, size-over, filepath.Join(t.TempDir(), "repo"))
+			if err == nil || !strings.Contains(err.Error(), "larger than") {
+				t.Fatalf("streamed=%v: an archive %d bytes over the limit: %v", streamed, over, err)
+			}
+		}
+	}
+}

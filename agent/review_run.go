@@ -197,7 +197,7 @@ func downloadRepository(ctx context.Context, url string, limit int64, dir string
 		limit = 200 << 20
 	}
 	if response.ContentLength > limit {
-		return fmt.Errorf("the repository is larger than %d MB", limit>>20)
+		return repositoryTooLarge(limit)
 	}
 	body := &limitedReader{r: response.Body, left: limit}
 	gz, err := gzip.NewReader(body)
@@ -214,11 +214,16 @@ func downloadRepository(ctx context.Context, url string, limit int64, dir string
 	for {
 		header, err := archive.Next()
 		if errors.Is(err, io.EOF) {
-			return nil
+			// The tar reader stops at the end-of-archive blocks, before the
+			// gzip trailer. Reading on to the end checks the trailer's
+			// checksum and counts the last bytes against the limit.
+			if _, err = io.Copy(io.Discard, gz); err == nil {
+				return nil
+			}
 		}
 		if err != nil {
 			if body.exceeded {
-				return fmt.Errorf("the repository is larger than %d MB", limit>>20)
+				return repositoryTooLarge(limit)
 			}
 			return err
 		}
@@ -259,6 +264,10 @@ func downloadRepository(ctx context.Context, url string, limit int64, dir string
 			}
 		}
 	}
+}
+
+func repositoryTooLarge(limit int64) error {
+	return fmt.Errorf("the repository is larger than %d MB", limit>>20)
 }
 
 type limitedReader struct {

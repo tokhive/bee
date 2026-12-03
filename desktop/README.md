@@ -260,6 +260,40 @@ Quitting the app from its menu, the Dock or the tray stops the `bee` it
 started, whichever way macOS ends the process. A `bee` that was already
 running, from the command line or a service, is left alone.
 
+## Package for Windows
+
+On Windows, from Git Bash (with the Visual Studio C++ build tools, Rust, Go
+and Node.js installed):
+
+```sh
+make desktop-windows                                 # development installer
+make desktop-windows BEE_VERSION=0.1.0               # release version; ARCH=arm64 for ARM
+```
+
+Or run `sh scripts/package-windows.sh [x64|arm64]` from `desktop/`. It builds
+the window, the `bee` it bundles and the app, and leaves an NSIS installer in
+`out/windows-<arch>/`: `Bee_<version>_<arch>-setup.exe`, which installs for
+the current user, and, with the updater key, its update signature `.sig` and
+this architecture's manifest entry `windows-<x86_64|aarch64>.json` (the
+updater installs the same installer). `BEE_VERSION` works as for macOS.
+
+On macOS or Linux the script cross-compiles with
+[cargo-xwin](https://github.com/rust-cross/cargo-xwin), which Tauri supports
+for NSIS only: it needs `cargo-xwin`, `makensis` (NSIS) and LLVM on `PATH`,
+and cargo-xwin downloads the Windows SDK on first use.
+
+The installer is code-signed only when `BEE_WINDOWS_SIGN_COMMAND` names a
+signing command, with `%1` for the file, for example
+`signtool sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /a %1`;
+Tauri runs it on the binaries it bundles and on the installer. Unsigned,
+SmartScreen warns about an unknown publisher when the installer is opened.
+
+The [Windows workflow](../.github/workflows/desktop-windows.yml) runs on every
+change to Bee or the app: it tests the control pipe and the shell on
+Windows, including a test that starts the bundled `bee`, reaches it over its
+pipe and asks it to stop, and keeps an unsigned development installer as the
+`windows-x64` artifact. Windows releases are not published yet.
+
 ## Updates
 
 The app updates itself with the Tauri updater. It checks 30 seconds after it
@@ -340,6 +374,13 @@ the update.
 ```sh
 cd desktop && npm test                 # the window: Vitest + Testing Library
 cd desktop/src-tauri && cargo test     # the shell
+```
+
+With `BEE_TEST_BEE` naming a `bee` binary, `cargo test` also starts it as the
+app does, reaches its control interface and asks it to stop:
+
+```sh
+cd desktop && npm run bee:build && cd src-tauri && BEE_TEST_BEE=$PWD/binaries/bee-$(rustc -vV | sed -n 's/^host: //p') cargo test live
 ```
 
 The window's tests run against a fake shell; `src/test/explanations.json` is

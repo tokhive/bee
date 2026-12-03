@@ -431,3 +431,28 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(500));
     }
 }
+
+/// Runs where BEE_TEST_BEE names a bee binary, as CI does on Windows: the app
+/// starts it, reaches its control interface and asks it to stop, which on
+/// Windows means closing its standard input.
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_app_starts_reaches_and_stops_a_real_bee() {
+        let Some(bee) = std::env::var_os("BEE_TEST_BEE") else { return };
+        let dir = std::env::temp_dir().join(format!("bee-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let service = Service::new(dir.join("bee.json"), PathBuf::from(bee), false);
+        let mut child = service.spawn().unwrap();
+        let pid = child.id().unwrap();
+        assert!(service.wait_ready(&mut child).await, "bee did not answer on {}", service.control.socket().display());
+        let overview = service.control.get("/v1/overview").await.unwrap();
+        assert_eq!(overview["mode"], "desktop", "{overview}");
+        service.ask_to_stop(pid);
+        let status = tokio::time::timeout(STOP_GRACE, child.wait()).await.expect("bee did not stop when asked").unwrap();
+        eprintln!("bee stopped: {status:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -10,6 +10,12 @@ import (
 	"path/filepath"
 )
 
+// controlSocketPath is where a Bee using the device configuration at
+// configPath serves its control interface.
+func controlSocketPath(configPath string) string {
+	return filepath.Join(filepath.Dir(configPath), "control", "bee.sock")
+}
+
 // listenControl opens the control socket inside a directory only the owner can
 // enter, so no other user can reach it even before the socket's own mode is
 // set. The caller holds the configuration lock, so a socket left at path is a

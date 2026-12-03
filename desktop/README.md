@@ -28,8 +28,13 @@ configuration (`tokhive/bee.json` in the user configuration directory, or
 - If one answers, for example a Bee started from the command line or a system
   service, the app uses it and never stops it.
 - Otherwise it starts its bundled `bee run --desktop`, restarts it with backoff
-  from 1 to 30 seconds when it exits, and on quit asks it to stop (SIGTERM) so
-  it can tell Hive and finish its requests, killing it only after 15 seconds.
+  from 1 to 30 seconds when it exits, and on quit asks it to stop (SIGTERM; on
+  Windows by closing the pipe on its standard input) so it can tell Hive and
+  finish its requests, killing it only after 15 seconds.
+
+On Windows the control interface is a named pipe instead of a socket (see the
+main README); the shell uses a pipe only when the process serving it runs as
+the same user.
 
 Closing the window keeps the app in the tray; the first time, a notification
 says Bee is still sharing. On a Linux desktop that shows no tray icons (GNOME

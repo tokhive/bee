@@ -4,17 +4,18 @@
 //! line or by a system service), the app uses it and never stops it. Otherwise
 //! the app starts its bundled `bee run --desktop`, restarts it with backoff
 //! when it exits, and stops it gracefully when the app quits: it asks first
-//! (SIGTERM) so Bee can tell Hive and finish its requests, and only kills it
-//! when that takes too long.
+//! (SIGTERM; on Windows, which has no such signal for a process without a
+//! console, by closing Bee's standard input) so Bee can tell Hive and finish
+//! its requests, and only kills it when that takes too long.
 
 use crate::control::Control;
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tokio::process::{Child, Command};
+use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::Notify;
 
 /// How the background service is running, as the app reports it.
@@ -40,6 +41,9 @@ pub struct Service {
     /// Where Bee's output goes; inherited when None.
     log_dir: Option<PathBuf>,
     child: Mutex<Option<u32>>,
+    /// The pipe on the app's own Bee's standard input, held open while it
+    /// runs: Bee stops when it closes (`--stop-with-parent`).
+    stdin: Mutex<Option<ChildStdin>>,
     quitting: AtomicBool,
     stopped: Notify,
     state: Mutex<ServiceState>,
@@ -53,14 +57,15 @@ const STOP_GRACE: Duration = Duration::from_secs(15);
 
 impl Service {
     pub fn new(config: PathBuf, bee: PathBuf, attach_only: bool) -> Self {
-        let socket = config.parent().unwrap_or(Path::new(".")).join("control").join("bee.sock");
+        let address = crate::control::address(&config);
         Self {
             config,
-            control: Control::new(socket),
+            control: Control::new(address),
             bee,
             attach_only,
             log_dir: None,
             child: Mutex::new(None),
+            stdin: Mutex::new(None),
             quitting: AtomicBool::new(false),
             stopped: Notify::new(),
             state: Mutex::new(ServiceState::Starting),
@@ -100,12 +105,12 @@ impl Service {
     }
 
     /// Restarts the app's own Bee, for a setting that only applies when it
-    /// starts: asks it to stop (SIGTERM, which it answers by telling Hive and
-    /// finishing its requests) and starts the next one at once instead of
+    /// starts: asks it to stop (which it answers by telling Hive and finishing
+    /// its requests) and starts the next one at once instead of
     /// after the backoff. Returns false when there is no Bee of the app's own.
     pub fn restart(self: &std::sync::Arc<Self>) -> bool {
         let Some(pid) = *self.child.lock().unwrap() else { return false };
-        terminate(pid);
+        self.ask_to_stop(pid);
         self.retry();
         let service = self.clone();
         // Called from a command thread, which is not inside a runtime.
@@ -170,8 +175,9 @@ impl Service {
             if ready {
                 self.set_state(ServiceState::Running);
             }
-            let status = wait_for_exit(&mut child).await;
+            let status = child.wait().await;
             *self.child.lock().unwrap() = None;
+            self.stdin.lock().unwrap().take();
             if self.quitting.load(Ordering::SeqCst) {
                 break;
             }
@@ -187,7 +193,7 @@ impl Service {
 
     fn spawn(&self) -> std::io::Result<Child> {
         // Bee gets a pipe on its standard input that this app holds open for as
-        // long as the child lives (it stays in `Child`). When the app goes
+        // long as the child lives (in `stdin`). When the app goes
         // away, however it ends, even by being killed, the system closes the
         // pipe and Bee stops itself rather than running on with no app.
         let mut command = Command::new(&self.bee);
@@ -200,9 +206,15 @@ impl Service {
                 Err(err) => eprintln!("[bee-desktop] cannot keep bee's log in {}: {err}", dir.display()),
             }
         }
-        let child = command
+        // A console program started from a windowed app would open a console
+        // window of its own.
+        #[cfg(windows)]
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        let mut child = command
             .kill_on_drop(false)
             .spawn()?;
+        // Taken out of `Child`, which closes it before waiting.
+        *self.stdin.lock().unwrap() = child.stdin.take();
         *self.child.lock().unwrap() = child.id();
         eprintln!("[bee-desktop] started bee pid={:?}", child.id());
         Ok(child)
@@ -236,7 +248,7 @@ impl Service {
         self.quitting.store(true, Ordering::SeqCst);
         let pid = *self.child.lock().unwrap();
         let Some(pid) = pid else { return };
-        terminate(pid);
+        self.ask_to_stop(pid);
         let deadline = Instant::now() + STOP_GRACE;
         // Bee is reaped here rather than left to the service's loop: while
         // this thread blocks the main thread, a task waiting on it (a tray
@@ -253,26 +265,29 @@ impl Service {
         }
     }
 
+    /// Asks the app's own Bee, pid, to stop.
+    fn ask_to_stop(&self, pid: u32) {
+        #[cfg(unix)]
+        terminate(pid);
+        #[cfg(not(unix))]
+        {
+            let _ = pid;
+            self.stdin.lock().unwrap().take();
+        }
+    }
+
     /// Stops the app's own Bee, if any, and returns once it has exited.
     pub async fn stop(&self) {
         self.quitting.store(true, Ordering::SeqCst);
         let pid = *self.child.lock().unwrap();
         let Some(pid) = pid else { return };
         let stopped = self.stopped.notified();
-        terminate(pid);
+        self.ask_to_stop(pid);
         if tokio::time::timeout(STOP_GRACE, stopped).await.is_err() {
             eprintln!("[bee-desktop] bee did not stop within {STOP_GRACE:?}; killing it");
             kill(pid);
         }
     }
-}
-
-/// Waits for Bee to exit without ever closing the pipe on its standard input:
-/// tokio's `wait` closes a child's stdin first, which Bee would read as the app
-/// going away and stop itself a moment after starting.
-async fn wait_for_exit(child: &mut Child) -> std::io::Result<std::process::ExitStatus> {
-    let _stdin = child.stdin.take();
-    child.wait().await
 }
 
 #[cfg(unix)]
@@ -282,9 +297,9 @@ fn alive(pid: u32) -> bool {
     send(Pid::from_raw(pid as i32), None).is_ok()
 }
 
-#[cfg(not(unix))]
-fn alive(_pid: u32) -> bool {
-    false
+#[cfg(windows)]
+fn alive(pid: u32) -> bool {
+    crate::win::alive(pid)
 }
 
 /// Collects the child pid if it has exited and says whether it is gone,
@@ -301,9 +316,10 @@ fn reap(pid: u32) -> bool {
     }
 }
 
-#[cfg(not(unix))]
-fn reap(_pid: u32) -> bool {
-    true
+/// Windows leaves no zombie to collect: an exited process is gone.
+#[cfg(windows)]
+fn reap(pid: u32) -> bool {
+    !alive(pid)
 }
 
 #[cfg(unix)]
@@ -320,11 +336,10 @@ fn kill(pid: u32) {
     let _ = send(Pid::from_raw(pid as i32), Signal::SIGKILL);
 }
 
-#[cfg(not(unix))]
-fn terminate(_pid: u32) {}
-
-#[cfg(not(unix))]
-fn kill(_pid: u32) {}
+#[cfg(windows)]
+fn kill(pid: u32) {
+    crate::win::kill(pid)
+}
 
 #[cfg(all(test, unix))]
 mod tests {
@@ -358,19 +373,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn waiting_for_bee_keeps_its_stdin_open() {
+    async fn waiting_for_bee_keeps_its_stdin_open_until_it_is_let_go() {
         // `cat` ends when its stdin closes, as Bee does with --stop-with-parent.
+        let service = Service::new(PathBuf::from("/tmp/none/bee.json"), PathBuf::from("bee"), true);
         let mut child = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        *service.stdin.lock().unwrap() = child.stdin.take();
         let pid = child.id().unwrap();
         let still_running = tokio::select! {
-            _ = wait_for_exit(&mut child) => false,
+            _ = child.wait() => false,
             running = async {
                 tokio::time::sleep(Duration::from_millis(400)).await;
                 alive(pid)
             } => running,
         };
         assert!(still_running, "waiting closed the child's stdin");
-        let _ = child.kill().await;
+        // Letting the pipe go, as asking Bee to stop does on Windows, ends it.
+        service.stdin.lock().unwrap().take();
+        let status = tokio::time::timeout(Duration::from_secs(2), child.wait()).await.expect("cat kept running").unwrap();
+        assert!(status.success());
     }
 
     #[tokio::test]

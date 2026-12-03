@@ -957,13 +957,9 @@ func (m *mock) handler() http.Handler {
 	return mux
 }
 
-func socketPath(config string) string {
-	return filepath.Join(filepath.Dir(config), "control", "bee.sock")
-}
-
-func unixClient(path string) *http.Client {
+func controlClient(path string) *http.Client {
 	return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", path)
+		return dialControl(ctx, path)
 	}}}
 }
 
@@ -981,10 +977,10 @@ func main() {
 	if *config == "" {
 		log.Fatal("-config is required")
 	}
-	path := socketPath(*config)
+	path := controlPath(*config)
 	if *switchTo != "" {
 		body, _ := json.Marshal(map[string]string{"name": *switchTo})
-		res, err := unixClient(path).Post("http://bee/mock/scenario", "application/json", bytes.NewReader(body))
+		res, err := controlClient(path).Post("http://bee/mock/scenario", "application/json", bytes.NewReader(body))
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -999,17 +995,10 @@ func main() {
 	if err := m.set(*scenario); err != nil {
 		log.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		log.Fatal(err)
-	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		log.Fatal(err)
-	}
-	listener, err := net.Listen("unix", path)
+	listener, err := listenControl(path)
 	if err != nil {
 		log.Fatal(err)
 	}
-	os.Chmod(path, 0o600)
 	handler := m.handler()
 	if *verbose {
 		inner := handler
@@ -1029,5 +1018,5 @@ func main() {
 	if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
-	os.Remove(path)
+	removeControl(path)
 }

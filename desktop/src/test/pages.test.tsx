@@ -217,7 +217,10 @@ describe("the sidebar", () => {
 
   it("collapses to icons and remembers it", async () => {
     const shell = show(snapshot());
-    await userEvent.click(await screen.findByRole("button", { name: "收起侧边栏" }));
+    const collapse = await screen.findByRole("button", { name: "收起侧边栏" });
+    await userEvent.hover(collapse);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("收起侧边栏");
+    await userEvent.click(collapse);
     expect(shell.setSettings).toHaveBeenCalledWith({ sidebar_collapsed: true });
     expect(await screen.findByRole("button", { name: "展开侧边栏" })).toBeInTheDocument();
     // The pages keep their names for a screen reader.

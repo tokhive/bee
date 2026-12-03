@@ -102,7 +102,7 @@ func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.
 	}
 	if ctx.Err() != nil {
 		_, usage := meter.snapshot()
-		return reviewFailure(usage, "the review ran past its deadline")
+		return reviewFailure(usage, reviewInterrupted(ctx))
 	}
 	if final == nil {
 		_, usage := meter.snapshot()

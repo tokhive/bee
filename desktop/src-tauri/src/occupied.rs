@@ -58,10 +58,9 @@ fn process_holding(path: &Path) -> Option<u32> {
     String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse::<u32>().ok()).find(|pid| *pid != me)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
-    use nix::fcntl::{Flock, FlockArg};
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("bee-occupied-{name}-{}", std::process::id()));
@@ -86,7 +85,15 @@ mod tests {
         assert_eq!(holder(&dir.join("bee.json")), None);
 
         let file = std::fs::OpenOptions::new().read(true).write(true).open(&lock).unwrap();
-        let held = Flock::lock(file, FlockArg::LockExclusiveNonblock).map_err(|e| e.1).unwrap();
+        // Bee locks with flock, on Windows with LockFileEx; another handle's
+        // lock conflicts in both, also within one process.
+        #[cfg(unix)]
+        let held = nix::fcntl::Flock::lock(file, nix::fcntl::FlockArg::LockExclusiveNonblock).map_err(|e| e.1).unwrap();
+        #[cfg(windows)]
+        let held = {
+            file.try_lock().unwrap();
+            file
+        };
         // This test process holds it, and the answer never names the app's
         // own process.
         assert_eq!(holder(&dir.join("bee.json")), Some(Occupied { pid: None }));

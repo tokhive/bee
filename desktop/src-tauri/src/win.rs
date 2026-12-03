@@ -79,3 +79,34 @@ pub fn check_pipe_server(pipe: HANDLE) -> io::Result<()> {
         _ => Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("the control pipe is served by process {pid} of another user"))),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::io::AsRawHandle;
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn this_process_is_alive() {
+        assert!(alive(std::process::id()));
+    }
+
+    #[test]
+    fn kill_ends_a_process() {
+        let mut child = Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
+        let pid = child.id();
+        assert!(alive(pid));
+        kill(pid);
+        assert!(!child.wait().unwrap().success());
+        assert!(!alive(pid));
+    }
+
+    #[tokio::test]
+    async fn a_pipe_served_by_this_user_is_accepted() {
+        use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
+        let name = format!(r"\\.\pipe\bee-desktop-test-{}", std::process::id());
+        let _server = ServerOptions::new().first_pipe_instance(true).create(&name).unwrap();
+        let client = ClientOptions::new().open(&name).unwrap();
+        check_pipe_server(client.as_raw_handle()).unwrap();
+    }
+}

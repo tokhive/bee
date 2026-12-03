@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -77,7 +78,19 @@ func TestPipeIsOnlyForThisUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	handle, err := windows.CreateFile(windows.StringToUTF16Ptr(name), windows.READ_CONTROL, 0, nil, windows.OPEN_EXISTING, 0, 0)
+	// The listener offers an instance to connect to only while it accepts.
+	go func() {
+		if conn, err := listener.Accept(); err == nil {
+			conn.Close()
+		}
+	}()
+	var handle windows.Handle
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		handle, err = windows.CreateFile(windows.StringToUTF16Ptr(name), windows.READ_CONTROL, 0, nil, windows.OPEN_EXISTING, 0, 0)
+		if !errors.Is(err, windows.ERROR_PIPE_BUSY) || time.Now().After(deadline) {
+			break
+		}
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,11 +103,31 @@ func TestPipeIsOnlyForThisUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// One allow entry, for this user; the generic right may read back as the
-	// pipe's own rights.
-	got := sd.String()
-	if !strings.HasPrefix(got, "D:P(A;;") || !strings.HasSuffix(got, ";;;"+me+")") || strings.Count(got, "(") != 1 {
-		t.Fatalf("pipe security %s, want only %s", got, me)
+	user, err := windows.StringToSid(me)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A protected DACL with one allow entry, for this user. Compared as SIDs:
+	// the SDDL text writes well-known accounts by alias (LA for the local
+	// Administrator, which a CI runner is).
+	control, _, err := sd.Control()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if control&windows.SE_DACL_PROTECTED == 0 || dacl == nil || dacl.AceCount != 1 {
+		t.Fatalf("pipe security %s, want one entry for %s only", sd, me)
+	}
+	var ace *windows.ACCESS_ALLOWED_ACE
+	if err := windows.GetAce(dacl, 0, &ace); err != nil {
+		t.Fatal(err)
+	}
+	sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+	if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || !sid.Equals(user) {
+		t.Fatalf("pipe security %s, want an allow entry for %s only", sd, me)
 	}
 }
 

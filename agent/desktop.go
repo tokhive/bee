@@ -130,6 +130,12 @@ func runDesktop(ctx context.Context, configPath, egressPath string, out io.Write
 	if err := egress.useDesktopProxy(configPath); err != nil {
 		notify(console, slog.LevelWarn, "connect", "the saved network setting is not used", "error", err.Error())
 	}
+	if egress.hiveProxy {
+		address, _ := localConnectProxy(egress.ConnectProxy)
+		useHiveProxy(address)
+		defer useHiveProxy("")
+		notify(console, slog.LevelInfo, "connect", "connections to Hive use the saved proxy")
+	}
 	// The tunnel stays open with no account, so adding the first one needs
 	// no reconnect.
 	egress.liveSources = true

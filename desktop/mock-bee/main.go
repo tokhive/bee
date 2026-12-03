@@ -126,10 +126,13 @@ type world struct {
 	// proxy is the saved connect_proxy and activeProxy the one in use; a
 	// real Bee uses a new one only after it restarts.
 	proxy, activeProxy string
-	binding            string
-	connection         string
-	problem            *problem
-	accounts           []account
+	// hiveDirect keeps Hive off the saved proxy; activeHiveDirect is the
+	// choice in use.
+	hiveDirect, activeHiveDirect bool
+	binding                      string
+	connection                   string
+	problem                      *problem
+	accounts                     []account
 	// logins are the official clients' sign-ins on this machine.
 	logins map[string]login
 	// pairWith is how a pairing ends: "confirm" a few seconds after it
@@ -389,8 +392,9 @@ func (m *mock) network() map[string]any {
 		source = "desktop"
 	}
 	return map[string]any{
-		"connect_proxy": m.w.proxy, "active_proxy": m.w.activeProxy, "source": source,
-		"editable": editable, "env_override": false, "restart_required": editable && m.w.proxy != m.w.activeProxy,
+		"connect_proxy": m.w.proxy, "active_proxy": m.w.activeProxy, "source": source, "hive_via_proxy": !m.w.hiveDirect,
+		"editable": editable, "env_override": false,
+		"restart_required": editable && (m.w.proxy != m.w.activeProxy || (m.w.proxy != "" && !m.w.hiveDirect) != (m.w.activeProxy != "" && !m.w.activeHiveDirect)),
 	}
 }
 
@@ -866,9 +870,10 @@ func (m *mock) handler() http.Handler {
 	mux.HandleFunc("PUT /v1/network", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			ConnectProxy *string `json:"connect_proxy"`
+			HiveViaProxy *bool   `json:"hive_via_proxy"`
 		}
 		if json.NewDecoder(r.Body).Decode(&in) != nil || in.ConnectProxy == nil {
-			refuse(w, 400, "invalid_request", `body must be {"connect_proxy": "http://127.0.0.1:7890"}, or an empty string for no proxy`)
+			refuse(w, 400, "invalid_request", `body must be {"connect_proxy": "http://127.0.0.1:7890", "hive_via_proxy": true}, or an empty string for no proxy`)
 			return
 		}
 		if !m.desktop(w, "network_unavailable", "this Bee was started from the command line; set connect_proxy with bee setup") {
@@ -880,28 +885,44 @@ func (m *mock) handler() http.Handler {
 		}
 		m.mu.Lock()
 		m.w.proxy = *in.ConnectProxy
+		if in.HiveViaProxy != nil {
+			m.w.hiveDirect = !*in.HiveViaProxy
+		}
+		if m.w.proxy == "" {
+			m.w.hiveDirect = false
+		}
 		m.mu.Unlock()
 		writeJSON(w, 200, m.network())
 	})
-	// Port 1 has nobody listening and port 9 refuses; anything else works.
+	// Port 1 has nobody listening, port 9 refuses and port 8 refuses Hive;
+	// anything else works.
 	mux.HandleFunc("POST /v1/network/check", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			ConnectProxy *string `json:"connect_proxy"`
+			HiveViaProxy bool    `json:"hive_via_proxy"`
 		}
 		if json.NewDecoder(r.Body).Decode(&in) != nil || in.ConnectProxy == nil {
-			refuse(w, 400, "invalid_request", `body must be {"connect_proxy": "http://127.0.0.1:7890"}, or an empty string to try without a proxy`)
+			refuse(w, 400, "invalid_request", `body must be {"connect_proxy": "http://127.0.0.1:7890", "hive_via_proxy": true}, or an empty string to try without a proxy`)
 			return
 		}
 		if *in.ConnectProxy != "" && !loopbackProxy.MatchString(*in.ConnectProxy) {
 			refuse(w, 400, "invalid_proxy", "the proxy must be an unauthenticated HTTP proxy at a loopback IP address and port")
 			return
 		}
+		// Port 8 reaches the official service but not Hive.
 		result := map[string]any{"ok": true, "target": "chatgpt.com:443"}
+		hive := map[string]any{"ok": true, "target": "tokhive.com:443"}
 		switch {
 		case strings.HasSuffix(*in.ConnectProxy, ":1"):
-			result = map[string]any{"ok": false, "target": "chatgpt.com:443", "problem": problem{"proxy_unreachable", "nothing answers at the proxy's address"}}
+			result, hive = map[string]any{"ok": false, "target": "chatgpt.com:443", "problem": problem{"proxy_unreachable", "nothing answers at the proxy's address"}}, nil
 		case strings.HasSuffix(*in.ConnectProxy, ":9"):
 			result = map[string]any{"ok": false, "target": "chatgpt.com:443", "problem": problem{"proxy_refused", "the proxy answered, but would not open a connection"}}
+			hive = map[string]any{"ok": false, "target": "tokhive.com:443", "problem": problem{"hive_refused", "the proxy would not open a connection to Hive"}}
+		case strings.HasSuffix(*in.ConnectProxy, ":8"):
+			hive = map[string]any{"ok": false, "target": "tokhive.com:443", "problem": problem{"hive_refused", "the proxy would not open a connection to Hive"}}
+		}
+		if hive != nil && *in.ConnectProxy != "" && in.HiveViaProxy {
+			result["hive"] = hive
 		}
 		writeJSON(w, 200, result)
 	})

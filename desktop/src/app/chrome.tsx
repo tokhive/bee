@@ -6,6 +6,7 @@ import { PAGES, useNav, type Page } from "./nav";
 import { Button } from "../components/ui/button";
 import { BeeGlyph, StateIcon } from "../components/ui/bits";
 import { Term } from "../components/ui/term";
+import { Tooltip } from "../components/ui/tooltip";
 import { maskEmail } from "../lib/format";
 import { accountsOf, cardStatus, globalIssue, managesAccounts, runFromCommandLine } from "../lib/model";
 import { cn, isMacOS } from "../lib/utils";
@@ -68,6 +69,15 @@ const navIcons: Record<Page, React.ReactNode> = {
   ),
 };
 
+/** « or », for folding the sidebar away or bringing it back. */
+function chevrons(direction: "left" | "right") {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={direction === "left" ? "M11 17l-5-5 5-5M18 17l-5-5 5-5" : "M13 17l5-5-5-5M6 17l5-5-5-5"} />
+    </svg>
+  );
+}
+
 /** The left column: the pages, then who is linked and whether Bee is connected. */
 export function Sidebar() {
   const { snapshot, t, shell, settings, updateSettings } = useApp();
@@ -79,6 +89,7 @@ export function Sidebar() {
   const owner = maskEmail(snapshot?.overview?.device?.owner_email);
   const current = screen.name === "add" ? behind.name : screen.name;
   const mac = isMacOS();
+  const toggle = () => updateSettings({ sidebar_collapsed: !collapsed }).catch(() => {});
 
   const extra = (page: Page): React.ReactNode => {
     if (page === "accounts" && counts.need) return <i className="ml-auto size-[7px] flex-none rounded-full bg-bad" aria-hidden="true" />;
@@ -103,9 +114,28 @@ export function Sidebar() {
     <nav aria-label={t.nav.label} className={cn("flex min-h-0 flex-none flex-col border-r border-line bg-side transition-[width] duration-150", collapsed ? "w-16" : "w-[220px]")}>
       {/* Room for the window's traffic lights; dragging here moves the window. */}
       <div data-tauri-drag-region className="h-11 flex-none" />
-      <div data-tauri-drag-region className={cn("flex flex-none items-center gap-2.5 pb-3.5", collapsed ? "justify-center" : "px-4")}>
-        <BeeGlyph size={28} />
-        {!collapsed && <span className="text-[17px] font-semibold tracking-[.01em]">{t.appName}</span>}
+      <div data-tauri-drag-region className={cn("flex flex-none items-center gap-2.5 pb-3.5", collapsed ? "justify-center" : "pr-2.5 pl-4")}>
+        {collapsed ? (
+          // Collapsed, the mark itself is the way back: it turns into » on hover.
+          <Tooltip label={t.nav.expand}>
+            <button type="button" onClick={toggle} aria-label={t.nav.expand} className="group relative flex size-8 cursor-pointer items-center justify-center rounded-lg border-0 bg-transparent p-0 text-fg2 hover:bg-hover focus-visible:bg-hover">
+              <span className="flex group-hover:hidden group-focus-visible:hidden">
+                <BeeGlyph size={28} />
+              </span>
+              <span className="hidden group-hover:flex group-focus-visible:flex">{chevrons("right")}</span>
+            </button>
+          </Tooltip>
+        ) : (
+          <>
+            <BeeGlyph size={28} />
+            <span className="text-[17px] font-semibold tracking-[.01em]">{t.appName}</span>
+            <Tooltip label={t.nav.collapse}>
+              <button type="button" onClick={toggle} aria-label={t.nav.collapse} className="ml-auto flex size-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent p-0 text-muted hover:bg-hover hover:text-fg2">
+                {chevrons("left")}
+              </button>
+            </Tooltip>
+          </>
+        )}
       </div>
       <ul className="m-0 flex list-none flex-col gap-0.5 px-2.5 py-1">
         {PAGES.map((page, index) => {
@@ -141,19 +171,6 @@ export function Sidebar() {
           {collapsed ? <span className="sr-only">{connection.label}</span> : connection.label}
         </div>
         {owner && !collapsed && <div className="truncate text-muted">{owner}</div>}
-        <button
-          type="button"
-          onClick={() => updateSettings({ sidebar_collapsed: !collapsed }).catch(() => {})}
-          className="mt-1.5 flex cursor-pointer items-center gap-1.5 self-start rounded-md border-0 bg-transparent p-1 text-muted hover:bg-hover"
-          aria-label={collapsed ? t.nav.expand : t.nav.collapse}
-          title={collapsed ? t.nav.expand : t.nav.collapse}
-        >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-            <rect x="3" y="4" width="18" height="16" rx="2.5" />
-            <path d="M9 4v16" />
-          </svg>
-          {!collapsed && <span>{t.nav.collapse}</span>}
-        </button>
       </div>
     </nav>
   );

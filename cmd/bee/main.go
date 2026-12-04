@@ -31,9 +31,7 @@ func main() {
 		if errors.Is(err, bee.ErrInstallHandoffCancelled) {
 			os.Exit(3)
 		}
-		if len(os.Args) > 1 && os.Args[1] == "run" {
-			// The long-running process ends on a line shaped like the rest
-			// of its log; one-shot commands keep the bare message.
+		if logsError(os.Args[1:], err) {
 			if code, summary, fix, ok := bee.Coded(err); ok {
 				slog.Error("bee stopped", "code", code, "error", summary, "fix", fix)
 			} else {
@@ -44,6 +42,15 @@ func main() {
 		}
 		os.Exit(1)
 	}
+}
+
+// logsError says whether err ends the command as a log line rather than a
+// bare message. The long-running bee run ends on a line shaped like the rest
+// of its log, except when it never started because another Bee holds the
+// configuration: that message is matched line by line, as one-shot commands
+// print theirs.
+func logsError(args []string, err error) bool {
+	return len(args) > 0 && args[0] == "run" && !errors.Is(err, bee.ErrAlreadyRunning)
 }
 
 func runCommand(ctx context.Context, args []string) error {

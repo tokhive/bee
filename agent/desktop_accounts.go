@@ -2,470 +2,675 @@ package bee
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
-	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
-	"runtime"
-	"sync"
-	"sync/atomic"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/tokhive/bee/beewire"
 )
 
-// DesktopAccounts keeps public observations, never authorization material.
-// Each platform has a separate, deadline-aware gate; snapshots are deep copies.
-type DesktopAccounts struct {
-	networkMu        sync.RWMutex
-	network          DesktopNetworkConfig
-	networkTransport http.RoundTripper
-	networkPaths     DesktopNetworkPaths
-	accountWorkers   map[string]*desktopAccountWorker
-	lifecycleMu      sync.Mutex
-	runtime          *DesktopRuntime
-	authorizer       *DesktopAuthorizer
-	activeActions    map[string]bool
-	storageMu        sync.Mutex
-	ctx              context.Context
-	cancel           context.CancelFunc
-	workers          sync.WaitGroup
-	closed           bool
-	device           *DesktopDevice
-	platforms        map[string]*desktopAccountPlatform
-	goos             string
-	now              func() time.Time
-	readKeyring      func(context.Context, string) ([]byte, error)
-	transport        http.RoundTripper
+// accountManager is what the control interface needs to manage accounts.
+type accountManager interface {
+	accounts() []accountRecord
+	detect(ctx context.Context, platform string) accountDetection
+	addAccount(ctx context.Context, request addAccountRequest) (accountRecord, error)
+	removeAccount(ctx context.Context, id string) error
+	confirmAccount(ctx context.Context, id string) (beewire.PlatformAccount, error)
+	hiveAccounts(ctx context.Context) ([]hiveAccount, error)
+	releaseHiveAccount(ctx context.Context, platform string) error
 }
 
-type desktopAccountWorker struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+// accountDetection is what Bee found of a platform's official sign-in on
+// this machine.
+type accountDetection struct {
+	Platform    string          `json:"platform"`
+	Available   bool            `json:"available"`
+	Email       string          `json:"email,omitempty"`
+	Plan        string          `json:"plan,omitempty"`
+	Fingerprint string          `json:"fingerprint,omitempty"`
+	Problem     *controlProblem `json:"problem,omitempty"`
+	codex       *codexSource
+	claude      *claudeSource
+	antigravity *antigravitySource
 }
 
-type desktopAccountObservation struct {
-	snapshot          DesktopAccountSnapshot
-	selectionRevision int64
-}
-type desktopAccountPlatform struct {
-	published          atomic.Pointer[desktopAccountObservation]
-	networkRevision    int64
-	gate               chan struct{}
-	working            bool
-	pending            *desktopPendingOperation
-	selected           *desktopAccountSelection
-	snapshot           DesktopAccountSnapshot
-	source             *DesktopAccountSource
-	credentialRevision string
-	official           *desktopOfficialObservation
-	binding            *desktopAccountBinding
-	hiveAccount        *beewire.PlatformAccount
+type addAccountRequest struct {
+	Platform string `json:"platform"`
+	Source   string `json:"source"`
+	// File is the credential file to import: Codex's auth.json or Claude
+	// Code's .credentials.json.
+	File string `json:"file,omitempty"`
+	// signedIn is the browser sign-in of an OpenAI or Claude account to add
+	// with source "oauth"; the control interface never sets it.
+	signedIn *oauthResult
 }
 
-type DesktopAccountError struct {
-	Code     string            `json:"code"`
-	Check    string            `json:"check"`
-	Platform string            `json:"platform"`
-	Message  string            `json:"message"`
-	Evidence map[string]string `json:"evidence"`
+// accountError is a refusal the control interface answers with its status.
+type accountError struct {
+	status  int
+	problem controlProblem
 }
 
-func (e *DesktopAccountError) Error() string {
-	return fmt.Sprintf("account %s: %s; check=%s, platform=%s, evidence=%v", e.Code, e.Message, e.Check, e.Platform, e.Evidence)
+func (e *accountError) Error() string { return e.problem.Message }
+
+func refuse(status int, code, message string) error {
+	return &accountError{status: status, problem: controlProblem{Code: code, Message: message}}
 }
 
-type DesktopAccountSource struct {
-	Directory *string `json:"directory"`
-	Store     string  `json:"store"`
-}
-type DesktopAccountCandidate struct {
-	State            string                `json:"state"`
-	Reference        *string               `json:"reference"`
-	Source           *DesktopAccountSource `json:"source"`
-	Fingerprint      *string               `json:"fingerprint"`
-	Plan             *string               `json:"plan"`
-	ExpiresAt        *string               `json:"expires_at"`
-	IdentityVerified bool                  `json:"identity_verified"`
-	ObservedAt       *string               `json:"observed_at"`
-	Error            *DesktopAccountError  `json:"error"`
-}
-type DesktopAccountFact struct {
-	State       string               `json:"state"`
-	Fingerprint *string              `json:"fingerprint"`
-	ObservedAt  *string              `json:"observed_at"`
-	Error       *DesktopAccountError `json:"error"`
-}
-type DesktopAccountHiveFact struct {
-	DesktopAccountFact
-	PendingFingerprint *string `json:"pending_fingerprint"`
-	Generation         *int64  `json:"generation"`
-}
-type DesktopAccountWindow struct {
-	Scope       string  `json:"scope"`
-	Seconds     int     `json:"seconds"`
-	UsedPercent *int    `json:"used_percent"`
-	ResetAt     *string `json:"reset_at"`
-}
-type DesktopAccountModel struct {
-	ID               string `json:"id"`
-	AccountSupported *bool  `json:"account_supported"`
-	MarketOpen       *bool  `json:"market_open"`
-	Accepting        *bool  `json:"accepting"`
-}
-type DesktopAccountCapabilities struct {
-	Origin             string                 `json:"origin"`
-	Status             string                 `json:"status"`
-	ObservedAt         *string                `json:"observed_at"`
-	MetadataObservedAt *string                `json:"metadata_observed_at"`
-	ValidUntil         *string                `json:"valid_until"`
-	RetryAt            *string                `json:"retry_at"`
-	Plan               *string                `json:"plan"`
-	Windows            []DesktopAccountWindow `json:"windows"`
-	Models             []DesktopAccountModel  `json:"models"`
-	Error              *DesktopAccountError   `json:"error"`
-}
-type DesktopAccountAvailability struct {
-	Available bool    `json:"available"`
-	Reason    *string `json:"reason"`
-}
-type DesktopAccountFeatures struct {
-	Detect              DesktopAccountAvailability `json:"detect"`
-	Check               DesktopAccountAvailability `json:"check"`
-	Select              DesktopAccountAvailability `json:"select"`
-	ConfirmChange       DesktopAccountAvailability `json:"confirm_change"`
-	Remove              DesktopAccountAvailability `json:"remove"`
-	ClearSelection      DesktopAccountAvailability `json:"clear_selection"`
-	Authorize           DesktopAccountAvailability `json:"authorize"`
-	SystemNotifications DesktopAccountAvailability `json:"system_notifications"`
-}
-type DesktopAccountIssue struct {
-	Code        string  `json:"code"`
-	Platform    string  `json:"platform"`
-	Fingerprint *string `json:"fingerprint"`
-	Message     string  `json:"message"`
-	Notify      bool    `json:"notify"`
-}
-type DesktopAccountSnapshot struct {
-	LoginMaintenance *DesktopLoginMaintenance     `json:"login_maintenance"`
-	Operation        *DesktopOperation            `json:"operation"`
-	Platform         string                       `json:"platform"`
-	Revision         int64                        `json:"revision"`
-	Candidate        DesktopAccountCandidate      `json:"candidate"`
-	Selection        DesktopAccountFact           `json:"selection"`
-	Hive             DesktopAccountHiveFact       `json:"hive"`
-	Authorization    DesktopAccountFact           `json:"authorization"`
-	Capabilities     []DesktopAccountCapabilities `json:"capabilities"`
-	Features         DesktopAccountFeatures       `json:"features"`
-	Issues           []DesktopAccountIssue        `json:"issues"`
-	CheckedAt        *string                      `json:"checked_at"`
-}
-type DesktopAccountStore struct {
-	Store     string  `json:"store"`
-	Supported bool    `json:"supported"`
-	Reason    *string `json:"reason"`
-}
-type DesktopAccountDefault struct {
-	Platform     string                `json:"platform"`
-	Directory    string                `json:"directory"`
-	DefaultStore string                `json:"default_store"`
-	Stores       []DesktopAccountStore `json:"stores"`
-}
-type DesktopAccountDefaults struct {
-	Platforms []DesktopAccountDefault `json:"platforms"`
-}
-type DesktopAccountDetectRequest struct {
-	Platform  string  `json:"platform"`
-	Directory *string `json:"directory"`
-	Store     string  `json:"store"`
-	Mode      string  `json:"mode"`
-}
-type DesktopAccountActionRequest struct {
-	Platform     string `json:"platform"`
-	Revision     int64  `json:"revision"`
-	CandidateRef string `json:"candidate_ref"`
-	Action       string `json:"action"`
-	Confirmed    bool   `json:"confirmed"`
+// maxImportBytes bounds a credential file to import.
+const maxImportBytes = 65536
+
+func (r *desktopRunner) accounts() []accountRecord {
+	records, err := readAccounts(r.configPath)
+	if err != nil {
+		slog.Warn("account records unreadable", "module", "accounts", "error", err.Error())
+		return []accountRecord{}
+	}
+	return records
 }
 
-func accountString(value string) *string { return &value }
-func accountTime(value time.Time) *string {
-	if value.IsZero() {
+// adoptConfiguredAccounts gives every account the egress configuration
+// already names, for example one chosen with bee setup, a record, so the
+// desktop app can show and remove it.
+func (r *desktopRunner) adoptConfiguredAccounts() error {
+	records, err := readAccounts(r.configPath)
+	if err != nil {
+		return err
+	}
+	changed := false
+	adopt := func(platform, home string) {
+		if slices.ContainsFunc(records, func(a accountRecord) bool { return a.Platform == platform }) {
+			return
+		}
+		source := accountSourceLocal
+		if platform == beewire.GooglePlatform {
+			source = accountSourceOAuth
+		} else if home != "" && strings.HasPrefix(filepath.Clean(home)+string(filepath.Separator), filepath.Join(filepath.Dir(r.configPath), "accounts")+string(filepath.Separator)) {
+			source = accountSourceImport
+		}
+		records = append(records, accountRecord{ID: newAccountID(), Platform: platform, Source: source, AddedAt: time.Now().UTC()})
+		changed = true
+	}
+	if r.egress.Codex != nil {
+		adopt("openai", r.egress.Codex.Home)
+	}
+	if r.egress.Claude != nil {
+		home := ""
+		if r.egress.Claude.ConfigDir != nil {
+			home = *r.egress.Claude.ConfigDir
+		}
+		adopt("claude", home)
+	}
+	if r.egress.Antigravity != nil {
+		adopt(beewire.GooglePlatform, "")
+	}
+	if !changed {
 		return nil
 	}
-	return accountString(value.UTC().Format(time.RFC3339Nano))
-}
-func accountFailure(platform, code, check, message string) *DesktopAccountError {
-	return &DesktopAccountError{Code: code, Check: check, Platform: platform, Message: message, Evidence: map[string]string{}}
-}
-func unavailable(reason string) DesktopAccountAvailability {
-	return DesktopAccountAvailability{Reason: accountString(reason)}
-}
-func initialAccountSnapshot(platform string) DesktopAccountSnapshot {
-	blocked := unavailable("runtime_ownership_and_source_barrier_required")
-	return DesktopAccountSnapshot{
-		Platform: platform, Candidate: DesktopAccountCandidate{State: "not_checked"},
-		Selection: DesktopAccountFact{State: "not_selected"}, Hive: DesktopAccountHiveFact{DesktopAccountFact: DesktopAccountFact{State: "not_checked"}},
-		Authorization: DesktopAccountFact{State: "not_checked"}, Capabilities: []DesktopAccountCapabilities{emptyAccountCapabilities("official"), emptyAccountCapabilities("hive")}, Issues: []DesktopAccountIssue{},
-		Features: DesktopAccountFeatures{Detect: DesktopAccountAvailability{Available: true}, Check: DesktopAccountAvailability{Available: true},
-			Select: DesktopAccountAvailability{Available: true}, ConfirmChange: blocked, ClearSelection: DesktopAccountAvailability{Available: true}, Remove: unavailable("runtime_drain_and_detach_required"),
-			Authorize: unavailable("verified_official_authorization_adapter_required"), SystemNotifications: unavailable("system_notification_service_required")},
-	}
-}
-func NewDesktopAccounts(device *DesktopDevice) *DesktopAccounts {
-	return NewDesktopAccountsWithContext(context.Background(), device)
+	return writeAccounts(r.configPath, records)
 }
 
-func NewDesktopAccountsWithContext(parent context.Context, device *DesktopDevice) *DesktopAccounts {
-	ctx, cancel := context.WithCancel(parent)
-	result := &DesktopAccounts{ctx: ctx, cancel: cancel, activeActions: map[string]bool{}, accountWorkers: map[string]*desktopAccountWorker{}, device: device, platforms: map[string]*desktopAccountPlatform{}, goos: runtime.GOOS, now: time.Now, readKeyring: readCodexKeyring, networkTransport: officialTransport(""), networkPaths: desktopNetworkPaths("")}
-
-	for _, platform := range []string{"openai", "claude"} {
-		result.platforms[platform] = &desktopAccountPlatform{gate: make(chan struct{}, 1), snapshot: initialAccountSnapshot(platform)}
-	}
-	return result
-}
-func (a *DesktopAccounts) acquire(ctx context.Context, platform string) (*desktopAccountPlatform, func(), error) {
-	p, ok := a.platforms[platform]
-	if !ok {
-		return nil, nil, accountFailure("unknown", "invalid_platform", "platform", "required=openai,claude")
-	}
-	select {
-	case p.gate <- struct{}{}:
-		if ctx.Err() != nil {
-			<-p.gate
-			return nil, nil, accountFailure(platform, "deadline", "platform_gate", "request context canceled before source access")
+// detect reads a platform's official sign-in on this machine. It reads the
+// local store only, except that a Claude sign-in is asked for its account
+// once so the person can see which one it is.
+func (r *desktopRunner) detect(ctx context.Context, platform string) accountDetection {
+	found := accountDetection{Platform: platform}
+	switch platform {
+	case "openai":
+		local := detectCodex(ctx, "")
+		if local.problem != nil {
+			found.Problem = problemOf(local.problem)
+			return found
 		}
-		a.networkMu.RLock()
-		a.invalidateOfficialNetworkLocked(p)
-		a.networkMu.RUnlock()
-		return p, func() { p.publish(); <-p.gate }, nil
-	case <-ctx.Done():
-		return nil, nil, accountFailure(platform, "deadline", "platform_gate", "request canceled or 12-second deadline exceeded")
+		credential, err := local.codex.readForMaintenance(ctx)
+		if err != nil {
+			found.Problem = problemOf(failCause("BEE-CODEX-SOURCE", err))
+			return found
+		}
+		found.Available, found.codex = true, local.codex
+		found.Email, found.Plan, found.Fingerprint = credential.email, credential.Plan, credential.metadata().AccountFingerprint
+	case "claude":
+		source, credential, err := r.localClaude(ctx)
+		if err != nil {
+			found.Problem = problemOf(err)
+			return found
+		}
+		if !credential.hasProfileScope {
+			found.Problem = &controlProblem{Code: "login_scope", Message: "this Claude Code sign-in cannot be shared: it lacks the user:profile permission; sign in to Claude Code again with a subscription account"}
+			return found
+		}
+		// An expired access token cannot be shared and cannot say whose it
+		// is, so it is not offered: the person is told to open Claude Code,
+		// which renews it, instead of adding an account that cannot work.
+		if !credential.available(time.Now()) {
+			found.Problem = problemOf(fail("BEE-CLAUDE-EXPIRED", "the Claude Code access token has expired"))
+			return found
+		}
+		// Claude Code renews its sign-in only while someone uses it, so a
+		// desktop account would go offline whenever Claude Code sits
+		// unopened. Bee renews it instead, under Claude Code's own locks;
+		// Claude Code rereads the store and keeps working. The command-line
+		// Bee keeps the configured choice.
+		source.Refresh = true
+		found.Available, found.claude, found.Plan = true, source, credential.plan
+		if identity, err := r.claudeProfile(ctx, credential); err == nil {
+			found.Email, found.Fingerprint = identity.email, identity.fingerprint()
+		}
+	case beewire.GooglePlatform:
+		// The sign-in is Bee's own; bee antigravity-login puts it there.
+		ui, _ := newInstallUI(io.Discard)
+		local := detectAntigravity(filepath.Dir(r.configPath), ui)
+		if local.problem != nil {
+			found.Problem = problemOf(local.problem)
+			return found
+		}
+		credential, err := local.antigravity.store().read()
+		if err != nil {
+			found.Problem = problemOf(failCause("BEE-ANTIGRAVITY-SOURCE", err))
+			return found
+		}
+		found.Available, found.antigravity = true, local.antigravity
+		found.Email, found.Plan, found.Fingerprint = credential.Email, credential.Plan, credential.fingerprint()
 	}
-}
-
-// Called with the platform gate held. Only immutable public copies escape it.
-func (p *desktopAccountPlatform) observation() desktopAccountObservation {
-	value := desktopAccountObservation{snapshot: accountSnapshotCopy(p.snapshot)}
-	if p.selected != nil {
-		value.selectionRevision = p.selected.Revision
-	}
-	return value
-}
-func (p *desktopAccountPlatform) publish() {
-	value := p.observation()
-	p.published.Store(&value)
-}
-func (a *DesktopAccounts) observeBusy(platform string) desktopAccountObservation {
-	p := a.platforms[platform]
-	observation := desktopAccountObservation{snapshot: initialAccountSnapshot(platform)}
-	if prior := p.published.Load(); prior != nil {
-		observation = desktopAccountObservation{snapshot: accountSnapshotCopy(prior.snapshot), selectionRevision: prior.selectionRevision}
-	}
-	value := &observation.snapshot
-	// This is the last published observation, not evidence that an in-flight
-	// account/source check succeeded. Never expose a stale candidate as actionable.
-	value.Candidate.Reference = nil
-	value.Authorization = DesktopAccountFact{State: "unconfirmed", Error: accountFailure(platform, "operation_pending", "platform_operation", "platform operation is still running; showing the last published account observation")}
-	blocked := unavailable("platform_operation_pending")
-	value.Features.Detect, value.Features.Check, value.Features.Select = blocked, blocked, blocked
-	value.Features.ConfirmChange, value.Features.ClearSelection, value.Features.Remove, value.Features.Authorize = blocked, blocked, blocked, blocked
-	for i := range value.Capabilities {
-		value.Capabilities[i] = emptyAccountCapabilities(value.Capabilities[i].Origin)
-	}
-	return observation
-}
-func accountSnapshotCopy(s DesktopAccountSnapshot) DesktopAccountSnapshot {
-	// Only public DTOs enter this copy; pointers/maps never escape shared state.
-	raw, _ := json.Marshal(s)
-	var result DesktopAccountSnapshot
-	_ = json.Unmarshal(raw, &result)
-	return result
-}
-func (a *DesktopAccounts) Snapshot(ctx context.Context, platform string, refresh bool) (DesktopAccountSnapshot, error) {
-	observation, err := a.snapshotObservation(ctx, platform, refresh)
-	return observation.snapshot, err
+	return found
 }
 
-// Account and selection revision must come from the same published observation.
-func (a *DesktopAccounts) snapshotObservation(ctx context.Context, platform string, refresh bool) (desktopAccountObservation, error) {
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
-	var p *desktopAccountPlatform
-	var release func()
-	var err error
-	if !refresh {
-		var ok bool
-		p, ok = a.platforms[platform]
-		if !ok {
-			return desktopAccountObservation{}, accountFailure("unknown", "invalid_platform", "platform", "required=openai,claude")
-		}
-		if err := ctx.Err(); err != nil {
-			return desktopAccountObservation{}, err
-		}
-		select {
-		case p.gate <- struct{}{}:
-			a.networkMu.RLock()
-			a.invalidateOfficialNetworkLocked(p)
-			a.networkMu.RUnlock()
-			release = func() { p.publish(); <-p.gate }
-		default:
-			return a.observeBusy(platform), nil
-		}
-	} else {
-		p, release, err = a.acquire(ctx, platform)
+// readLocalClaude reads the Claude Code sign-in on this machine.
+func readLocalClaude(ctx context.Context) (*claudeSource, claudeCredential, error) {
+	local := detectClaude(ctx, nil, nil)
+	if local.problem != nil {
+		return nil, claudeCredential{}, local.problem
 	}
+	credential, err := claudeReader(local.claude.Store, local.claude.ConfigDir)(ctx)
 	if err != nil {
-		return desktopAccountObservation{}, err
+		return nil, claudeCredential{}, failCause("BEE-CLAUDE-SOURCE", err)
 	}
-	defer release()
-	if _, err := a.loadLoginMaintenance(ctx, p, platform); err != nil {
-		p.snapshot.Authorization = DesktopAccountFact{State: "unconfirmed", Error: accountFailure(platform, "login_journal_unconfirmed", "login_maintenance_journal", err.Error())}
-		return p.observation(), nil
-	}
-	a.expireCandidate(p, platform)
-	if refresh && !p.working {
-		a.refreshAccountHive(ctx, p, platform)
-	}
-	var admissionErr error
-	if refresh && !p.working && p.pending != nil && (p.pending.Kind == "select" || p.pending.Kind == "confirm_change") {
-		admissionErr = a.launchAccountOperation(p, platform, *p.pending, true, false, false)
-	}
-	if refresh && !p.working && p.snapshot.LoginMaintenance != nil && p.snapshot.LoginMaintenance.CanRecheck {
-		admissionErr = a.launchLoginMaintenanceRecheck(p, platform)
-	}
-	for i := range p.snapshot.Capabilities {
-		expireOfficialCapabilities(&p.snapshot.Capabilities[i], a.now())
-	}
-	return p.observation(), admissionErr
+	return local.claude, credential, nil
 }
-func (a *DesktopAccounts) expireCandidate(p *desktopAccountPlatform, platform string) {
-	c := &p.snapshot.Candidate
-	if c.Reference == nil || c.ExpiresAt == nil {
+
+// completeIdentities gives a local account whose record lacks the account's
+// email and fingerprint what the official sign-in says now. A Claude sign-in
+// that could not be asked who it was when the account was added, because
+// Anthropic did not answer, leaves such a record, and the app shows no
+// account number for it.
+func (r *desktopRunner) completeIdentities(ctx context.Context) {
+	r.accountsMu.Lock()
+	defer r.accountsMu.Unlock()
+	records, err := readAccounts(r.configPath)
+	if err != nil {
 		return
 	}
-	expires, err := time.Parse(time.RFC3339Nano, *c.ExpiresAt)
-	if err != nil || !a.now().Add(30*time.Second).Before(expires) {
-		c.State = "expired"
-		c.Reference = nil
-		p.snapshot.Revision++
-		c.Error = accountFailure(platform, "expired", "expiry", "authorization no longer satisfies expires_at > now+30s")
-		c.Error.Evidence["expires_at"] = *c.ExpiresAt
-		p.snapshot.Authorization = DesktopAccountFact{State: "expired", ObservedAt: accountTime(a.now()), Error: c.Error}
+	changed := false
+	for i := range records {
+		record := &records[i]
+		if record.Source != accountSourceLocal || record.Fingerprint != "" {
+			continue
+		}
+		found := r.detect(ctx, record.Platform)
+		if !found.Available || found.Fingerprint == "" {
+			continue
+		}
+		record.Email, record.Plan, record.Fingerprint = found.Email, found.Plan, found.Fingerprint
+		changed = true
 	}
-}
-func (a *DesktopAccounts) Detect(ctx context.Context, request DesktopAccountDetectRequest) (DesktopAccountSnapshot, error) {
-	limit := 12 * time.Second
-	if request.Platform == "openai" && request.Mode == "official" {
-		limit = officialCapabilityQueryTimeout
+	if !changed {
+		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
-	if err := validateDesktopAccountDetect(request); err != nil {
-		return DesktopAccountSnapshot{}, err
+	if err := writeAccounts(r.configPath, records); err != nil {
+		slog.Warn("account identity not saved", "module", "accounts", "error", err.Error())
+		return
 	}
-	p, release, err := a.acquire(ctx, request.Platform)
-	if err != nil {
-		return DesktopAccountSnapshot{}, err
-	}
-	defer release()
-	if _, err := a.loadLoginMaintenance(ctx, p, request.Platform); err != nil {
-		return accountSnapshotCopy(p.snapshot), err
-	}
-	if p.working {
-		return accountSnapshotCopy(p.snapshot), accountFailure(request.Platform, "operation_pending", "platform_operation", "candidate detection blocked while the platform worker is active")
-	}
-	return a.detectAccountLocked(ctx, p, request)
+	r.status.publish(controlEvent{Name: "accounts", Data: map[string]string{"completed": "identity"}})
 }
 
-func (a *DesktopAccounts) detectAccountLocked(ctx context.Context, p *desktopAccountPlatform, request DesktopAccountDetectRequest) (DesktopAccountSnapshot, error) {
-	// Invalidate before reading: a failed replacement must not keep an old candidate usable.
-	p.snapshot.Revision++
-	p.snapshot.Candidate = DesktopAccountCandidate{State: "unavailable", ObservedAt: accountTime(a.now())}
-	p.snapshot.Capabilities[0] = emptyAccountCapabilities("official")
-	p.snapshot.Authorization = DesktopAccountFact{State: "unknown"}
-	p.snapshot.CheckedAt = accountTime(a.now())
-	p.source, p.credentialRevision = nil, ""
-	p.publish()
-	read, failure := a.readAccountSource(ctx, request)
-	if failure != nil {
-		p.snapshot.Candidate.Error = failure
-		p.snapshot.Candidate.State = failure.Code
-		p.snapshot.Authorization = DesktopAccountFact{State: failure.Code, ObservedAt: accountTime(a.now()), Error: failure}
-		return accountSnapshotCopy(p.snapshot), nil
-	}
-	defer read.clear()
-	p.snapshot.Candidate = DesktopAccountCandidate{State: "available", Source: &read.source, Fingerprint: read.fingerprint,
-		Plan: accountString(read.plan), ExpiresAt: accountTime(read.expires), ObservedAt: accountTime(a.now())}
-	if !beewire.KnownPlan(request.Platform, read.plan) {
-		p.snapshot.Candidate.Plan = nil
-	}
-	if !a.now().Add(30 * time.Second).Before(read.expires) {
-		p.snapshot.Candidate.State = "expired"
-		p.snapshot.Candidate.Error = accountFailure(request.Platform, "expired", "expiry", "authorization must expire more than 30 seconds from now")
-	} else if read.plan == "unknown" {
-		p.snapshot.Candidate.State = "unknown_plan"
-		p.snapshot.Candidate.Error = accountFailure(request.Platform, "unknown_plan", "plan", "subscription plan is not recognized")
-	} else if request.Platform == "claude" && !read.claude.hasInferenceScope {
-		p.snapshot.Candidate.State = "missing_scope"
-		p.snapshot.Candidate.Error = accountFailure(request.Platform, "missing_scope", "scope", "required=user:inference")
-	} else {
-		var random [24]byte
-		if _, err := rand.Read(random[:]); err != nil {
-			return DesktopAccountSnapshot{}, accountFailure(request.Platform, "reference_failed", "candidate_reference", "system random source failed")
+// needsIdentity reports whether a local account's record lacks its fingerprint.
+func (r *desktopRunner) needsIdentity() bool {
+	return slices.ContainsFunc(r.accounts(), func(a accountRecord) bool {
+		return a.Source == accountSourceLocal && a.Fingerprint == ""
+	})
+}
+
+// completeIdentitiesEvery keeps trying until ctx ends, because the sign-in
+// may only recover later, for example when the person signs in again. It
+// asks only while a record is incomplete.
+func (r *desktopRunner) completeIdentitiesEvery(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if r.needsIdentity() {
+				attempt, cancel := context.WithTimeout(ctx, 30*time.Second)
+				r.completeIdentities(attempt)
+				cancel()
+			}
 		}
-		p.snapshot.Candidate.Reference = accountString(hex.EncodeToString(random[:]))
-		p.source, p.credentialRevision = &read.source, read.revision
-		p.snapshot.Authorization = DesktopAccountFact{State: "local_structure_only", ObservedAt: accountTime(a.now())}
-		a.observeOfficial(ctx, p, request, read)
 	}
-	return accountSnapshotCopy(p.snapshot), nil
 }
-func emptyAccountCapabilities(origin string) DesktopAccountCapabilities {
-	return DesktopAccountCapabilities{Origin: origin, Status: "unknown", Windows: []DesktopAccountWindow{}, Models: []DesktopAccountModel{}}
-}
-func (a *DesktopAccounts) Action(ctx context.Context, request DesktopAccountActionRequest) (DesktopAccountSnapshot, error) {
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
-	p, release, err := a.acquire(ctx, request.Platform)
+
+// addAccount adds an account and starts sharing it. The account's source is
+// written to the egress configuration and runs on the live connection.
+func (r *desktopRunner) addAccount(ctx context.Context, request addAccountRequest) (accountRecord, error) {
+	if !supplyPlatform(request.Platform) {
+		return accountRecord{}, refuse(http.StatusNotFound, "unknown_platform", "platform must be openai, claude or google")
+	}
+	r.accountsMu.Lock()
+	defer r.accountsMu.Unlock()
+	records, err := readAccounts(r.configPath)
 	if err != nil {
-		return DesktopAccountSnapshot{}, err
+		return accountRecord{}, err
 	}
-	defer release()
-	if _, err := a.loadLoginMaintenance(ctx, p, request.Platform); err != nil {
-		return accountSnapshotCopy(p.snapshot), err
+	if slices.ContainsFunc(records, func(a accountRecord) bool { return a.Platform == request.Platform }) {
+		return accountRecord{}, refuse(http.StatusConflict, "platform_has_account", "this version shares one account per platform; remove the current one first")
 	}
-	fail := func(code, check, message string) (DesktopAccountSnapshot, error) {
-		return accountSnapshotCopy(p.snapshot), accountFailure(request.Platform, code, check, message)
+	record := accountRecord{ID: newAccountID(), Platform: request.Platform, Source: request.Source, AddedAt: time.Now().UTC()}
+	var found accountDetection
+	switch request.Source {
+	case accountSourceLocal:
+		if found = r.detect(ctx, request.Platform); !found.Available {
+			return accountRecord{}, &accountError{status: http.StatusUnprocessableEntity, problem: *found.Problem}
+		}
+	case accountSourceImport:
+		if request.Platform == beewire.GooglePlatform {
+			// There is no file of another client to import: Bee signs in itself.
+			return accountRecord{}, refuse(http.StatusUnprocessableEntity, "import_unsupported", "a Google account cannot be imported from a file; run bee antigravity-login on this computer, then add the account from its sign-in")
+		}
+		if found, err = r.importCredential(ctx, record.ID, request); err != nil {
+			return accountRecord{}, err
+		}
+	case accountSourceOAuth:
+		// Bee's own browser sign-in: Google's is kept where bee
+		// antigravity-login keeps it, the others in the account's directory.
+		switch {
+		case request.Platform == beewire.GooglePlatform:
+			if found = r.detect(ctx, request.Platform); !found.Available {
+				return accountRecord{}, &accountError{status: http.StatusUnprocessableEntity, problem: *found.Problem}
+			}
+		case request.signedIn != nil:
+			if found, err = r.keepSignIn(record.ID, request.Platform, *request.signedIn); err != nil {
+				return accountRecord{}, err
+			}
+		default:
+			return accountRecord{}, refuse(http.StatusBadRequest, "invalid_request", `an account with source "oauth" is added by signing in to it in the browser: POST /v1/platforms/{platform}/authorize`)
+		}
+	default:
+		return accountRecord{}, refuse(http.StatusBadRequest, "invalid_request", `source must be "local", "import" or "oauth"`)
 	}
-	if a.device != nil {
-		if err := a.device.recoveryWriteBarrier(); err != nil {
-			return fail("device_recovery_active", "device_recovery_admission", err.Error())
+	record.Email, record.Plan, record.Fingerprint = found.Email, found.Plan, found.Fingerprint
+	undo := func() {
+		if ownsDirectory(record) {
+			os.RemoveAll(importDirectory(r.configPath, record.ID))
 		}
 	}
-	a.expireCandidate(p, request.Platform)
-	if !request.Confirmed {
-		return fail("confirmation_required", "confirmed", "explicit confirmed=true required")
+
+	sub, setting := accountSource(request.Platform, found, r.egress.ConnectProxy)
+	if err := sub.validate(); err != nil {
+		undo()
+		return accountRecord{}, err
 	}
-	if p.snapshot.LoginMaintenance != nil && p.snapshot.LoginMaintenance.CanRecheck && (p.snapshot.LoginMaintenance.Phase != "confirmation_required" || request.Action != "confirm_change") {
-		return fail("login_maintenance_pending", "login_maintenance_admission", fmt.Sprintf("account action blocked by original login maintenance: phase=%s action=%s; recheck the original process or explicitly confirm its new identity", p.snapshot.LoginMaintenance.Phase, request.Action))
+	sub.useStateDirectory(filepath.Dir(r.configPath))
+	if err := addEgressSource(ctx, defaultEgressPath(r.configPath), request.Platform, setting); err != nil {
+		undo()
+		return accountRecord{}, err
 	}
-	if request.Revision < 0 || request.Revision > 9007199254740991 || request.Revision != p.snapshot.Revision {
-		return fail("stale_revision", "revision", "revision must match the current platform snapshot")
+	if err := writeAccounts(r.configPath, append(records, record)); err != nil {
+		removeEgressSource(ctx, defaultEgressPath(r.configPath), request.Platform)
+		undo()
+		return accountRecord{}, err
 	}
-	if request.Action != "clear_selection" && (p.snapshot.Candidate.Reference == nil || request.CandidateRef != *p.snapshot.Candidate.Reference) {
-		return fail("stale_candidate", "candidate_ref", "candidate must belong to this platform and current management instance")
-	}
-	switch request.Action {
-	case "select", "clear_selection":
-		return a.beginSelection(p, request)
-	case "confirm_change":
-		return a.beginAccountChange(p, request)
-	case "remove":
-		return fail("runtime_dependency", "runtime_detach", "runtime stop, drain and credential-detach proof are required")
+	r.startSources(request.Platform, sub)
+	slog.Info("account added", "module", "accounts", "platform", record.Platform, "source", record.Source, "email", maskEmail(record.Email))
+	r.status.publish(controlEvent{Name: "accounts", Data: map[string]string{"added": record.ID}})
+	go r.startSharing(record)
+	return record, nil
+}
+
+// accountSource is the source that shares an account: a separate
+// configuration holding only it, so nothing the connection already uses
+// changes under it, and the setting the egress configuration keeps for it.
+func accountSource(platform string, found accountDetection, connectProxy string) (*egressConfig, any) {
+	sub := &egressConfig{Targets: platformUpstreams(platform), ConnectProxy: connectProxy}
+	switch {
+	case found.codex != nil:
+		sub.Codex, sub.Capabilities = &codexSource{Home: found.codex.Home, Store: found.codex.Store}, &capabilitySource{}
+		return sub, codexSource{Home: found.codex.Home, Store: found.codex.Store}
+	case found.antigravity != nil:
+		sub.Antigravity = &antigravitySource{Capabilities: true}
+		return sub, antigravitySetting{Capabilities: true}
 	default:
-		return fail("invalid_action", "action", "required=select,confirm_change,remove,clear_selection")
+		sub.Claude = &claudeSource{Store: found.claude.Store, ConfigDir: found.claude.ConfigDir, Refresh: found.claude.Refresh, Capabilities: true}
+		return sub, claudeSetting{Store: found.claude.Store, ConfigDir: found.claude.ConfigDir, Refresh: found.claude.Refresh, Capabilities: true}
 	}
+}
+
+// startSources runs an account's source on the live connection.
+func (r *desktopRunner) startSources(platform string, sub *egressConfig) {
+	for _, source := range sub.fileSources() {
+		source.targets = sub.Targets
+		if err := r.egress.sources().add(source); err != nil {
+			slog.Warn("account source already running", "module", "accounts", "platform", platform, "error", err.Error())
+		}
+	}
+}
+
+// ownsDirectory reports whether the account keeps its sign-in in its own
+// directory under accounts/: an imported one, or one Bee signed in to in the
+// browser other than Google, whose sign-in bee antigravity-login keeps.
+func ownsDirectory(record accountRecord) bool {
+	return record.Source == accountSourceImport || record.Source == accountSourceOAuth && record.Platform != beewire.GooglePlatform
+}
+
+// keepSignIn stores a browser sign-in in the account's directory, the way
+// the official client writes it, so the readers and the renewal of an
+// imported sign-in serve it.
+func (r *desktopRunner) keepSignIn(id, platform string, signedIn oauthResult) (accountDetection, error) {
+	found := accountDetection{Platform: platform, Available: true, Email: signedIn.email, Plan: signedIn.plan, Fingerprint: signedIn.fingerprint}
+	directory := importDirectory(r.configPath, id)
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return found, failCause("BEE-OAUTH-STORE", err)
+	}
+	for _, dir := range []string{filepath.Dir(directory), directory} {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return found, failCause("BEE-OAUTH-STORE", err)
+		}
+	}
+	if err := writePrivateFile(filepath.Join(directory, signedIn.file), signedIn.raw, ".signin-*"); err != nil {
+		return found, failCause("BEE-OAUTH-STORE", err)
+	}
+	switch platform {
+	case "openai":
+		found.codex = &codexSource{Home: directory, Store: "file"}
+	case "claude":
+		// Nothing else renews Bee's own sign-in, so Bee does.
+		found.claude = &claudeSource{Store: claudeStoreFile, ConfigDir: &directory, Refresh: true, Capabilities: true}
+	}
+	return found, nil
+}
+
+// startSharing resumes the platform in Hive, which a removed account left
+// paused, and confirms the switch Hive asks for when the new account differs
+// from the one it last knew: adding it was the person's explicit choice.
+func (r *desktopRunner) startSharing(record accountRecord) {
+	ctx, cancel := context.WithTimeout(context.Background(), r.confirmWindow)
+	defer cancel()
+	state, binding := r.status.device()
+	if binding != bindingPaired {
+		return
+	}
+	if _, err := updatePlatformSupply(ctx, r.client, state, record.Platform, false); err != nil {
+		slog.Warn("resuming the platform after adding an account failed", "module", "accounts", "platform", record.Platform, "error", err.Error())
+	}
+	if record.Fingerprint == "" {
+		return
+	}
+	for ctx.Err() == nil {
+		account, err := readPlatformAccount(ctx, state, record.Platform)
+		if err == nil {
+			if account.Status == "confirmation_required" && account.PendingFingerprint == record.Fingerprint {
+				if _, err := submitAccountConfirmation(ctx, state, record.Platform, account.PendingFingerprint, account.ConfirmationID); err != nil {
+					slog.Warn("confirming the new account failed", "module", "accounts", "platform", record.Platform, "error", err.Error())
+				} else {
+					slog.Info("new account confirmed", "module", "accounts", "platform", record.Platform)
+					r.status.publish(controlEvent{Name: "accounts", Data: map[string]string{"confirmed": record.ID}})
+				}
+				return
+			}
+			if account.AccountFingerprint == record.Fingerprint && account.Status != "confirmation_required" {
+				return
+			}
+		}
+		if pause(ctx, r.confirmPoll) != nil {
+			return
+		}
+	}
+}
+
+// importCredential checks a credential file and copies it into the
+// account's private directory.
+func (r *desktopRunner) importCredential(ctx context.Context, id string, request addAccountRequest) (accountDetection, error) {
+	found := accountDetection{Platform: request.Platform}
+	raw, err := readImportFile(request.File)
+	if err != nil {
+		return found, err
+	}
+	defer clear(raw)
+	directory := importDirectory(r.configPath, id)
+	var name string
+	switch request.Platform {
+	case "openai":
+		credential, err := parseCodexCredential(raw)
+		if err != nil {
+			return found, refuse(http.StatusUnprocessableEntity, "import_invalid", "this is not a usable Codex sign-in (auth.json): "+err.Error())
+		}
+		if !time.Now().Before(credential.ExpiresAt) && credential.refreshToken == "" {
+			return found, refuse(http.StatusUnprocessableEntity, "import_expired", "this Codex sign-in has expired and cannot be renewed; sign in again and export a new auth.json")
+		}
+		found.Email, found.Plan, found.Fingerprint = credential.email, credential.Plan, credential.metadata().AccountFingerprint
+		found.codex, name = &codexSource{Home: directory, Store: "file"}, "auth.json"
+	case "claude":
+		credential, err := parseClaudeCredential(raw)
+		if err != nil {
+			return found, refuse(http.StatusUnprocessableEntity, "import_invalid", "this is not a usable Claude Code sign-in (.credentials.json): "+err.Error())
+		}
+		if !credential.hasInferenceScope || !credential.hasProfileScope {
+			return found, refuse(http.StatusUnprocessableEntity, "import_scope", "this Claude Code sign-in cannot be shared: it lacks a required permission; sign in to Claude Code again with a subscription account and export again")
+		}
+		if !credential.available(time.Now()) && !credential.hasRefreshToken {
+			return found, refuse(http.StatusUnprocessableEntity, "import_expired", "this Claude Code sign-in has expired and cannot be renewed; sign in again and export a new .credentials.json")
+		}
+		found.Plan = credential.plan
+		if identity, err := r.claudeProfile(ctx, credential); err == nil {
+			found.Email, found.Fingerprint = identity.email, identity.fingerprint()
+		}
+		// Nothing else renews an imported sign-in, so Bee does.
+		found.claude, name = &claudeSource{Store: claudeStoreFile, ConfigDir: &directory, Refresh: true, Capabilities: true}, ".credentials.json"
+	}
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return found, err
+	}
+	for _, dir := range []string{filepath.Dir(directory), directory} {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return found, err
+		}
+	}
+	if err := writePrivateFile(filepath.Join(directory, name), raw, ".import-*"); err != nil {
+		os.RemoveAll(directory)
+		return found, err
+	}
+	found.Available = true
+	return found, nil
+}
+
+func readImportFile(path string) ([]byte, error) {
+	if path == "" {
+		return nil, refuse(http.StatusBadRequest, "invalid_request", "file is required to import an account")
+	}
+	file, err := openRegularNoFollow(path)
+	if err != nil {
+		return nil, refuse(http.StatusUnprocessableEntity, "import_unreadable", "cannot read the credential file: "+err.Error())
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, maxImportBytes+1))
+	if err != nil {
+		return nil, refuse(http.StatusUnprocessableEntity, "import_unreadable", "cannot read the credential file: "+err.Error())
+	}
+	if len(raw) > maxImportBytes {
+		return nil, refuse(http.StatusUnprocessableEntity, "import_invalid", "the file is too large to be a credential file")
+	}
+	return raw, nil
+}
+
+// removeAccount stops sharing an account and forgets it, here and in Hive.
+func (r *desktopRunner) removeAccount(ctx context.Context, id string) error {
+	r.accountsMu.Lock()
+	defer r.accountsMu.Unlock()
+	record, ok := r.account(id)
+	if !ok {
+		return refuse(http.StatusNotFound, "not_found", "no account with this id")
+	}
+	if err := r.release(ctx, record); err != nil {
+		return err
+	}
+	return r.forget(ctx, record)
+}
+
+// account is the record with id; the caller holds accountsMu.
+func (r *desktopRunner) account(id string) (accountRecord, bool) {
+	records := r.accounts()
+	i := slices.IndexFunc(records, func(a accountRecord) bool { return a.ID == id })
+	if i < 0 {
+		return accountRecord{}, false
+	}
+	return records[i], true
+}
+
+// release stops sharing an account and has Hive forget it, keeping it on
+// this computer. On a live connection the platform is paused in Hive first
+// and its streams are given time to finish, so no buyer request is cut off.
+// Hive then forgets the account and releases its ownership, so the
+// Provider's pages no longer show it and anyone may register it again. If
+// Hive does not confirm that, the account is shared again and nothing
+// changed. The caller holds accountsMu.
+func (r *desktopRunner) release(ctx context.Context, record accountRecord) error {
+	state, binding := r.status.device()
+	if binding == bindingPaired && r.status.currentConnection() == connectionConnected {
+		if _, err := updatePlatformSupply(ctx, r.client, state, record.Platform, true); err != nil {
+			return refuse(http.StatusBadGateway, "pause_unconfirmed", err.Error())
+		}
+		open := func() (n int) {
+			for _, target := range platformUpstreams(record.Platform) {
+				n += r.egress.activeStreams(target)
+			}
+			return n
+		}
+		deadline := time.Now().Add(r.drainTimeout)
+		for open() > 0 && time.Now().Before(deadline) {
+			if pause(ctx, 200*time.Millisecond) != nil {
+				return ctx.Err()
+			}
+		}
+		if n := open(); n > 0 {
+			slog.Warn("releasing account with streams still open", "module", "accounts", "platform", record.Platform, "streams", n)
+		}
+	}
+	// The source stops first, so it cannot register the account again
+	// between Hive forgetting it and the account's files going.
+	r.egress.sources().remove(sourceName(record.Platform))
+	if binding == bindingPaired && supplyPlatform(record.Platform) {
+		err := removePlatformAccount(ctx, r.client, state, record.Platform)
+		if errors.Is(err, errAccountRemovalUnsupported) {
+			slog.Warn("Hive keeps the released account: it does not support removing accounts", "module", "accounts", "platform", record.Platform)
+		} else if err != nil {
+			r.restartSource(ctx, record.Platform)
+			return refuse(http.StatusBadGateway, "removal_unconfirmed", err.Error())
+		}
+	}
+	return nil
+}
+
+// forget deletes a released account's record, egress setting and files.
+// The caller holds accountsMu.
+func (r *desktopRunner) forget(ctx context.Context, record accountRecord) error {
+	if err := removeEgressSource(ctx, defaultEgressPath(r.configPath), record.Platform); err != nil {
+		return err
+	}
+	records, err := readAccounts(r.configPath)
+	if err != nil {
+		return err
+	}
+	records = slices.DeleteFunc(records, func(a accountRecord) bool { return a.ID == record.ID })
+	if err := writeAccounts(r.configPath, records); err != nil {
+		return err
+	}
+	if ownsDirectory(record) {
+		if err := os.RemoveAll(importDirectory(r.configPath, record.ID)); err != nil {
+			slog.Warn("imported credential copy not removed", "module", "accounts", "error", err.Error())
+		}
+	}
+	slog.Info("account removed", "module", "accounts", "platform", record.Platform)
+	r.status.publish(controlEvent{Name: "accounts", Data: map[string]string{"removed": record.ID}})
+	return nil
+}
+
+// share runs released accounts again and resumes their platforms in Hive,
+// confirming the switch Hive asks for, as adding them did. They register
+// with whichever TokHive account the device belongs to now.
+func (r *desktopRunner) share(records []accountRecord) {
+	for _, record := range records {
+		r.restartSource(context.Background(), record.Platform)
+		go r.startSharing(record)
+	}
+	if len(records) > 0 {
+		r.status.publish(controlEvent{Name: "accounts", Data: map[string]string{"shared": "again"}})
+	}
+}
+
+// restartSource runs platform's source again from the egress configuration,
+// after a removal that did not go through stopped it.
+func (r *desktopRunner) restartSource(ctx context.Context, platform string) {
+	sub, err := readEgress(ctx, defaultEgressPath(r.configPath))
+	if err != nil {
+		slog.Warn("account source not restarted", "module", "accounts", "platform", platform, "error", err.Error())
+		return
+	}
+	for _, source := range sub.fileSources() {
+		if source.name != sourceName(platform) {
+			continue
+		}
+		source.targets = sub.Targets
+		if err := r.egress.sources().add(source); err != nil {
+			slog.Warn("account source not restarted", "module", "accounts", "platform", platform, "error", err.Error())
+		}
+	}
+}
+
+// confirmAccount accepts the account an official client switched to.
+func (r *desktopRunner) confirmAccount(ctx context.Context, id string) (beewire.PlatformAccount, error) {
+	r.accountsMu.Lock()
+	defer r.accountsMu.Unlock()
+	records, err := readAccounts(r.configPath)
+	if err != nil {
+		return beewire.PlatformAccount{}, err
+	}
+	i := slices.IndexFunc(records, func(a accountRecord) bool { return a.ID == id })
+	if i < 0 {
+		return beewire.PlatformAccount{}, refuse(http.StatusNotFound, "not_found", "no account with this id")
+	}
+	state, binding := r.status.device()
+	if binding != bindingPaired {
+		return beewire.PlatformAccount{}, refuse(http.StatusConflict, "not_paired", "this Bee is not paired with Hive")
+	}
+	platform := records[i].Platform
+	account, err := readPlatformAccount(ctx, state, platform)
+	if err != nil {
+		return account, refuse(http.StatusBadGateway, "hive_unavailable", err.Error())
+	}
+	if account.Status != "confirmation_required" || account.PendingFingerprint == "" {
+		return account, refuse(http.StatusConflict, "no_pending_switch", "Hive is not waiting for an account switch on this platform")
+	}
+	confirmed, err := submitAccountConfirmation(ctx, state, platform, account.PendingFingerprint, account.ConfirmationID)
+	if err != nil {
+		return confirmed, refuse(http.StatusBadGateway, "confirmation_unconfirmed", err.Error())
+	}
+	records[i].Fingerprint = confirmed.AccountFingerprint
+	records[i].Email, records[i].Plan = "", ""
+	if records[i].Source == accountSourceLocal {
+		if found := r.detect(ctx, platform); found.Available && found.Fingerprint == confirmed.AccountFingerprint {
+			records[i].Email, records[i].Plan = found.Email, found.Plan
+		}
+	}
+	if err := writeAccounts(r.configPath, records); err != nil {
+		return confirmed, fmt.Errorf("account confirmed, but its record was not updated: %w", err)
+	}
+	r.status.publish(controlEvent{Name: "accounts", Data: map[string]string{"confirmed": id}})
+	return confirmed, nil
 }

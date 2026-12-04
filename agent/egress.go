@@ -31,28 +31,38 @@ import (
 )
 
 type egressConfig struct {
-	desktop                 *DesktopRuntime
-	desktopAction           func(context.Context, localState, string, io.Writer) (<-chan error, func())
-	synchronized            *desktopSynchronizationReceipt
-	ConnectProxy            string             `json:"connect_proxy,omitempty"`
-	Targets                 []string           `json:"targets"`
-	InboxKeyID              string             `json:"inbox_key_id"`
-	Credential              tee.Secret         `json:"credential"`
-	Codex                   *codexSource       `json:"codex,omitempty"`
-	Claude                  *claudeSource      `json:"claude,omitempty"`
-	OpenAIAPI               *openaiAPISource   `json:"openai_api,omitempty"`
-	ClaudeAPI               *officialAPISource `json:"claude_api,omitempty"`
-	Reseller                *resellerSource    `json:"reseller,omitempty"`
-	Capabilities            *capabilitySource  `json:"capabilities,omitempty"`
-	Workspace               *workspaceSettings `json:"workspace,omitempty"`
-	workspaceOnce           sync.Once
-	workspaceMgr            *workspace.Manager
-	workspaceErr            error
-	workspaceLive           atomic.Pointer[workspace.Manager]
-	sessionMu               sync.Mutex
-	session                 *relay.Session
-	sessionGen              uint64
-	capabilitySequence      int64
+	ConnectProxy string `json:"connect_proxy,omitempty"`
+	// desktopProxy is set when ConnectProxy came from the desktop app's own
+	// network settings rather than from this file.
+	desktopProxy bool
+	// hiveProxy is set when the desktop app's network settings also send
+	// Bee's connections to Hive through that proxy.
+	hiveProxy          bool
+	Targets            []string           `json:"targets"`
+	InboxKeyID         string             `json:"inbox_key_id"`
+	Credential         tee.Secret         `json:"credential"`
+	Codex              *codexSource       `json:"codex,omitempty"`
+	Claude             *claudeSource      `json:"claude,omitempty"`
+	Antigravity        *antigravitySource `json:"antigravity,omitempty"`
+	OpenAIAPI          *openaiAPISource   `json:"openai_api,omitempty"`
+	ClaudeAPI          *officialAPISource `json:"claude_api,omitempty"`
+	GeminiAPI          *officialAPISource `json:"gemini_api,omitempty"`
+	VertexAPI          *officialAPISource `json:"vertex_api,omitempty"`
+	Reseller           *resellerSource    `json:"reseller,omitempty"`
+	Capabilities       *capabilitySource  `json:"capabilities,omitempty"`
+	Workspace          *workspaceSettings `json:"workspace,omitempty"`
+	workspaceOnce      sync.Once
+	workspaceMgr       *workspace.Manager
+	workspaceErr       error
+	workspaceLive      atomic.Pointer[workspace.Manager]
+	sessionMu          sync.Mutex
+	session            *relay.Session
+	sessionGen         uint64
+	capabilitySequence int64
+	// review runs Agent mode review tasks, nil when the Bee cannot.
+	review *reviewWorker
+	// synchronizeOverride replaces the platform workers in connection tests.
+	synchronizeOverride     func(context.Context, localState, string, io.Writer) (<-chan error, func())
 	accountGeneration       int64
 	authorization           *codexCredential
 	lastRegistration        time.Time
@@ -69,23 +79,65 @@ type egressConfig struct {
 	// announceReady is a capability recovery whose readiness line waits for
 	// Hive to accept the report.
 	announceReady bool
-	// capabilityWanted and claudeCapabilityWanted are Hive asking for a
-	// capability report now.
-	capabilityWanted       atomic.Bool
-	claudeCapabilityWanted atomic.Bool
-	pacer                  syncPacer
-	failures               *egressFailures
+	// capabilityWanted, claudeCapabilityWanted and antigravityCapabilityWanted
+	// are Hive asking for a capability report now.
+	capabilityWanted            atomic.Bool
+	claudeCapabilityWanted      atomic.Bool
+	antigravityCapabilityWanted atomic.Bool
+	pacer                       syncPacer
+	failures                    *egressFailures
+	// sourceSet holds the account sources, which can change while connected.
+	sourcesOnce sync.Once
+	sourceSet   *sourceSet
+	// liveSources keeps the tunnel and synchronization running with no
+	// account source, so one can be added while connected.
+	liveSources bool
+	// streams counts the streams bridged to each upstream right now, so an
+	// account can be removed once its work has finished.
+	streamsMu sync.Mutex
+	streams   map[string]int
 }
 
-// useStateDirectory points the sources at a Bee-owned directory for the small
-// runtime state that must outlive the process. Only the capability cooldown
-// needs it today, and only on Claude, whose quota endpoint is the one that
-// answers a refusal without naming a time to come back.
+func (cfg *egressConfig) streamOpened(host string) func() {
+	cfg.streamsMu.Lock()
+	if cfg.streams == nil {
+		cfg.streams = map[string]int{}
+	}
+	cfg.streams[host]++
+	cfg.streamsMu.Unlock()
+	return func() {
+		cfg.streamsMu.Lock()
+		cfg.streams[host]--
+		if cfg.streams[host] == 0 {
+			delete(cfg.streams, host)
+		}
+		cfg.streamsMu.Unlock()
+	}
+}
+
+// activeStreams is how many streams are bridged to host now.
+func (cfg *egressConfig) activeStreams(host string) int {
+	cfg.streamsMu.Lock()
+	defer cfg.streamsMu.Unlock()
+	return cfg.streams[host]
+}
+
+// useStateDirectory points the sources at a Bee-owned directory for what must
+// outlive the process: the capability cooldown of the platforms whose quota
+// endpoint may refuse a query without naming a time to come back, and the
+// Antigravity sign-in, which is Bee's own to keep.
 func (cfg *egressConfig) useStateDirectory(directory string) {
-	if cfg == nil || cfg.Claude == nil || directory == "" {
+	if cfg == nil || directory == "" {
 		return
 	}
-	cfg.Claude.capabilities.cooldown = cooldownStore{path: filepath.Join(directory, "capability-cooldown.json")}
+	cooldown := cooldownStore{path: filepath.Join(directory, "capability-cooldown.json")}
+	if cfg.Claude != nil {
+		cfg.Claude.capabilities.cooldown = cooldown
+	}
+	if cfg.Antigravity != nil {
+		cfg.Antigravity.directory = directory
+		cfg.Antigravity.capabilities.cooldown = cooldown
+	}
 }
 
 var errInboxIdentity = errors.New("TEE inbox public key does not match the independently pinned identity; credentials were not submitted")
@@ -93,16 +145,34 @@ var errCodexAuthorization = errors.New("Codex authorization unavailable")
 
 // platformTargets is the upstream address each official account source needs
 // in targets. A platform configured without it registers its account with
-// Hive and then refuses every connection Hive sends for it.
+// Hive and then refuses every connection Hive sends for it. A source served
+// from more than one address is listed once for each: Hive sends an
+// Antigravity account's requests to the address of its plan.
 var platformTargets = []struct{ field, target string }{
 	{"codex", "chatgpt.com:443"},
 	{"claude", "api.anthropic.com:443"},
+	{"antigravity", beewire.AntigravityHost},
+	{"antigravity", beewire.AntigravityDailyHost},
+}
+
+// configures reports whether the configuration has the account source the
+// egress file calls field.
+func (cfg *egressConfig) configures(field string) bool {
+	switch field {
+	case "codex":
+		return cfg.Codex != nil
+	case "claude":
+		return cfg.Claude != nil
+	case "antigravity":
+		return cfg.Antigravity != nil
+	}
+	return false
 }
 
 // officialAPIs lists the official Platform keys this Bee contributes.
 func (cfg *egressConfig) officialAPIs() []*officialAPISource {
 	sources := []*officialAPISource{}
-	for _, source := range []*officialAPISource{cfg.OpenAIAPI, cfg.ClaudeAPI} {
+	for _, source := range []*officialAPISource{cfg.OpenAIAPI, cfg.ClaudeAPI, cfg.GeminiAPI, cfg.VertexAPI} {
 		if source != nil {
 			sources = append(sources, source)
 		}
@@ -251,6 +321,12 @@ func (cfg *egressConfig) validate() error {
 	if cfg.ClaudeAPI != nil {
 		cfg.ClaudeAPI.platform = &claudeAPI
 	}
+	if cfg.GeminiAPI != nil {
+		cfg.GeminiAPI.platform = &geminiAPI
+	}
+	if cfg.VertexAPI != nil {
+		cfg.VertexAPI.platform = &vertexAPI
+	}
 	for _, source := range cfg.officialAPIs() {
 		if err := source.validate(); err != nil {
 			return err
@@ -278,8 +354,7 @@ func (cfg *egressConfig) validate() error {
 			}
 		}
 		for _, platform := range platformTargets {
-			configured := platform.field == "codex" && cfg.Codex != nil || platform.field == "claude" && cfg.Claude != nil
-			if configured && !slices.Contains(cfg.Targets, platform.target) {
+			if cfg.configures(platform.field) && !slices.Contains(cfg.Targets, platform.target) {
 				return failf("BEE-CONFIG-TARGET-MISSING", "%q is configured but targets lacks %s", platform.field, platform.target)
 			}
 		}
@@ -289,6 +364,11 @@ func (cfg *egressConfig) validate() error {
 			}
 		}
 	}
+	return cfg.applyProxy()
+}
+
+// applyProxy checks connect_proxy and points every official source at it.
+func (cfg *egressConfig) applyProxy() error {
 	if cfg.ConnectProxy != "" {
 		address, err := localConnectProxy(cfg.ConnectProxy)
 		if err != nil {
@@ -307,6 +387,9 @@ func (cfg *egressConfig) validate() error {
 		}
 		if cfg.Claude != nil {
 			cfg.Claude.transport = official
+		}
+		if cfg.Antigravity != nil {
+			cfg.Antigravity.transport = official
 		}
 		if cfg.Reseller != nil {
 			cfg.Reseller.transport = official
@@ -329,7 +412,7 @@ func (cfg *egressConfig) loopbackTargets() bool {
 }
 
 func (cfg *egressConfig) dynamicAuthorization() bool {
-	return cfg.desktopAction != nil || cfg.desktop != nil || cfg.Codex != nil || cfg.Claude != nil || cfg.Reseller != nil || cfg.OpenAIAPI != nil || cfg.ClaudeAPI != nil
+	return cfg.liveSources || cfg.synchronizeOverride != nil || cfg.Codex != nil || cfg.Claude != nil || cfg.Antigravity != nil || cfg.Reseller != nil || cfg.OpenAIAPI != nil || cfg.ClaudeAPI != nil || cfg.GeminiAPI != nil || cfg.VertexAPI != nil
 }
 
 func (cfg *egressConfig) accountMessage(out io.Writer, state, message string) {
@@ -350,7 +433,6 @@ func (cfg *egressConfig) synchronize(ctx context.Context, state localState, leas
 	if !force && sourceErr == nil && !changed && !capabilityRequestDue(&cfg.capabilityWanted, cfg.lastCapabilityAttempt) && cfg.pacer.skip(time.Now()) {
 		return nil
 	}
-	cfg.synchronized = nil
 	// The previous cycle's response already carried the account version this
 	// one has to claim, so the read is only for a cycle that has none.
 	observed, known := cfg.pacer.expected()
@@ -447,8 +529,6 @@ func (cfg *egressConfig) synchronize(ctx context.Context, state localState, leas
 	if result.Task == nil && cfg.authorization != nil && !cfg.capabilityReportPending {
 		cfg.pacer.settled(result.Account, time.Now(), cfg.capabilityWorkAt())
 	}
-	auth := credential.metadata()
-	cfg.synchronized = &desktopSynchronizationReceipt{lease: lease, generation: cfg.accountGeneration, fingerprint: auth.AccountFingerprint, revision: auth.CredentialRevision}
 	return nil
 }
 
@@ -458,22 +538,6 @@ func (cfg *egressConfig) capabilityInterval() time.Duration {
 		return 10 * time.Second
 	}
 	return beewire.CapabilityUsageInterval
-}
-
-// control acts on a control stream Hive opened. A platform this Bee does not
-// observe is ignored.
-func (cfg *egressConfig) control(control beewire.Control) {
-	if control.Control != beewire.ControlCapabilities {
-		egressDebug("control stream ignored: unknown control %q", control.Control)
-		return
-	}
-	slog.Info("capability report requested by Hive", "module", "sync", "platform", control.Platform)
-	switch {
-	case control.Platform == "openai" && cfg.Capabilities != nil:
-		cfg.capabilityWanted.Store(true)
-	case control.Platform == "claude" && cfg.Claude != nil:
-		cfg.claudeCapabilityWanted.Store(true)
-	}
 }
 
 // capabilityRequestDue reports whether Hive asked for a report and the last
@@ -780,21 +844,12 @@ func (cfg *egressConfig) serveStream(out io.Writer) func(context.Context, *tunne
 			return
 		}
 		egressDebug("stream opened for %q", open.Host)
-		allowed := false
-		for _, target := range cfg.Targets {
-			if open.Host == target {
-				allowed = true
-				break
-			}
-		}
-		if cfg.desktop != nil {
-			allowed = cfg.desktop.allowsTarget(open.Host)
-		}
-		if !allowed {
+		if !cfg.allowed(open.Host) {
 			egressDebug("stream rejected: %q is not in the target allowlist %v", open.Host, cfg.Targets)
 			cfg.failures.report(out, fail("BEE-EGRESS-NOT-ALLOWED", strconv.Quote(open.Host)), open.Host)
 			return
 		}
+		defer cfg.streamOpened(open.Host)()
 		live, timing := startBeeStream(live, open.Host, cfg.ConnectProxy != "")
 		upstream, err := cfg.dialEgress(live, open.Host)
 		timing.Open(err)

@@ -8,9 +8,11 @@
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,
-    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
     "resolveJsonModule": true,
-    "types": ["vite/client", "node"]
+    "types": ["vite/client", "vitest/globals", "node"]
   },
-  "include": ["src", "tests/*.ts", "vite.config.ts", "playwright*.config.ts"]
+  "include": ["src", "vite.config.ts", "scripts"]
 }

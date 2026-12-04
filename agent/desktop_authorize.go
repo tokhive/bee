@@ -2,632 +2,376 @@ package bee
 
 import (
 	"context"
-	"encoding/json"
+	"crypto/rand"
 	"errors"
-	"fmt"
 	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
-	"runtime"
-	"strconv"
-	"strings"
-	"sync"
+	"slices"
 	"time"
+
+	"github.com/tokhive/bee/beewire"
 )
 
-type desktopAuthorization struct {
-	operation         DesktopOperation
-	request           DesktopAuthorizeRequest
-	cancel            context.CancelFunc
-	ctx               context.Context
-	done              chan struct{}
-	maintenance       *desktopLoginRecord
-	cleanupErr        error
-	processCleanupErr error
-	phase             string
-	loginLink         string // Sensitive, ephemeral; never persisted or returned.
+// Authorization states.
+const (
+	authorizePending   = "pending"
+	authorizeCompleted = "completed"
+	authorizeFailed    = "failed"
+	authorizeExpired   = "expired"
+	authorizeCancelled = "cancelled"
+)
+
+// authorization is one browser sign-in the desktop app started.
+type authorization struct {
+	ID       string `json:"id"`
+	Platform string `json:"platform"`
+	Status   string `json:"status"`
+	// URL is the address to open in the browser.
+	URL       string    `json:"url,omitempty"`
+	ExpiresAt time.Time `json:"expires_at"`
+	// Manual is set when nothing listens for the browser's return, so the
+	// person must copy the address the browser ends on back to the app.
+	Manual bool `json:"manual"`
+	// CodeURL opens the same sign-in ending on a page that shows a code to
+	// paste back, for a platform that has one (Claude).
+	CodeURL string `json:"code_url,omitempty"`
+	// AccountID is the account signed in again, or the one the sign-in added.
+	AccountID   string          `json:"account_id,omitempty"`
+	Email       string          `json:"email,omitempty"`
+	Plan        string          `json:"plan,omitempty"`
+	Fingerprint string          `json:"fingerprint,omitempty"`
+	Problem     *controlProblem `json:"problem,omitempty"`
 }
 
-// A process cleanup failure is distinct from a nonzero official login result.
-// Only the supervisor that joined the owned tree can provide this evidence.
-type desktopAuthorizationCleanupError struct{ cause error }
-
-func (e *desktopAuthorizationCleanupError) Error() string { return e.cause.Error() }
-func (e *desktopAuthorizationCleanupError) Unwrap() error { return e.cause }
-
-// DesktopAuthorizer supervises only the official commands it starts. It never
-// receives login passwords, callback URLs or authorization material from the UI.
-type DesktopAuthorizer struct {
-	mu           sync.Mutex
-	ctx          context.Context
-	cancel       context.CancelFunc
-	workers      sync.WaitGroup
-	closed       bool
-	accounts     *DesktopAccounts
-	jobs         map[string]*desktopAuthorization
-	timeout      time.Duration
-	resolve      func(string) (string, error)
-	command      func(string, ...string) *exec.Cmd
-	interact     func(context.Context, *exec.Cmd) error
-	openBrowser  func(context.Context, string) error
-	observations map[string]DesktopLoginProgress
-	rechecks     map[string]bool
+type authorizeRun struct {
+	status  authorization
+	cancel  context.CancelFunc
+	carried chan carriedReply
+	// cancelled tells a cancellation from the window running out.
+	cancelled bool
 }
 
-func NewDesktopAuthorizer(parent context.Context, a *DesktopAccounts) *DesktopAuthorizer {
-	ctx, cancel := context.WithCancel(parent)
-	owner := &DesktopAuthorizer{ctx: ctx, cancel: cancel, accounts: a, jobs: map[string]*desktopAuthorization{}, timeout: 10 * time.Minute, resolve: desktopOfficialExecutable, command: exec.Command, interact: runDesktopInteractiveAuthorization, openBrowser: openDesktopLoginURL, observations: map[string]DesktopLoginProgress{}, rechecks: map[string]bool{}}
-	a.lifecycleMu.Lock()
-	a.authorizer = owner
-	a.lifecycleMu.Unlock()
-	for platform := range a.platforms {
-		p, release, _ := a.acquire(context.Background(), platform)
-		p.snapshot.Features.Authorize = DesktopAccountAvailability{Available: true}
-		release()
+// authorizer is the part of the desktop runner that signs accounts in.
+type authorizer interface {
+	startAuthorize(ctx context.Context, platform, accountID string) (authorization, error)
+	authorizeStatus(platform, id string) (authorization, error)
+	carryAuthorize(ctx context.Context, platform, id, text string) (authorization, error)
+	cancelAuthorize(platform, id string) (authorization, error)
+}
+
+// authorizeListenAddress is where a sign-in awaits the browser; "" leaves it
+// to the platform's official client.
+func (r *desktopRunner) authorizeListenAddress(platform string) string {
+	if r.authorizeListen != "" || platform != beewire.GooglePlatform {
+		return r.authorizeListen
 	}
-	return owner
-}
-func (o *DesktopAuthorizer) Close() {
-	o.mu.Lock()
-	o.closed = true
-	o.cancel()
-	o.mu.Unlock()
-	o.workers.Wait()
+	return antigravityListen
 }
 
-// CancelAndWait cancels the current owned jobs and joins their complete source
-// reconciliation. Shutdown admission is closed by the runtime before this call.
-func (o *DesktopAuthorizer) CancelAndWait() error {
-	o.mu.Lock()
-	jobs := make([]*desktopAuthorization, 0, len(o.jobs))
-	for _, job := range o.jobs {
-		job.cancel()
-		jobs = append(jobs, job)
-	}
-	o.mu.Unlock()
-	var result error
-	for _, job := range jobs {
-		<-job.done
-		o.mu.Lock()
-		result = errors.Join(result, job.cleanupErr)
-		o.mu.Unlock()
-	}
-	return result
+// signedIn is a sign-in that finished in the browser.
+type signedIn struct {
+	email, plan, fingerprint string
+	// google is Google's, which bee antigravity-login's store keeps; oauth
+	// is an OpenAI or Claude one, which the account's directory keeps.
+	google *antigravityCredential
+	oauth  *oauthResult
 }
 
-func (a *DesktopAccounts) cancelAndWaitAuthorizations() error {
-	a.lifecycleMu.Lock()
-	o := a.authorizer
-	a.lifecycleMu.Unlock()
-	if o == nil {
+// startAuthorize begins a browser sign-in for platform: a new account, or
+// accountID's again. A sign-in still pending for the platform ends first, so
+// there is never more than one.
+func (r *desktopRunner) startAuthorize(ctx context.Context, platform, accountID string) (authorization, error) {
+	if !supplyPlatform(platform) {
+		return authorization{}, refuse(http.StatusNotFound, "unknown_platform", "platform must be openai, claude or google")
+	}
+	records := r.accounts()
+	current := slices.IndexFunc(records, func(a accountRecord) bool { return a.Platform == platform })
+	if accountID != "" {
+		if current < 0 || records[current].ID != accountID {
+			return authorization{}, refuse(http.StatusNotFound, "not_found", "no "+platform+" account with this id")
+		}
+	} else if current >= 0 {
+		return authorization{}, refuse(http.StatusConflict, "platform_has_account", "this version shares one account per platform; sign the current one in again, or remove it first")
+	}
+
+	// The sign-in outlives the request that starts it.
+	signIn, cancel := context.WithTimeout(context.Background(), antigravityLoginWindow)
+	run := &authorizeRun{carried: make(chan carriedReply), cancel: cancel}
+	run.status = authorization{ID: "auth_" + rand.Text()[:16], Platform: platform, Status: authorizePending, ExpiresAt: time.Now().Add(antigravityLoginWindow).UTC().Truncate(time.Second), AccountID: accountID}
+	r.authMu.Lock()
+	if previous := r.authorizing; previous != nil && previous.status.Status == authorizePending {
+		previous.cancelled = true
+		previous.cancel()
+	}
+	r.authorizing = run
+	r.authMu.Unlock()
+
+	var opened <-chan openedLink
+	done := make(chan error, 1)
+	if platform == beewire.GooglePlatform {
+		login, links := r.antigravityLogin(filepath.Dir(r.configPath), accountID != "")
+		login.carried = run.carried
+		opened = links
+		go func() {
+			credential, _, err := login.run(signIn)
+			cancel()
+			done <- err
+			r.finishAuthorize(run, signedIn{email: credential.Email, plan: credential.Plan, fingerprint: credential.fingerprint(), google: &credential}, err)
+		}()
+	} else {
+		links := make(chan openedLink, 1)
+		opened = links
+		client, _ := oauthClientOf(platform)
+		directory := filepath.Dir(r.configPath)
+		login := oauthSignIn{client: client, transport: antigravityTransport(context.Background(), directory), listen: r.authorizeListenAddress(platform), carried: run.carried,
+			profile: r.claudeProfile,
+			opened:  func(found oauthLinks) { links <- openedLink{url: found.url, manual: found.manual, code: found.codeURL} }}
+		go func() {
+			result, err := login.run(signIn)
+			cancel()
+			done <- err
+			r.finishAuthorize(run, signedIn{email: result.email, plan: result.plan, fingerprint: result.fingerprint, oauth: &result}, err)
+		}()
+	}
+	select {
+	case link := <-opened:
+		r.authMu.Lock()
+		run.status.URL, run.status.Manual, run.status.CodeURL = link.url, link.manual, link.code
+		status := run.status
+		r.authMu.Unlock()
+		slog.Info("authorization started", "module", "accounts", "platform", platform, "id", status.ID, "manual", status.Manual)
+		r.status.publish(controlEvent{Name: "authorize", Data: status})
+		return status, nil
+	case err := <-done:
+		return authorization{}, err
+	case <-ctx.Done():
+		r.authMu.Lock()
+		run.cancelled = true
+		r.authMu.Unlock()
+		cancel()
+		return authorization{}, ctx.Err()
+	}
+}
+
+// openedLink is the sign-in address and whether the browser can come back by itself.
+type openedLink struct {
+	url    string
+	manual bool
+	// code is the address ending on a page that shows a code to paste.
+	code string
+}
+
+// antigravityLogin is a sign-in for the desktop app: it shows nothing, and
+// reports the address to open instead.
+func (r *desktopRunner) antigravityLogin(directory string, sameAccount bool) (antigravityLogin, <-chan openedLink) {
+	opened := make(chan openedLink, 1)
+	login := antigravityLogin{store: antigravityStoreIn(directory), transport: antigravityTransport(context.Background(), directory), listen: r.authorizeListenAddress(beewire.GooglePlatform), out: io.Discard, sameAccount: sameAccount}
+	login.open = func(link string) error {
+		// The redirect names the loopback address only when it listens there.
+		opened <- openedLink{url: link, manual: !antigravityListening(link)}
 		return nil
 	}
-	return o.CancelAndWait()
+	return login, opened
 }
-func copyDesktopOperation(op DesktopOperation) DesktopOperation {
-	raw, _ := json.Marshal(op)
-	var result DesktopOperation
-	_ = json.Unmarshal(raw, &result)
-	return result
+
+// antigravityListening reports whether a sign-in address returns to a
+// listener of this run rather than to the fixed address nothing serves.
+func antigravityListening(link string) bool {
+	address, err := url.Parse(link)
+	return err == nil && address.Query().Get("redirect_uri") != antigravityRedirect
 }
-func (o *DesktopAuthorizer) Start(ctx context.Context, request DesktopAuthorizeRequest) (DesktopOperation, error) {
-	if err := validateDesktopAccountDetect(DesktopAccountDetectRequest{Platform: request.Platform, Directory: request.Source.Directory, Store: request.Source.Store, Mode: "local"}); err != nil {
-		return DesktopOperation{}, err
+
+// finishAuthorize records how the sign-in ended. A new account is added and
+// starts sharing; an account signed in again takes the new sign-in and keeps
+// its id.
+func (r *desktopRunner) finishAuthorize(run *authorizeRun, credential signedIn, err error) {
+	r.authMu.Lock()
+	status := run.status
+	cancelled := run.cancelled
+	r.authMu.Unlock()
+	if err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		switch {
+		case status.AccountID == "":
+			var record accountRecord
+			record, err = r.addAccount(ctx, addAccountRequest{Platform: status.Platform, Source: accountSourceOAuth, signedIn: credential.oauth})
+			status.AccountID = record.ID
+		case credential.google != nil:
+			// The running source reads Google's new sign-in by itself.
+			r.refreshAccountIdentity(status.AccountID, *credential.google)
+		default:
+			err = r.signInAgain(ctx, status.AccountID, *credential.oauth)
+		}
+		cancel()
 	}
-	if !desktopSafeRevision(request.ExpectedRevision) {
-		return DesktopOperation{}, fmt.Errorf("authorize expected_revision outside safe integer range")
-	}
-	p, release, err := o.accounts.acquire(ctx, request.Platform)
-	if err != nil {
-		return DesktopOperation{}, err
-	}
-	defer release()
-	if _, err := o.accounts.loadLoginMaintenance(ctx, p, request.Platform); err != nil {
-		return DesktopOperation{}, err
-	}
-	o.accounts.lifecycleMu.Lock()
-	defer o.accounts.lifecycleMu.Unlock()
-	if o.accounts.runtime != nil {
-		if err := o.accounts.runtime.switchMaintenanceBarrier(); err != nil {
-			return DesktopOperation{}, err
+	switch {
+	case err == nil:
+		status.Status = authorizeCompleted
+		status.Email, status.Plan, status.Fingerprint = credential.email, credential.plan, credential.fingerprint
+	case cancelled:
+		status.Status = authorizeCancelled
+	case !time.Now().Before(status.ExpiresAt):
+		status.Status = authorizeExpired
+		status.Problem = &controlProblem{Code: "authorize_expired", Message: "the browser sign-in was not finished in time"}
+	default:
+		status.Status = authorizeFailed
+		var refused *accountError
+		if errors.As(err, &refused) {
+			status.Problem = &refused.problem
+		} else {
+			status.Problem = problemOf(err)
 		}
 	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.accounts.device != nil {
-		if err := o.accounts.device.recoveryWriteBarrier(); err != nil {
-			return DesktopOperation{}, err
-		}
-	}
-	if o.closed || o.accounts.closed {
-		return DesktopOperation{}, fmt.Errorf("official login rejected: owner closed")
-	}
-	if p.working || o.accounts.activeActions[request.Platform] {
-		return DesktopOperation{}, fmt.Errorf("official login rejected: platform operation already active")
-	}
-	if p.snapshot.Revision != request.ExpectedRevision {
-		return DesktopOperation{}, fmt.Errorf("authorize revision changed: actual=%d expected=%d", p.snapshot.Revision, request.ExpectedRevision)
-	}
-	if r := o.accounts.runtime; r != nil {
-		r.mu.Lock()
-		state := r.snapshot.Local
-		blocked := r.closed || r.presence.shutdown || r.presence.suspended
-		r.mu.Unlock()
-		if blocked || (state != "stopped" && state != "failed" && state != "waiting" && state != "running") || (state == "running" && (r.device == nil || r.slots[request.Platform] == nil)) {
-			return DesktopOperation{}, fmt.Errorf("official login admission blocked: local=%s shutdown=%t owned_platform=%t; required=stable owned runtime", state, blocked, r.slots[request.Platform] != nil)
-		}
-	}
-	if p.snapshot.LoginMaintenance != nil && p.snapshot.LoginMaintenance.CanRecheck {
-		return DesktopOperation{}, fmt.Errorf("official login blocked by unresolved maintenance: phase=%s; recheck the original process before another login", p.snapshot.LoginMaintenance.Phase)
-	}
-	if _, _, err := desktopAuthorizationArgs(request, o.accounts.goos); err != nil {
-		return DesktopOperation{}, err
-	}
-	id, err := desktopOperationID()
-	if err != nil {
-		return DesktopOperation{}, err
-	}
-	live, cancel := context.WithTimeout(o.ctx, o.timeout)
-	p.working = true
-	o.accounts.activeActions[request.Platform] = true
-	p.source = nil
-	p.credentialRevision = ""
-	p.official = nil
-	p.snapshot.Candidate = DesktopAccountCandidate{State: "not_checked"}
-	p.snapshot.Revision++
-	op := DesktopOperation{ID: id, Kind: "authorize", Platform: accountString(request.Platform), State: "pending", Revision: p.snapshot.Revision}
-	p.snapshot.Operation = &op
-	job := &desktopAuthorization{operation: op, request: request, ctx: live, cancel: cancel, done: make(chan struct{}), phase: "starting"}
-	// Keep at most the latest owned operation per platform; old IDs never attach
-	// to another process or a later authorization attempt.
-	for key, old := range o.jobs {
-		if old.request.Platform == request.Platform {
-			delete(o.jobs, key)
-			delete(o.observations, key)
-		}
-	}
-	o.jobs[id] = job
-	o.workers.Add(1)
-	go func() {
-		defer o.workers.Done()
-		defer close(job.done)
-		defer cancel()
-		err := o.authorize(job)
-		o.reconcileAuthorization(job, err)
-		o.finish(job, err)
-	}()
-	return copyDesktopOperation(op), nil
+	r.authMu.Lock()
+	run.status = status
+	r.authMu.Unlock()
+	slog.Info("authorization ended", "module", "accounts", "platform", status.Platform, "id", status.ID, "status", status.Status, "email", maskEmail(status.Email))
+	r.status.publish(controlEvent{Name: "authorize", Data: status})
 }
-func (o *DesktopAuthorizer) Status(ctx context.Context, id string) (DesktopOperation, error) {
-	if err := ctx.Err(); err != nil {
-		return DesktopOperation{}, err
+
+// signInAgain gives an OpenAI or Claude account the sign-in the browser
+// finished, which must be the same account. The sign-in is kept in the
+// account's directory, so an account read from the official client on this
+// computer becomes one Bee keeps and renews itself; the id stays.
+func (r *desktopRunner) signInAgain(ctx context.Context, id string, credential oauthResult) error {
+	r.accountsMu.Lock()
+	defer r.accountsMu.Unlock()
+	records, err := readAccounts(r.configPath)
+	if err != nil {
+		return err
 	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	job, ok := o.jobs[id]
-	if !ok || !desktopHexID(id, 24) {
-		return DesktopOperation{}, fmt.Errorf("authorization operation is not owned by this management instance")
+	i := slices.IndexFunc(records, func(a accountRecord) bool { return a.ID == id })
+	if i < 0 {
+		return refuse(http.StatusNotFound, "not_found", "the account was removed while it was being signed in again")
 	}
-	return copyDesktopOperation(job.operation), nil
-}
-func (o *DesktopAuthorizer) Cancel(ctx context.Context, id string) (DesktopOperation, error) {
-	if err := ctx.Err(); err != nil {
-		return DesktopOperation{}, err
+	record := records[i]
+	if record.Fingerprint != "" && record.Fingerprint != credential.fingerprint {
+		return fail("BEE-OAUTH-OTHER-ACCOUNT", "the browser signed in to "+maskEmail(credential.email))
 	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	job, ok := o.jobs[id]
-	if !ok || !desktopHexID(id, 24) {
-		return DesktopOperation{}, fmt.Errorf("authorization operation is not owned by this management instance")
-	}
-	if job.operation.State == "pending" || job.operation.State == "running" {
-		job.loginLink = ""
-		job.phase = "cleaning_up"
-		job.cancel()
-	}
-	// Cancellation is terminal only after the owned process has exited and joined.
-	return copyDesktopOperation(job.operation), nil
-}
-func (o *DesktopAuthorizer) authorize(job *desktopAuthorization) (resultErr error) {
-	request, ctx := job.request, job.ctx
-	check := "official_executable"
-	defer func() {
-		if ctx.Err() != nil {
-			code := "authorization_cancelled"
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				code = "authorization_timeout"
-			}
-			cause := errors.Join(ctx.Err(), resultErr)
-			resultErr = desktopAuthorizationFailure(request.Platform, code, check, cause.Error(), map[string]string{"confirmed": "false"}, cause)
+	directory := importDirectory(r.configPath, id)
+	_, statErr := os.Stat(directory)
+	created := errors.Is(statErr, os.ErrNotExist)
+	undo := func() {
+		if created {
+			os.RemoveAll(directory)
 		}
-	}()
-	program, err := o.resolve(request.Platform)
+	}
+	found, err := r.keepSignIn(id, record.Platform, credential)
 	if err != nil {
-		return accountFailure(request.Platform, "client_missing", "official_executable", err.Error())
-	}
-	args, env, err := desktopAuthorizationArgs(request, o.accounts.goos)
-	if err != nil {
+		undo()
 		return err
 	}
-	check = "official_version"
-	version, err := o.probe(ctx, program, env, "--version")
-	if err != nil {
-		return desktopAuthorizationFailure(request.Platform, "client_version_probe_failed", check, "official version probe failed: "+err.Error(), nil, err)
-	}
-	if !desktopAuthorizationVersion(request.Platform, version) {
-		return desktopAuthorizationFailure(request.Platform, "client_version_unsupported", check, fmt.Sprintf("official client version unsupported: platform=%s response_bytes=%d; supported=Codex 0.162.x/0.163.x or Claude Code 2.1.153+ within 2.1.x", request.Platform, len(version)), map[string]string{"parsed": "false"}, nil)
-	}
-	helpArgs := []string{"login", "--help"}
-	if request.Platform == "claude" {
-		helpArgs = []string{"auth", "login", "--help"}
-	}
-	check = "official_capability"
-	help, err := o.probe(ctx, program, env, helpArgs...)
-	if err != nil {
-		return desktopAuthorizationFailure(request.Platform, "client_capability_probe_failed", check, "official login capability probe failed: "+err.Error(), nil, err)
-	}
-	if !strings.Contains(help, "login") || request.Platform == "claude" && !strings.Contains(help, "--claudeai") {
-		return desktopAuthorizationFailure(request.Platform, "client_capability_missing", check, fmt.Sprintf("official login help lacks required command capability: platform=%s response_bytes=%d", request.Platform, len(help)), map[string]string{"confirmed": "false"}, nil)
-	}
-	detect := DesktopAccountDetectRequest{Platform: request.Platform, Directory: request.Source.Directory, Store: request.Source.Store, Mode: "local"}
-	// Freeze the source actually passed to the official command. In particular,
-	// auto login targets file and must not read a fallback keyring or follow a
-	// subsequently replaced directory symlink during verification.
-	if request.Platform == "openai" {
-		directory := env["CODEX_HOME"]
-		detect.Directory = &directory
-		if detect.Store == "auto" {
-			detect.Store = "file"
-		}
-	} else if request.Source.Store == "file" {
-		directory := env["CLAUDE_CONFIG_DIR"]
-		detect.Directory = &directory
-	}
-	check = "official_source_read"
-	before, failure := o.accounts.readAccountSource(ctx, detect)
-	defer before.clear()
-	// A readable but malformed old record must not prevent the official client
-	// from replacing it. Access failures still stop here. After login, the same
-	// source must parse and pass all existing identity and revision checks; an
-	// unchanged malformed record therefore cannot be accepted as success.
-	if failure != nil && failure.Code != "source_missing" && failure.Code != "invalid_credentials" {
-		return failure
-	}
-	check = "login_maintenance_prepare"
-	if o.accounts.device != nil {
-		lease, err := o.accounts.loginProcessLease(ctx, job.operation.ID, true)
-		if err != nil {
-			return err
-		}
-		defer lease.close()
-		ctx = context.WithValue(ctx, desktopLoginProcessContextKey{}, lease)
-		o.mu.Lock()
-		job.ctx = ctx
-		o.mu.Unlock()
-	}
-	if err := o.beginLoginMaintenance(job, detect); err != nil {
+	sub, setting := accountSource(record.Platform, found, r.egress.ConnectProxy)
+	if err := sub.validate(); err != nil {
+		undo()
 		return err
 	}
-	p, release, err := o.accounts.acquire(ctx, request.Platform)
-	if err != nil {
+	sub.useStateDirectory(filepath.Dir(r.configPath))
+	if err := addEgressSource(ctx, defaultEgressPath(r.configPath), record.Platform, setting); err != nil {
+		undo()
 		return err
 	}
-	p.snapshot.Revision++
-	o.mu.Lock()
-	job.operation.State = "running"
-	job.operation.Revision = p.snapshot.Revision
-	p.snapshot.Operation = operationPointer(copyDesktopOperation(job.operation))
-	o.mu.Unlock()
-	release()
-	command := o.command(program, args...)
-	command.Env = desktopAuthorizationEnvironment(command.Env, env)
-	command.Stdin = nil
-	command.Stdout = io.Discard
-	command.Stderr = io.Discard
-	if request.Platform == "openai" {
-		// The bounded parser retains only a complete validated authorization URL.
-		// It never forwards official output into errors, logs or the journal.
-		output := newDesktopLoginOutput(func(link string) { o.acceptLoginLink(job.operation.ID, link) })
-		command.Stderr = output
-		defer output.Close()
-	}
-	check = "official_process"
-	run := runDesktopAuthorization
-	if request.Platform == "claude" {
-		run = o.interact
-	}
-	if err := run(ctx, command); err != nil {
-		o.setLoginPhase(job, "cleaning_up")
-		return desktopAuthorizationFailure(request.Platform, "authorization_process_failed", check, "official login process failed: "+err.Error(), nil, err)
-	}
-	o.setLoginPhase(job, "verifying")
-	if err := ctx.Err(); err != nil {
+	records[i].Source, records[i].Email, records[i].Plan, records[i].Fingerprint = accountSourceOAuth, credential.email, credential.plan, credential.fingerprint
+	if err := writeAccounts(r.configPath, records); err != nil {
 		return err
 	}
-	check = "official_source_recheck"
-	after, failed := o.accounts.readAccountSource(ctx, detect)
-	defer after.clear()
-	if failed != nil {
-		return failed
-	}
-	if !sameDesktopAuthorizationSource(after.source, DesktopAccountSource{Directory: detect.Directory, Store: detect.Store}) {
-		return desktopAuthorizationFailure(request.Platform, "authorization_namespace_mismatch", "official_namespace", "official login source namespace differs from the started command; detect the intended source again", map[string]string{"source_revision_match": "false"}, nil)
-	}
-	if failure == nil && before.revision == after.revision {
-		return desktopAuthorizationFailure(request.Platform, "authorization_source_unchanged", "official_source_revision", "official login exited successfully but selected source revision is unchanged; recheck official account before retrying", map[string]string{"source_revision_match": "true"}, nil)
-	}
-	fingerprint, err := o.accounts.selectionSource(ctx, request.Platform, desktopPendingOperation{Source: after.source, CredentialRevision: after.revision})
-	if err != nil {
-		return err
-	}
-	p, release, err = o.accounts.acquire(ctx, request.Platform)
-	if err != nil {
-		return err
-	}
-	defer release()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	defer func() {
-		if resultErr != nil {
-			p.snapshot.Candidate = DesktopAccountCandidate{State: "not_checked"}
-			p.source = nil
-			p.credentialRevision = ""
-			p.official = nil
-		}
-	}()
-	snapshot, err := o.accounts.detectAccountLocked(ctx, p, detect)
-	if err != nil {
-		return err
-	}
-	if p.credentialRevision != after.revision || p.source == nil || !sameDesktopAuthorizationSource(*p.source, after.source) {
-		return desktopAuthorizationFailure(request.Platform, "source_changed", "official_source_recheck", "official login source changed during final verification; detect the current account again", map[string]string{"source_revision_match": "false"}, nil)
-	}
-	if snapshot.Candidate.Reference == nil {
-		return desktopAuthorizationFailure(request.Platform, "authorization_candidate_unconfirmed", "official_source_recheck", fmt.Sprintf("official login source recheck did not produce a selectable candidate: state=%s", snapshot.Candidate.State), map[string]string{"confirmed": "false"}, nil)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	// Claude's fingerprint comes from the verified profile, not its token structure.
-	if request.Platform == "claude" {
-		p.snapshot.Candidate.Fingerprint = accountString(fingerprint)
-		p.snapshot.Candidate.IdentityVerified = true
-	}
+	// The source restarts on the new sign-in, which may live elsewhere now.
+	r.egress.sources().remove(sourceName(record.Platform))
+	r.startSources(record.Platform, sub)
+	slog.Info("account signed in again", "module", "accounts", "platform", record.Platform, "previous_source", record.Source, "email", maskEmail(credential.email))
+	r.status.publish(controlEvent{Name: "accounts", Data: map[string]string{"signed_in": id}})
 	return nil
 }
-func operationPointer(op DesktopOperation) *DesktopOperation { return &op }
 
-// Keep the machine cause and safe process chain together. Official output and
-// executable paths are excluded by the existing supervisor/probe boundary.
-func desktopAuthorizationFailure(platform, code, check, message string, evidence map[string]string, cause error) error {
-	failure := accountFailure(platform, code, check, message)
-	for key, value := range evidence {
-		failure.Evidence[key] = value
-	}
-	if cause != nil {
-		return errors.Join(failure, cause)
-	}
-	return failure
-}
-func (o *DesktopAuthorizer) finish(job *desktopAuthorization, err error) {
-	p, release, _ := o.accounts.acquire(context.Background(), job.request.Platform)
-	defer release()
-	o.accounts.lifecycleMu.Lock()
-	defer o.accounts.lifecycleMu.Unlock()
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	job.loginLink = ""
-	job.phase = "finished"
-	if job.processCleanupErr != nil {
-		job.phase = "cleaning_up"
-	}
-	p.working = false
-	delete(o.accounts.activeActions, job.request.Platform)
-	p.snapshot.Revision++
-	job.operation.Revision = p.snapshot.Revision
-	if job.maintenance != nil {
-		job.operation = copyDesktopOperation(job.maintenance.Public.Operation)
-		job.operation.Revision = p.snapshot.Revision
-		job.maintenance.Public.Operation = copyDesktopOperation(job.operation)
-		p.snapshot.LoginMaintenance = copyDesktopLoginMaintenance(job.maintenance.Public)
-		p.snapshot.Operation = operationPointer(copyDesktopOperation(job.operation))
+// refreshAccountIdentity keeps an account's record in step with the sign-in
+// it was given again: the same account, whose plan may have changed.
+func (r *desktopRunner) refreshAccountIdentity(id string, credential antigravityCredential) {
+	r.accountsMu.Lock()
+	defer r.accountsMu.Unlock()
+	records, err := readAccounts(r.configPath)
+	if err != nil {
 		return
 	}
-	job.operation.State = "succeeded"
-	if job.ctx.Err() != nil && !errors.Is(err, job.ctx.Err()) {
-		code := "authorization_cancelled"
-		if errors.Is(job.ctx.Err(), context.DeadlineExceeded) {
-			code = "authorization_timeout"
+	for i := range records {
+		if records[i].ID == id {
+			records[i].Email, records[i].Plan, records[i].Fingerprint = credential.Email, credential.Plan, credential.fingerprint()
 		}
-		cause := errors.Join(job.ctx.Err(), err)
-		err = desktopAuthorizationFailure(job.request.Platform, code, "official_source_recheck", cause.Error(), map[string]string{"confirmed": "false"}, cause)
 	}
+	if err := writeAccounts(r.configPath, records); err == nil {
+		r.status.publish(controlEvent{Name: "accounts", Data: map[string]string{"signed_in": id}})
+	}
+}
+
+// authorization returns the sign-in id of platform, the latest one only.
+func (r *desktopRunner) authorization(platform, id string) (*authorizeRun, error) {
+	if r.authorizing == nil || r.authorizing.status.ID != id || r.authorizing.status.Platform != platform {
+		return nil, refuse(http.StatusNotFound, "not_found", "no such authorization; start a new one")
+	}
+	return r.authorizing, nil
+}
+
+func (r *desktopRunner) authorizeStatus(platform, id string) (authorization, error) {
+	r.authMu.Lock()
+	defer r.authMu.Unlock()
+	run, err := r.authorization(platform, id)
 	if err != nil {
-		job.operation.State = "failed"
-		if errors.Is(err, context.Canceled) {
-			job.operation.State = "cancelled"
-		}
-		var failure *DesktopAccountError
-		if errors.As(err, &failure) {
-			job.operation.Error = failure
-		} else {
-			job.operation.Error = accountFailure(job.request.Platform, "authorization_unconfirmed", "official_login", err.Error())
-		}
-		// A cancellation cannot confirm a late result. Official changes may already
-		// exist, so require an explicit new detection without selecting anything.
-		if job.maintenance == nil {
-			p.snapshot.Candidate = DesktopAccountCandidate{State: "not_checked"}
-			p.source = nil
-			p.credentialRevision = ""
-		}
+		return authorization{}, err
 	}
-	p.snapshot.Operation = operationPointer(copyDesktopOperation(job.operation))
-}
-func (o *DesktopAuthorizer) probe(ctx context.Context, program string, env map[string]string, args ...string) (string, error) {
-	live, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	command := o.command(program, args...)
-	command.Env = desktopAuthorizationEnvironment(command.Env, env)
-	var output credentialBuffer
-	defer clear(output.Bytes())
-	command.Stdout = &output
-	command.Stderr = io.Discard
-	if err := runDesktopAuthorization(live, command); err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(output.String()), nil
+	return run.status, nil
 }
 
-var desktopCodexVersion = regexp.MustCompile(`^codex-cli 0\.(162|163)\.\d+$`)
-var desktopClaudeVersion = regexp.MustCompile(`^2\.1\.(\d+) \(Claude Code\)$`)
-
-func desktopAuthorizationVersion(platform, value string) bool {
-	if platform == "openai" {
-		return desktopCodexVersion.MatchString(value)
+// carryAuthorize takes the address the person copied from the browser, or
+// the code alone, for a sign-in whose browser did not come back.
+func (r *desktopRunner) carryAuthorize(ctx context.Context, platform, id, text string) (authorization, error) {
+	r.authMu.Lock()
+	run, err := r.authorization(platform, id)
+	if err == nil && run.status.Status != authorizePending {
+		err = refuse(http.StatusConflict, "authorize_finished", "this authorization has already ended")
 	}
-	match := desktopClaudeVersion.FindStringSubmatch(value)
-	if len(match) != 2 {
-		return false
-	}
-	patch, err := strconv.Atoi(match[1])
-	return err == nil && patch >= 153
-}
-func desktopAuthorizationArgs(request DesktopAuthorizeRequest, goos string) ([]string, map[string]string, error) {
-	env := map[string]string{}
-	if request.Platform == "openai" {
-		directory, err := desktopCodexHome(request.Source.Directory)
-		if err != nil {
-			return nil, nil, err
-		}
-		if err := validateDesktopAccountDirectory(&directory); err != nil {
-			return nil, nil, err
-		}
-		if canonical, err := filepath.EvalSymlinks(directory); err == nil {
-			directory = canonical
-		}
-		store := request.Source.Store
-		if store == "auto" {
-			store = "file"
-		}
-		if store == "keyring" && goos != "darwin" {
-			return nil, nil, accountFailure(request.Platform, "unsupported_store", "official_namespace", fmt.Sprintf("official Codex keyring source unsupported on OS=%s", goos))
-		}
-		env["CODEX_HOME"] = directory
-		return []string{"login", "-c", "cli_auth_credentials_store=\"" + store + "\""}, env, nil
-	}
-	expected := "file"
-	if goos == "darwin" {
-		expected = "keychain"
-	}
-	if request.Source.Store != expected {
-		return nil, nil, accountFailure(request.Platform, "authorization_namespace_mismatch", "official_namespace", fmt.Sprintf("official Claude login namespace mismatch: selected_store=%s required_store=%s OS=%s", request.Source.Store, expected, goos))
-	}
-	if expected == "file" {
-		directory := resolveClaudeKeychain(request.Source.Directory).directory
-		if err := validateDesktopAccountDirectory(&directory); err != nil {
-			return nil, nil, err
-		}
-		if canonical, err := filepath.EvalSymlinks(directory); err == nil {
-			directory = canonical
-		}
-		env["CLAUDE_CONFIG_DIR"] = directory
-		env["CLAUDE_SECURESTORAGE_CONFIG_DIR"] = directory
-	} else if request.Source.Directory != nil {
-		env["CLAUDE_CONFIG_DIR"] = *request.Source.Directory
-		env["CLAUDE_SECURESTORAGE_CONFIG_DIR"] = *request.Source.Directory
-	}
-	return []string{"auth", "login", "--claudeai"}, env, nil
-}
-func desktopAuthorizationEnvironment(inherited []string, overrides map[string]string) []string {
-	if inherited == nil {
-		inherited = os.Environ()
-	}
-	result := make([]string, 0, len(inherited)+len(overrides))
-	for _, entry := range inherited {
-		key, _, _ := strings.Cut(entry, "=")
-		if _, ok := overrides[key]; ok {
-			continue
-		}
-		switch key {
-		case "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN":
-			continue
-		}
-		result = append(result, entry)
-	}
-	for key, value := range overrides {
-		result = append(result, key+"="+value)
-	}
-	return result
-}
-func desktopOfficialExecutable(platform string) (string, error) {
-	name := "codex"
-	if platform == "claude" {
-		name = "claude"
-	}
-	home, err := os.UserHomeDir()
+	r.authMu.Unlock()
 	if err != nil {
-		return "", fmt.Errorf("official executable home lookup failed: %w", err)
+		return authorization{}, err
 	}
-	suffix := ""
-	if runtime.GOOS == "windows" {
-		suffix = ".exe"
+	reply := make(chan error, 1)
+	select {
+	case run.carried <- carriedReply{text: text, reply: reply}:
+	case <-ctx.Done():
+		return authorization{}, ctx.Err()
+	case <-time.After(5 * time.Second):
+		return authorization{}, refuse(http.StatusConflict, "authorize_finished", "this authorization is no longer waiting")
 	}
-	candidates := []string{filepath.Join(home, ".local", "bin", name+suffix), filepath.Join("/opt/homebrew/bin", name), filepath.Join("/usr/local/bin", name)}
-	if found, err := exec.LookPath(name); err == nil {
-		candidates = append(candidates, found)
+	if err := <-reply; err != nil {
+		problem := problemOf(err)
+		return authorization{}, &accountError{status: http.StatusUnprocessableEntity, problem: *problem}
 	}
-	for _, candidate := range candidates {
-		if !filepath.IsAbs(candidate) {
-			continue
-		}
-		path, err := filepath.EvalSymlinks(candidate)
-		if err != nil {
-			continue
-		}
-		info, err := os.Stat(path)
-		if err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		if runtime.GOOS != "windows" && (info.Mode().Perm()&0022 != 0 || info.Mode().Perm()&0111 == 0) {
-			continue
-		}
-		if runtime.GOOS == "windows" && !strings.EqualFold(filepath.Ext(path), ".exe") {
-			continue
-		}
-		return path, nil
-	}
-	return "", fmt.Errorf("official %s executable missing from supported install paths and PATH; install the official CLI first", name)
+	return r.authorizeStatus(platform, id)
 }
 
-func sameDesktopAuthorizationSource(a, b DesktopAccountSource) bool {
-	if a.Store != b.Store || (a.Directory == nil) != (b.Directory == nil) {
-		return false
+// cancelAuthorize ends a pending sign-in and stops listening for the browser.
+func (r *desktopRunner) cancelAuthorize(platform, id string) (authorization, error) {
+	r.authMu.Lock()
+	run, err := r.authorization(platform, id)
+	if err == nil && run.status.Status == authorizePending {
+		run.cancelled = true
+		run.cancel()
 	}
-	return a.Directory == nil || *a.Directory == *b.Directory
-}
-
-// PathError and exec.Error include complete local paths; keep only their cause.
-func desktopAuthorizationProcessError(check string, err error) error {
-	var path *os.PathError
-	if errors.As(err, &path) {
-		err = path.Err
+	r.authMu.Unlock()
+	if err != nil {
+		return authorization{}, err
 	}
-	var start *exec.Error
-	if errors.As(err, &start) {
-		err = start.Err
+	// The sign-in ends by itself once cancelled; wait briefly so the answer
+	// says it did.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		status, _ := r.authorizeStatus(platform, id)
+		if status.Status != authorizePending {
+			return status, nil
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	return fmt.Errorf("%s: %w", check, err)
-}
-func desktopAuthorizationExit(err error) error {
-	if err == nil {
-		return nil
-	}
-	var exited *exec.ExitError
-	if errors.As(err, &exited) {
-		return fmt.Errorf("official process exited: exit_code=%d", exited.ExitCode())
-	}
-	return desktopAuthorizationProcessError("wait official process", err)
+	return r.authorizeStatus(platform, id)
 }

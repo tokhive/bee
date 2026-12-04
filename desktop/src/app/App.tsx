@@ -1,198 +1,143 @@
-import { LifecycleControls } from '../features/lifecycle/LifecycleControls';
-import { preferenceScope, defaultHive } from '../features/settings/preferences';
-import { t, useLanguage } from '../i18n/index';
-import { SettingsPage } from '../features/settings/SettingsPage';
-import { DiagnosticsPage } from '../features/diagnostics/DiagnosticsPage';
-import { useDemoNotifications } from '../features/settings/notifications';
-import { useEffect, useRef, useState } from 'react';
-import { OverviewPage } from '../features/overview/OverviewPage';
-import { EarningsPage } from '../features/earnings/EarningsPage';
-import { AccountsPage } from '../features/accounts/AccountsPage';
-import { OnboardingPage } from '../features/onboarding/OnboardingPage';
-import type { BeeClient, DesktopCommand, Page } from '../client/types';
-import { useBee } from '../client/useBee';
-import { debugToolsEnabled, scenes } from '../client/scenes';
-import type { BridgeStatus, SystemBridge } from '../system/bridge';
-import { AppShell } from '../components/AppShell';
-import { StatusView } from '../components/StatusView';
-import { DetailSheet } from '../components/DetailSheet';
+import * as React from "react";
+import type { Shell } from "../lib/bee";
+import { NavContext, type Nav, type Screen } from "./nav";
+import { AppProvider, useApp } from "./context";
+import { Banner, Sidebar, Toast } from "./chrome";
+import { QuitDialog } from "./QuitDialog";
+import { Welcome, Bind, Wait, Done } from "../screens/Onboarding";
+import { Dashboard } from "../screens/Dashboard";
+import { Home } from "../screens/Home";
+import { Logs } from "../screens/Logs";
+import { AddAccount, AddDialog } from "../screens/AddAccount";
+import { SettingsPage } from "../screens/Settings";
+import { BeeGlyph } from "../components/ui/bits";
+import { applyTheme } from "../lib/theme";
 
-export function App({
-  client,
-  systemBridge,
-  initialError,
-  demoMode = false,
-}: {
-  client: BeeClient;
-  systemBridge: SystemBridge;
-  initialError?: string;
-  demoMode?: boolean;
-}) {
-  const data = useBee(client);
-  const notifications = useDemoNotifications(data.status === 'ready' ? data.snapshot : undefined);
-  const [page, setPage] = useState<Page>('overview');
-  const [message, setMessage] = useState('');
-  const [busy, setBusy] = useState(false);
-  const dispatching = useRef(false);
-  const [native, setNative] = useState<BridgeStatus>({ state: 'starting' });
-  useEffect(() => {
-    let active = true;
-    let updated = false;
-    let dispose: (() => void) | undefined;
-    const failed = (cause: unknown) => {
-      if (active)
-        setNative({
-          state: 'failed',
-          error: {
-            code: 'NATIVE_STATUS_FAILED',
-            message: `读取原生管理状态失败：${String(cause)}`,
-          },
-        });
-    };
-    void systemBridge
-      .onStatus((status) => {
-        updated = true;
-        if (active) setNative(status);
-      })
-      .then((off) => {
-        if (active) dispose = off;
-        else off();
-      }, failed);
-    void systemBridge.status().then((status) => {
-      if (active && !updated) setNative(status);
-    }, failed);
-    return () => {
-      active = false;
-      dispose?.();
-    };
-  }, [systemBridge]);
-  const dispatch = async (command: DesktopCommand) => {
-    if (dispatching.current) return;
-    dispatching.current = true;
-    setBusy(true);
-    setMessage('正在处理演示操作…');
-    try {
-      const result = await client.dispatch(command);
-      if (command.type === 'changeHive' && result.kind === 'confirmed') setPage('overview');
-      setMessage(
-        result.kind === 'failed' ? `${result.error.code}：${result.error.message}` : result.message,
-      );
-    } catch (cause) {
-      setMessage(`执行 ${command.type} 失败：${String(cause)}`);
-    } finally {
-      dispatching.current = false;
-      setBusy(false);
-    }
-  };
-  const snapshot = data.status === 'ready' ? data.snapshot : undefined;
-  useLanguage(snapshot?.preferences.value?.language ?? 'system');
-  useEffect(() => {
-    document.documentElement.dataset.theme = snapshot?.preferences.value?.theme ?? 'system';
-  }, [snapshot?.preferences.value?.theme]);
-  const bound = snapshot?.binding.status === 'ready' && snapshot.binding.value.state === 'bound';
-  const debug =
-    debugToolsEnabled && snapshot?.mode === 'demo' ? (
-      <label className="scene-control">{t("演示场景")}<select
-          aria-label={t("演示场景")}
-          value={new URLSearchParams(location.search).get('scene') || 'ready'}
-          onChange={(event) => {
-            const url = new URL(location.href);
-            url.searchParams.set('scene', event.target.value);
-            location.assign(url.href);
-          }}
-        >
-          {scenes.map((scene) => (
-            <option key={scene}>{t(scene)}</option>
-          ))}
-        </select>
-      </label>
-    ) : undefined;
+export function App({ shell }: { shell: Shell }) {
   return (
-    <AppShell
-      page={page}
-      onNavigate={setPage}
-      demo={demoMode || snapshot?.mode === 'demo'}
-      debug={debug}
-    >
-      {initialError ? (
-        <StatusView kind="error" title={t("无法载入演示场景")}>
-          {t(initialError)}
-        </StatusView>
-      ) : data.status === 'loading' ? (
-        <StatusView kind="loading" title={t("正在读取 Bee…")} />
-      ) : data.status === 'error' ? (
-        <StatusView kind="error" title={t("读取失败")}>
-          {t(data.message)}
-        </StatusView>
-      ) : snapshot?.mode === 'unavailable' ? (
-        <StatusView kind="unavailable" title={t("业务服务未接通")}>
-          {t(snapshot.connection.status === 'error'
-            ? snapshot.connection.error.message
-            : '等待真实业务适配器接入。')}
-        </StatusView>
-      ) : (
-        snapshot && (
-          <>
-            {page === 'overview' && (
-              <>
-                {!snapshot.binding.value?.onboardingComplete && (
-                  <OnboardingPage snapshot={snapshot} busy={busy} dispatch={dispatch} />
-                )}
-                <OverviewPage
-                  snapshot={snapshot}
-                  busy={busy}
-                  dispatch={dispatch}
-                  onDiagnostics={() => setPage('diagnostics')}
-                  onAccounts={() => setPage('accounts')}
-                />
-                <div className="bottomline">
-                  <span>{t("当前任务：")}{t(snapshot.tasks.status === 'ready' && snapshot.tasks.value.kind === 'known'
-                      ? snapshot.tasks.value.count
-                      : '未知')}
-                  </span>
-                  <DetailSheet
-                    trigger={<button className="quiet">{t("查看连接详情")}</button>}
-                    title={t("连接详情")}
-                    description={t("业务演示与原生管理进程独立。")}
-                  >
-                    <dl>
-                      <dt>{t("业务连接")}</dt>
-                      <dd>{snapshot.connection.value?.endpointLabel === 'Hive 演示连接' ? t('Hive 演示连接') : snapshot.connection.value?.endpointLabel ?? t('未知')}</dd>
-                      <dt>{t("原生管理进程")}</dt>
-                      <dd>{native.state}</dd>
-                      {native.error && (
-                        <>
-                          <dt>{t("原生检查结果")}</dt>
-                          <dd>
-                            {t(native.error.code)}：{t(native.error.message)}
-                          </dd>
-                        </>
-                      )}
-                      <dt>{t("真实贡献")}</dt>
-                      <dd>{t("未由演示操作启动")}</dd>
-                    </dl>
-                  </DetailSheet>
-                </div>
-              </>
-            )}
-            {(page === 'accounts' || page === 'earnings') && !bound && (
-              <StatusView kind="empty" title={t("请先完成 Hive 登录与设备绑定")}>{t("请回到概览继续首次接入。")}</StatusView>
-            )}
-            {page === 'accounts' && bound && (
-              <AccountsPage snapshot={snapshot} busy={busy} dispatch={dispatch} />
-            )}
-            {page === 'earnings' && bound && <EarningsPage snapshot={snapshot} client={client} />}
-            {page === 'diagnostics' && <DiagnosticsPage snapshot={snapshot} client={client} />}
-            {page === 'settings' && <SettingsPage key={JSON.stringify(preferenceScope(snapshot.preferences.value?.hiveAddress ?? defaultHive, snapshot.binding.status === 'ready' ? snapshot.binding.value : undefined))} snapshot={snapshot} busy={busy} dispatch={dispatch} checkNotifications={notifications.check} notifications={notifications.messages} />}
-          </>
-        )
-      )}
-      {snapshot?.mode === 'demo' && <LifecycleControls client={client} snapshot={snapshot} />}
-      {message && (
-        <p className="operation-message" role="status">
-          {t(message)}
-        </p>
-      )}
-    </AppShell>
+    <AppProvider shell={shell}>
+      <Window />
+    </AppProvider>
   );
+}
+
+function Window() {
+  const { snapshot, t, toastText, explanationsReady, settings, shell } = useApp();
+  const [screen, setScreen] = React.useState<Screen>({ name: "dashboard" });
+  // The page the add-account dialog opens over, and returns to.
+  const [behind, setBehind] = React.useState<Screen>({ name: "dashboard" });
+  const [onboarding, setOnboarding] = React.useState(false);
+  const binding = snapshot?.overview?.binding;
+  const mainRef = React.useRef<HTMLElement>(null);
+
+  React.useEffect(() => {
+    if (settings) applyTheme(settings.theme);
+  }, [settings]);
+
+  // A new page moves keyboard focus to its heading, unless one of its
+  // controls already took it.
+  React.useEffect(() => {
+    const main = mainRef.current;
+    if (!main || main.contains(document.activeElement)) return;
+    main.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
+  }, [screen]);
+
+  // An unlinked desktop Bee starts the guided setup; a linked one goes home.
+  React.useEffect(() => {
+    if (binding === "unpaired" && !onboarding) {
+      setOnboarding(true);
+      setScreen({ name: "welcome" });
+    }
+  }, [binding, onboarding]);
+
+  // The app menu's page items (⌘1–⌘4, ⌘,) and the tray's open a page, outside the setup.
+  React.useEffect(
+    () =>
+      shell.onMenu((action) => {
+        if (action === "refresh" || onboarding) return;
+        go(action === "add" ? { name: "add", step: "platform" } : ({ name: action } as Screen));
+      }),
+    [shell, onboarding, screen],
+  );
+
+  function go(next: Screen) {
+    if (next.name === "add" && screen.name !== "add") setBehind(screen);
+    setScreen(next);
+  }
+
+  const nav: Nav = {
+    screen,
+    behind,
+    go,
+    onboarding,
+    finishOnboarding: () => {
+      setOnboarding(false);
+      setScreen({ name: "dashboard" });
+    },
+  };
+
+  // Wait for Bee's words too, when Bee answered, so no card shows a general
+  // sentence before its own.
+  if (!snapshot || (snapshot.service === "starting" && !snapshot.overview) || (snapshot.overview && !explanationsReady)) {
+    return (
+      <main data-tauri-drag-region className="flex h-full flex-col items-center justify-center gap-3 text-muted">
+        <BeeGlyph size={44} />
+        <div>
+          <span className="spinner mr-1.5" aria-hidden="true" />
+          {t.loading}
+        </div>
+      </main>
+    );
+  }
+
+  const flow = screen.name === "welcome" || screen.name === "bind" || screen.name === "wait" || screen.name === "done" || (screen.name === "add" && onboarding);
+  // Outside the setup, adding an account is a dialog over the page it opened from.
+  const adding = screen.name === "add" && !onboarding ? screen : null;
+  return (
+    <NavContext.Provider value={nav}>
+      <div className="relative flex h-full bg-page">
+        {flow ? (
+          <main ref={mainRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {/* Room for the window's traffic lights; dragging here moves the window. */}
+            <div data-tauri-drag-region className="h-11 flex-none" />
+            {renderScreen(screen)}
+          </main>
+        ) : (
+          <>
+            <Sidebar />
+            <main ref={mainRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
+              <Banner />
+              {renderScreen(adding ? behind : screen)}
+            </main>
+            <AddDialog screen={adding} onClose={() => setScreen(behind)} />
+          </>
+        )}
+        <QuitDialog />
+        <Toast text={toastText} />
+      </div>
+    </NavContext.Provider>
+  );
+}
+
+function renderScreen(screen: Screen) {
+  switch (screen.name) {
+    case "welcome":
+      return <Welcome />;
+    case "bind":
+      return <Bind mode={screen.mode} />;
+    case "wait":
+      return <Wait mode={screen.mode} hive={screen.hive} accounts={screen.accounts} />;
+    case "done":
+      return <Done />;
+    case "settings":
+      return <SettingsPage />;
+    case "logs":
+      return <Logs />;
+    case "accounts":
+      return <Home />;
+    case "add":
+      return <AddAccount key={screen.again?.id ?? screen.replacing?.id ?? "add"} initialStep={screen.step} platform={screen.platform} replacing={screen.replacing} again={screen.again} />;
+    default:
+      return <Dashboard />;
+  }
 }

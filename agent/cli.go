@@ -48,12 +48,6 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 
 func run(ctx context.Context, args []string, out io.Writer) error {
 	command := args[0]
-	if command == "desktop-login-terminal" {
-		return desktopLoginTerminal(ctx, args[1:], os.Stdin, out)
-	}
-	if command == "desktop-login-supervisor" {
-		return desktopLoginSupervisor(ctx, args[1:])
-	}
 	if command == "install-handoff" {
 		return installHandoff(ctx, args[1:], out)
 	}
@@ -75,8 +69,17 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if command == "claude-status" {
 		return claudeStatus(ctx, args[1:], out)
 	}
+	if command == "antigravity-login" {
+		return antigravityLoginCommand(ctx, args[1:], out)
+	}
+	if command == "antigravity-status" {
+		return antigravityStatusCommand(ctx, args[1:], out)
+	}
 	if command == "doctor" {
 		return doctor(ctx, args[1:], out)
+	}
+	if command == "review" {
+		return reviewCommand(ctx, args[1:], out)
 	}
 	if command == "setup" {
 		return setup(ctx, args[1:], out)
@@ -94,13 +97,17 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	var platform string
 	var fingerprint string
 	if control || accountCommand {
-		flags.StringVar(&platform, "platform", "", "supply platform: openai or claude")
+		flags.StringVar(&platform, "platform", "", "supply platform: openai, claude or google")
 	}
 	if command == "confirm-account" {
 		flags.StringVar(&fingerprint, "account-fingerprint", "", "full account fingerprint to confirm")
 	}
+	desktop := false
+	stopWithParent := false
 	if command == "run" {
 		flags.StringVar(&egressPath, "egress-config", "", "encrypted egress configuration file")
+		flags.BoolVar(&desktop, "desktop", false, "run for the desktop app: start unpaired, pair through the local control interface and keep running when the device is replaced")
+		flags.BoolVar(&stopWithParent, "stop-with-parent", false, "stop when the standard input closes, which is how a parent that started Bee for its own use, such as the desktop app, ends it when the parent itself goes away")
 	}
 	if command == "login" {
 		flags.StringVar(&origin, "hive", "", "Hive address (default "+DefaultHive+")")
@@ -112,8 +119,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if flags.NArg() != 0 {
 		return errors.New("unexpected arguments")
 	}
-	if (control || accountCommand) && platform != "openai" && platform != "claude" {
-		return errors.New("--platform must specify openai or claude")
+	if (control || accountCommand) && !supplyPlatform(platform) {
+		return errors.New("--platform must specify openai, claude or google")
 	}
 	if *configPath == "" {
 		directory, err := os.UserConfigDir()
@@ -122,12 +129,21 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		}
 		*configPath = filepath.Join(directory, "tokhive", "bee.json")
 	}
+	if stopWithParent {
+		var stop context.CancelFunc
+		ctx, stop = context.WithCancel(ctx)
+		defer stop()
+		go stopWhenClosed(os.Stdin, stop)
+	}
 	if command == "login" || command == "run" {
 		unlock, err := lockState(*configPath)
 		if err != nil {
 			return err
 		}
 		defer unlock()
+	}
+	if command == "run" && desktop {
+		return runDesktop(ctx, *configPath, egressPath, out)
 	}
 	state, err := readState(*configPath)
 	if err != nil {
@@ -202,6 +218,10 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			code, summary, fix, _ := Coded(fail("BEE-SETUP-NEEDED", ""))
 			notify(console, slog.LevelWarn, "connect", summary, "code", code, "fix", fix)
 		}
+		status := newRunStatus()
+		status.setDevice(state, bindingPaired)
+		ctx = withRunStatus(ctx, status)
+		defer serveControl(*configPath, egress, status, nil, console)()
 		return runWithTelemetry(ctx, func(live context.Context) error { return connect(live, state, egress, console) })
 	}
 	return status(ctx, client, *configPath, state, out)

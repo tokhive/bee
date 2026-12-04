@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
-  "identifier": "main",
-  "description": "P0 最小本地窗口；不授予 Shell、文件或远程页面能力",
+  "identifier": "default",
+  "description": "What the main window may do: listen for Bee's state, call the app's own commands, choose a credential file to import, open web links, read dropped files' paths and move the window by its title areas.",
   "windows": ["main"],
-  "permissions": ["dialog:allow-open", "core:event:allow-listen", "core:event:allow-unlisten"]
+  "permissions": ["core:default", "core:window:allow-start-dragging", "dialog:allow-open", "opener:default"]
 }

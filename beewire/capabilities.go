@@ -44,6 +44,14 @@ type Capabilities struct {
 	// can still be drawn on, an exhausted quota window does not stop the
 	// account being scheduled.
 	Credits *Credits `json:"credits,omitempty"`
+
+	// ThinkingLevels, for a Google account, names the thinking levels the
+	// upstream lists each model under: the model gemini-4-argon with levels
+	// low and high is listed as gemini-4-argon-low and gemini-4-argon-high.
+	// It comes from the listing's own declaration (supportedThinkingLevels),
+	// so a level Hive has no name for is still found. A report without it is
+	// read by the level names Hive knows.
+	ThinkingLevels map[string][]string `json:"thinking_levels,omitempty"`
 }
 
 // Credits is what the usage report says about an account's paid balance.
@@ -81,6 +89,34 @@ func (r CapabilityReport) MarshalJSON() ([]byte, error) {
 
 var capabilityModelID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$`)
 
+// thinkingSuffix is a thinking level as an upstream names it in a model ID.
+var thinkingSuffix = regexp.MustCompile(`^[a-z0-9]{1,16}$`)
+
+// validThinkingLevels checks a report's thinking levels: a ready Google
+// report only, at most one entry per listed model, each level a short name,
+// and every model-level name among the listed models.
+func validThinkingLevels(platform, status string, levels map[string][]string, listed map[string]bool) bool {
+	if len(levels) == 0 {
+		return true
+	}
+	if platform != GooglePlatform || status != "ready" || len(levels) > maxCapabilityModels(platform) {
+		return false
+	}
+	for model, suffixes := range levels {
+		if !capabilityModelID.MatchString(model) || len(suffixes) == 0 || len(suffixes) > 8 {
+			return false
+		}
+		seen := map[string]bool{}
+		for _, suffix := range suffixes {
+			if !thinkingSuffix.MatchString(suffix) || seen[suffix] || !listed[model+"-"+suffix] {
+				return false
+			}
+			seen[suffix] = true
+		}
+	}
+	return true
+}
+
 var clientVersion = regexp.MustCompile(`^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}(-[0-9A-Za-z.]{1,32})?$`)
 
 // ValidClientVersion reports whether version is an official client release
@@ -93,9 +129,13 @@ func ValidCodexClientVersion(version string) bool { return ValidClientVersion(ve
 
 // Claude's plans follow the names Anthropic sells since 2026-10-30: Free, Pro,
 // Max (formerly Max 5x), Ultra (formerly Max 20x), Team and Enterprise.
+//
+// Google's are the tiers Antigravity reports for a personal account: no paid
+// tier, Google AI Pro and Google AI Ultra.
 var subscriptionPlans = map[string][]string{
-	"openai": {"free", "go", "plus", "pro", "prolite", "promax", "team", "business", "enterprise", "edu"},
-	"claude": {"free", "pro", "max", "ultra", "team", "enterprise"},
+	"openai":       {"free", "go", "plus", "pro", "prolite", "promax", "team", "business", "enterprise", "edu"},
+	"claude":       {"free", "pro", "max", "ultra", "team", "enterprise"},
+	GooglePlatform: {"free", "pro", "ultra"},
 }
 
 // SubscriptionPlans lists the plans a ready capability report may name for a
@@ -134,11 +174,20 @@ func (c Capabilities) Valid(now time.Time) bool {
 	return c.ValidFor("openai", now)
 }
 
+// maxCapabilityModels bounds a report's model list. Antigravity lists a model
+// once per thinking level, so a Google account names several times as many.
+func maxCapabilityModels(platform string) int {
+	if platform == GooglePlatform {
+		return 128
+	}
+	return 32
+}
+
 func (c Capabilities) ValidFor(platform string, now time.Time) bool {
-	if platform != "openai" && platform != "claude" {
+	if platform != "openai" && platform != "claude" && platform != GooglePlatform {
 		return false
 	}
-	if c.Sequence < 1 || c.ObservedAt.After(now.Add(5*time.Second)) || !now.Before(c.ObservedAt.Add(CapabilityLifetimeFor(platform))) || len(c.Models) > 32 {
+	if c.Sequence < 1 || c.ObservedAt.After(now.Add(5*time.Second)) || !now.Before(c.ObservedAt.Add(CapabilityLifetimeFor(platform))) || len(c.Models) > maxCapabilityModels(platform) {
 		return false
 	}
 	if c.ClientVersion != "" && (c.Status != "ready" || !ValidClientVersion(c.ClientVersion)) {
@@ -153,6 +202,9 @@ func (c Capabilities) ValidFor(platform string, now time.Time) bool {
 			return false
 		}
 		seen[model] = true
+	}
+	if !validThinkingLevels(platform, c.Status, c.ThinkingLevels, seen) {
+		return false
 	}
 	if c.Status == "unknown" {
 		return len(c.Windows) == 0 && len(c.Models) == 0 && c.RetryAt == nil && c.Plan == ""
@@ -174,6 +226,13 @@ func (c Capabilities) ValidFor(platform string, now time.Time) bool {
 		if c.Plan != "" && !KnownPlan(platform, c.Plan) {
 			return false
 		}
+	} else if platform == GooglePlatform {
+		// Per group, the five-hour window, the weekly one, or both: a plan
+		// without a paid tier is refreshed weekly only. The Gemini group's
+		// windows are unscoped and the Claude group's are scoped "claude".
+		if len(c.Windows) < 1 || len(c.Windows) > 4 || !KnownPlan(platform, c.Plan) || c.ClientVersion != "" {
+			return false
+		}
 	} else {
 		least := 2
 		if ClaudeWeeklyOnly(c.Plan) {
@@ -188,6 +247,7 @@ func (c Capabilities) ValidFor(platform string, now time.Time) bool {
 	}
 	windows := map[int]bool{}
 	scopes := map[string]bool{}
+	claudeWindows := map[int]bool{}
 	for _, window := range c.Windows {
 		modelScoped := platform == "claude" && (window.Scope == "sonnet" || window.Scope == "opus")
 		if (window.Seconds != 18000 && window.Seconds != 604800 && (platform != "openai" || len(c.Windows) != 1 || window.Seconds != OpenAISingleWindow(c.Plan))) || window.UsedPercent == nil || *window.UsedPercent < 0 || *window.UsedPercent > 10000 || window.ResetAt.IsZero() || !modelScoped && !window.ResetAt.After(c.ObservedAt) || window.ResetAt.After(c.ObservedAt.Add(time.Duration(window.Seconds)*time.Second+time.Minute)) {
@@ -198,6 +258,11 @@ func (c Capabilities) ValidFor(platform string, now time.Time) bool {
 				return false
 			}
 			windows[window.Seconds] = true
+		} else if platform == GooglePlatform {
+			if window.Scope != GoogleClaudeScope || claudeWindows[window.Seconds] {
+				return false
+			}
+			claudeWindows[window.Seconds] = true
 		} else {
 			if platform != "claude" || window.Seconds != 604800 || scopes[window.Scope] || window.Scope != "opus" && window.Scope != "sonnet" && window.Scope != "oauth_apps" {
 				return false
@@ -228,6 +293,11 @@ func (c Capabilities) ReasonFor(platform string, now time.Time, model string) st
 				continue
 			}
 		}
+		// A Google account meters its Gemini models and its Claude models
+		// apart: each group's windows stop only that group's models.
+		if platform == GooglePlatform && (window.Scope == GoogleClaudeScope) != (model != "" && GoogleClaudeModel(model)) {
+			continue
+		}
 		if window.UsedPercent == nil {
 			return ReasonQuotaUnknown
 		}
@@ -241,6 +311,14 @@ func (c Capabilities) ReasonFor(platform string, now time.Time, model string) st
 		}
 	}
 	if model != "" {
+		if platform == GooglePlatform {
+			// The account lists upstream names, which may carry a thinking
+			// level the catalog's name does not.
+			if AntigravityModel(c.Models, c.ThinkingLevels, model, "") != "" {
+				return ""
+			}
+			return ReasonModelUnavailable
+		}
 		for _, supported := range c.Models {
 			if supported == model {
 				return ""

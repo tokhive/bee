@@ -140,6 +140,8 @@ func diagnose(ctx context.Context, configPath, egressPath string) doctorReport {
 			report.problem("egress", "", "fail", err)
 		} else {
 			egress = cfg
+			// Where the Antigravity sign-in is read from.
+			egress.useStateDirectory(filepath.Dir(configPath))
 			platforms = configuredPlatforms(cfg)
 			report.pass("egress", "", fmt.Sprintf("%s supplies %s", egressPath, strings.Join(platforms, " and ")))
 		}
@@ -169,6 +171,8 @@ func diagnose(ctx context.Context, configPath, egressPath string) doctorReport {
 		checkPlatform(ctx, &report, state, platform, egress != nil)
 	}
 
+	checkReview(&report)
+
 	report.OK = true
 	for _, c := range report.Checks {
 		if c.Status == "fail" {
@@ -185,6 +189,9 @@ func configuredPlatforms(cfg *egressConfig) []string {
 	}
 	if cfg.Claude != nil {
 		platforms = append(platforms, "claude")
+	}
+	if cfg.Antigravity != nil {
+		platforms = append(platforms, beewire.GooglePlatform)
 	}
 	if len(platforms) == 0 {
 		// A static credential supplies through no official account.
@@ -232,6 +239,25 @@ func checkAuthorization(ctx context.Context, report *doctorReport, cfg *egressCo
 		report.pass(name, platform, fmt.Sprintf("%s, expires %s", detail, credential.ExpiresAt.Local().Format(time.RFC3339)))
 		return
 	}
+	if platform == beewire.GooglePlatform {
+		credential, err := cfg.Antigravity.store().read()
+		if err != nil {
+			report.problem(name, platform, "fail", failCause("BEE-ANTIGRAVITY-SOURCE", err))
+			return
+		}
+		problem := antigravityStoredProblem(credential)
+		switch {
+		case problem == nil:
+			report.pass(name, platform, fmt.Sprintf("Antigravity sign-in, account %s, plan %s, expires %s", shortFingerprint(credential.fingerprint()), credential.Plan, credential.ExpiresAt.Local().Format(time.RFC3339)))
+		case credential.renewable(time.Now()):
+			// Hive schedules a refresh while bee run is connected, so an
+			// expired access token is not yet a stopped supply.
+			report.problem(name, platform, "warn", problem)
+		default:
+			report.problem(name, platform, "fail", problem)
+		}
+		return
+	}
 	store, err := resolveClaudeStore(cfg.Claude.Store, cfg.Claude.ConfigDir)
 	if err != nil {
 		report.problem(name, platform, "fail", err)
@@ -259,8 +285,43 @@ func checkHive(ctx context.Context, report *doctorReport, state localState) bool
 		report.problem("hive", "", "fail", hiveProblem(err))
 		return false
 	}
-	report.pass("hive", "", fmt.Sprintf("reached %s as device %s", state.Hive, identity.ID))
+	report.pass("hive", "", fmt.Sprintf("reached %s as device %s; %s", state.Hive, identity.ID, hiveBuild(ctx, state.Hive)))
 	return true
+}
+
+// hiveBuild says which Hive build answered, from its unauthenticated liveness
+// probe. It is a note for whoever reads the report, so a probe that cannot be
+// read never fails the check: a Hive that predates the build record answers
+// without it, and that is worth saying because it is the likeliest reason a
+// newer Bee and its Hive disagree.
+func hiveBuild(ctx context.Context, origin string) string {
+	var health struct {
+		Build struct {
+			Version string `json:"version"`
+			Commit  string `json:"commit"`
+			Dirty   bool   `json:"dirty"`
+		} `json:"build"`
+	}
+	if err := call(ctx, httpClient(), origin, "/healthz", "GET", "", nil, &health); err != nil {
+		return "Hive version unavailable"
+	}
+	build := health.Build
+	if build.Commit != "" && len(build.Commit) > 12 {
+		build.Commit = build.Commit[:12]
+	}
+	version := build.Version
+	switch {
+	case version == "" && build.Commit == "":
+		return "Hive version unknown (this Hive predates version reporting)"
+	case version == "":
+		version = build.Commit
+	case build.Commit != "":
+		version += " (" + build.Commit + ")"
+	}
+	if build.Dirty {
+		version += " modified"
+	}
+	return "Hive " + version
 }
 
 // hiveProblem catalogues a failed Hive call.
@@ -314,7 +375,7 @@ func checkPlatform(ctx context.Context, report *doctorReport, state localState, 
 	report.Checks = append(report.Checks, doctorSupplyChecks(platform, supply, explained)...)
 }
 
-// doctorSupplyChecks is shared by CLI doctor and desktop diagnostics. It only
+// doctorSupplyChecks backs the supply section of bee doctor. It only
 // interprets a supplied observation; it never reads credentials or changes state.
 func doctorSupplyChecks(platform string, supply beewire.PlatformSupply, explained string) []check {
 	var report doctorReport
@@ -359,5 +420,23 @@ func printReport(out io.Writer, report doctorReport) {
 	}
 	if report.OK {
 		fmt.Fprintln(out, "\nNo problems found.")
+	}
+}
+
+// checkReview reports whether this machine can take Agent mode PR review
+// tasks with each CLI. Review tasks are optional, so a refusal is a warning,
+// not a failure.
+func checkReview(report *doctorReport) {
+	for _, r := range reviewReadinessOf() {
+		name := "review (" + r.Executor + ")"
+		switch {
+		case !r.Installed:
+		case r.Blocked != "":
+			report.add(check{Name: name, Status: "warn", Detail: "review tasks refused: " + r.Blocked, Fix: "remove the third-party setting; a third-party API cannot vouch for the model a review uses"})
+		case len(r.Warnings) > 0:
+			report.add(check{Name: name, Status: "pass", Detail: "ready; reviews ignore " + strings.Join(r.Warnings, "; ") + " and check that claude answers from Anthropic"})
+		default:
+			report.add(check{Name: name, Status: "pass", Detail: "ready at " + r.Path})
+		}
 	}
 }

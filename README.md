@@ -5,7 +5,7 @@ Bee is the provider agent of [TokHive](https://github.com/tokhive), an open mark
 Bee runs on your own machine and connects to a **Hive**, the marketplace service that matches buyers with providers. Bee does three things:
 
 - **Device identity.** You pair Bee once with your Hive account. After that it keeps an authenticated connection open and reports that it is online.
-- **Authorization upkeep.** Bee reads the login of the official client you already use (Codex for OpenAI, Claude Code for Anthropic). It never sends your tokens to Hive in plaintext. Instead it seals your access token to a Trusted Execution Environment (TEE) and reports only the sealed envelope plus account metadata: account fingerprint, expiry, model list and quota windows. Your refresh token stays in the official client's local store.
+- **Authorization upkeep.** Bee reads the login of the official client you already use (Codex for OpenAI, Claude Code for Anthropic). It never sends your tokens to Hive in plaintext. Instead it seals your access token to a Trusted Execution Environment (TEE) and reports only the sealed envelope plus account metadata: account fingerprint, expiry, model list and quota windows. Your refresh token stays in the official client's local store. Before sealing, a release build checks the TEE's hardware attestation against the images that the signed release catalog of [`tokhive/tee`](https://github.com/tokhive/tee/releases) lists as running in production. It downloads that catalog from GitHub and verifies it with the release-signing key compiled into Bee, so a TEE upgrade needs no Bee update. If the catalog can't be downloaded, Bee falls back to the images pinned at build time.
 - **Encrypted egress.** Buyer requests run inside the TEE, which opens its own TLS session to the upstream platform. Bee only relays that already-encrypted traffic to an allowlisted set of hosts. It cannot read buyer prompts or model responses.
 
 ## Requirements
@@ -75,8 +75,6 @@ path, and the sandbox has no other way to reach a model.
 
 Bee depends on the TEE client library [`github.com/tokhive/tee`](https://github.com/tokhive/tee) as an ordinary Go module, pinned in `go.mod`. You can also build with plain `go build -o bin/bee ./cmd/bee`.
 
-For the macOS desktop development App, run `make app`. It prepares dependencies and builds the native Bee, frontend, and Tauri bundle. See the [desktop build guide](desktop/README.md#一键构建-macos-app) for toolchain requirements and the output path.
-
 The examples below call `bee`; with a source build, put `bin/bee` on your `PATH` or call it as `./bin/bee`.
 
 To run the tests:
@@ -141,6 +139,7 @@ A remote Hive must be reached over HTTPS; plain HTTP is accepted only for `local
 - `bee setup` detects the official sign-ins and writes `egress.json` next to the device configuration. Running it again is safe, and is how you add or remove a platform. Use `--platform openai,claude --yes` in scripts.
   - **OpenAI:** Bee reads the Codex login from `--codex-home`, `$CODEX_HOME` or `~/.codex`, in that order. On macOS it falls back to the Keychain.
   - **Claude:** Bee reads the Claude Code login where Claude Code keeps it: the Keychain on macOS, and `~/.claude/.credentials.json` on Linux (`$CLAUDE_CONFIG_DIR/.credentials.json` if you set that variable). `--claude-config-dir` selects a non-default Claude Code configuration. On a Linux server, run `claude` once and sign in, then run `bee setup`.
+  - **Google (Antigravity):** no official client keeps this sign-in where Bee could read it, so Bee keeps its own. Run `bee antigravity-login` first: it opens Google's sign-in page in a browser, waits for it on `localhost:51121`, and stores the sign-in in `accounts/antigravity/credentials.json` beside the device configuration (mode `0600`). On a machine without a browser, or when that port is taken, use `--no-browser`: open the printed address anywhere, sign in, and paste the address the browser is sent to. `bee setup` then offers the account like the others.
 - `bee run` stays connected and serves work.
 
 ## Commands
@@ -149,17 +148,20 @@ A remote Hive must be reached over HTTPS; plain HTTP is accepted only for `local
 | --- | --- |
 | `bee` | Open the bilingual management menu in an interactive terminal; exiting leaves the background service running. |
 | `bee start [--hive URL] [--name NAME] [--yes]` | Pair, choose the subscriptions and run, skipping the steps already done. The way to start Bee. |
-| `bee status` | Show the build, the Hive, the device and whether each supplied account is taking work. |
+| `bee status` | Show the build, the Hive, the device and whether each supplied account and each official API key (`openai_api`, `claude_api`, `gemini_api`, `vertex_api`) is taking work. |
 | `bee version` | Print the version and platform of this build. `bee run` also logs it when it starts. |
 | `bee login [--hive URL] [--name NAME]` | Pair this machine with a Hive account, or resume a pairing that was interrupted. |
-| `bee setup [--platform openai,claude] [--yes]` | Detect local subscription logins and write the egress configuration. |
-| `bee run [--egress-config PATH]` | Stay connected and serve work in the foreground. Stops on SIGINT or SIGTERM. |
+| `bee setup [--platform openai,claude,google] [--yes]` | Detect local subscription logins and write the egress configuration. |
+| `bee antigravity-login [--no-browser]` | Sign in to the Google account to supply through Antigravity and store the sign-in for Bee. Run it again to replace the account or renew a sign-in Google ended. Bee also turns off Google's "use my interactions to improve products" setting for the account, so the requests it serves are not used to train Google's products; this saves the account's Antigravity user settings as empty, replacing any others, and is retried on each token refresh until Google confirms it. |
+| `bee run [--egress-config PATH] [--desktop] [--stop-with-parent]` | Stay connected and serve work in the foreground. Stops on SIGINT or SIGTERM. `--desktop` is the mode the desktop app uses; see [Local control interface](#local-control-interface). `--stop-with-parent` also stops when the standard input closes, so a parent that holds a pipe to it ends it by going away; the desktop app starts Bee this way. |
 | `bee doctor [--egress-config PATH] [--json]` | Run every check in order and report `ok`, `WARN`, `FAIL` or `skip`, each with a fix. Read-only, so it is safe to run while `bee run` is running. |
 | `bee supply-status --platform P` | Show whether Hive is currently sending work to the account on platform `P`, and why not. |
 | `bee pause` / `bee resume --platform P` | Stop or restart new work for one platform. |
+| `bee review on\|off\|status` | Take PR review tasks with this machine's Claude Code (Claude models) or Antigravity CLI (Gemini models) sign-in, or stop. Separate from supplying Claude. Reviews never use a third-party API key or endpoint: agy tasks are refused while one is configured, and claude reviews stop unless claude answers from Anthropic. |
 | `bee account-status --platform P` | Show the confirmed account and any account change waiting for confirmation. |
 | `bee confirm-account --platform P --account-fingerprint FP` | Accept a new account after you switched accounts in the official client. |
 | `bee codex-status` / `bee claude-status` | Inspect the local official login without contacting Hive. |
+| `bee antigravity-status [--verify] [--capabilities]` | Inspect the sign-in Bee keeps for Google. By default it reads the file only; `--verify` asks Google which account and tier it is, and `--capabilities` reads its Gemini and Claude models and the quota windows of each. |
 
 Every command accepts `--config PATH` to use a device configuration other than the default. `bee help` lists the commands and `bee <command> -h` shows a command's options.
 
@@ -191,6 +193,7 @@ While running, `login` and `run` hold a lock file next to the configuration, so 
 - `codex` selects the Codex login. `store` is `file`, `keyring` or `auto`. The top-level `capabilities` enables model and quota reports for OpenAI.
 - Model and quota reports go to Hive every five minutes, and sooner when Hive asks: after an upstream quota refusal's cooldown, or while a request waits on the account, Hive opens a control stream on the connection and Bee reports within a few seconds, at most once every ten. Bee announces this in its `X-Bee-Controls` connection header, and Hive asks no Bee that did not.
 - `claude` selects the Claude Code login. `store` is `keychain` (macOS) or `file`, which reads `.credentials.json` in the Claude Code configuration directory; `bee setup` picks the one Claude Code uses on your system, and Bee never falls back from one to the other. `capabilities` enables model and quota reports, which are required for taking work. With `refresh: true`, Hive may also schedule token refreshes, and Bee writes the refreshed token back to the official store. The default `false` only re-seals tokens that the official client has refreshed. `config_dir` selects a non-default Claude Code configuration.
+- `antigravity` (for example `"antigravity": {"capabilities": true}`) supplies the Google account signed in with `bee antigravity-login`. It needs both `cloudcode-pa.googleapis.com:443` and `daily-cloudcode-pa.googleapis.com:443` in `targets`: Google serves an account with a paid plan from the second and every other account from the first. Hive schedules each token refresh, and Bee makes it with the refresh token it keeps, which is sent to Google only. `capabilities` enables model and quota reports, which are required for taking work. A report covers the account's Gemini models and the Claude models Antigravity offers, each group with its own quota windows; Hive gives a Google account a Claude request only when no Claude account can take it.
 - `connect_proxy` (optional, for example `http://127.0.0.1:7890`) sends Bee's outbound connections through a local HTTP proxy.
 
 To contribute only one platform, remove the other platform's entry and its target. Pass the file with `bee run --egress-config PATH`. Without the flag, Bee uses the `egress.json` that `setup` wrote. If neither exists, Bee stays online but serves nothing and prints `BEE-SETUP-NEEDED`.
@@ -222,6 +225,40 @@ Bee reads the key file on every synchronization, seals the key for the TEE and r
 
 When upgrading, rename the old `TOKHIVE_` logging and timing variables to
 `HIVE_`; old names are no longer read. Bee-specific `BEE_` variables are unchanged.
+
+### Local control interface
+
+`bee run` serves a local control interface for the desktop app at `control/bee.sock` next to the device configuration, for example `~/Library/Application Support/tokhive/control/bee.sock`. It is HTTP + JSON on a Unix socket in a directory only the user running Bee can enter, and Bee refuses connections from any other user. It never returns a credential. On Windows it is served instead on the named pipe `\\.\pipe\tokhive-bee-<id>`, where `<id>` is the first 32 hex digits of the SHA-256 of the configuration's absolute path with ASCII letters lowercased; only the user running Bee may open it, clients on other computers are refused, and Bee does not take a pipe that someone else created first.
+
+| Request | Purpose |
+| --- | --- |
+| `GET /v1/overview` | Version, mode (`cli` or `desktop`), Hive, binding (`unpaired`, `paired`, `replaced` or `invalid`), paired device, any pairing in progress, connection state (`connecting`, `connected` or `disconnected`), the problem keeping it from connecting, and configured account sources. |
+| `GET /v1/platforms/{openai,claude,google}` | Hive's supply state with its detailed reasons, the one conclusion to show (`sharing`: `sharing`, `syncing`, `paused`, `waiting`, `action`, `restricted` or `offline`, and the reason that decided it), and the account's plan and quota windows. |
+| `PUT /v1/platforms/{openai,claude,google}/supply` | Pause or resume new work with `{"paused": true}` or `{"paused": false}`; returns what Hive confirmed. |
+| `POST /v1/pairing` | Desktop mode only: start pairing a new device credential, optionally with `{"hive": "...", "name": "..."}`; returns the code and the link to confirm it. The current device keeps running until the new one is confirmed. |
+| `GET /v1/pairing`, `DELETE /v1/pairing` | Desktop mode only: read or cancel the pairing (`pending`, `completed`, `expired`, `cancelled` or `failed`). |
+| `GET /v1/platforms/{openai,claude,google}/login` | Desktop mode only: the official client's sign-in on this machine (for `google`, the one `bee antigravity-login` stored) — whether it can be shared, its email, plan and account fingerprint, or why not (the problem may carry a bilingual `reason`, for example that the stored sign-in has an empty access token). |
+| `GET /v1/accounts` | Desktop mode only: the accounts the desktop app added. |
+| `POST /v1/accounts` | Desktop mode only: add an account with `{"platform": "openai"\|"claude", "source": "local"}` to share the official client's sign-in, or `"source": "import", "file": "/path"` to import Codex's `auth.json` or Claude Code's `.credentials.json`. `"google"` is added from the sign-in Bee keeps (`"source": "oauth"`), and an import is refused with `import_unsupported`; an OpenAI or Claude account with `"source": "oauth"` is added only by a browser sign-in below. It starts sharing at once, and a switch from the account Hive last knew is confirmed. |
+| `POST /v1/platforms/{openai,claude,google}/authorize` | Desktop mode only: start a browser sign-in to a new account, or with `{"account_id": "…"}` sign that account in again. Returns `{id, status, url, expires_at, manual, code_url}`: open `url` in a browser. Bee signs OpenAI and Claude accounts in with the public sign-in of Codex and Claude Code, and keeps the result in the account's own directory, written as the official client writes it, renewing it itself. Bee listens for the browser for 10 minutes: Google on `localhost:51121`, OpenAI on `localhost:1455` (the only address Codex registered), Claude on a free port. `manual` is true when the port is taken, and the address the browser ends on must be pasted back. For Claude, `code_url` is the same sign-in ending on Anthropic's page that shows a code to paste. Starting again ends a pending sign-in. |
+| `GET /v1/platforms/{openai,claude,google}/authorize/{id}` | Desktop mode only: `pending`, `completed` (with the account id, email, plan and fingerprint; a new account is added with `"source": "oauth"` and starts sharing, and an account signed in again keeps its id and becomes `"oauth"`), `failed` (with a `problem`, for example `BEE-OAUTH-OTHER-ACCOUNT` or `BEE-ANTIGRAVITY-OTHER-ACCOUNT` when signing in again reached another account, which leaves the account unchanged), `expired` or `cancelled`. |
+| `POST /v1/platforms/{openai,claude,google}/authorize/{id}/code` | Desktop mode only: `{"code": "…"}`, the address the browser ended on, Claude's `code#state`, or the code alone, when the browser does not come back by itself. A paste that is not this sign-in's is refused with `BEE-OAUTH-LOGIN` (Google: `BEE-ANTIGRAVITY-LOGIN`) and the sign-in keeps waiting. |
+| `DELETE /v1/platforms/{openai,claude,google}/authorize/{id}` | Desktop mode only: cancel the sign-in and stop listening. |
+| `DELETE /v1/accounts/{id}` | Desktop mode only: pause the platform in Hive, wait up to a minute for its open streams, stop the account and forget it. |
+| `POST /v1/accounts/{id}/confirm` | Desktop mode only: accept the account the official client switched to. |
+| `GET /v1/network` | The local proxy for Bee's connections to the official services, and optionally to Hive: `connect_proxy` is what Bee uses after its next start, `hive_via_proxy` whether its connections to Hive also go through it after its next start (true unless turned off; a Hive on this machine is always reached directly), `active_proxy` what it uses now, `source` is `desktop` (kept by the desktop app in `network.json` beside the device configuration), `egress` (`connect_proxy` in the egress configuration, which wins and is changed with `bee setup`) or empty, `editable`, `env_override` (the process has `HTTPS_PROXY`, which takes precedence) and `restart_required`. |
+| `PUT /v1/network` | Desktop mode only: save `{"connect_proxy": "http://127.0.0.1:7890", "hive_via_proxy": true}`, or an empty string for none; without `hive_via_proxy` the saved choice is kept. Only an unauthenticated HTTP proxy at a loopback IP address and port is accepted (`invalid_proxy`). It applies after Bee restarts. Refused with `proxy_in_egress` when the egress configuration has its own. |
+| `POST /v1/network/check` | Open one tunnel to an official host (the first egress target, `chatgpt.com:443` when there is none) through `{"connect_proxy": "…"}`, or directly when it is empty, without saving anything. `{"ok": true, "target": …}`, or `ok: false` with a `problem` of `proxy_unreachable`, `proxy_refused` or `target_unreachable`. With `"hive_via_proxy": true` and a proxy it then opens one to Hive through the same proxy and reports it as `hive` (`ok`, `target` and a `problem` of `hive_refused` or `proxy_unreachable`), unless the proxy did not answer or Hive is on this machine. |
+| `GET /v1/stats/earnings?range=today\|7d\|30d`, `GET /v1/stats/tokens?range=24h\|7d\|30d` | The dashboard's figures for the TokHive account this Bee is paired with, every Bee of the account together: earnings in all, this month, per hour or day and per kind of supply; tokens served per hour or day as input, output, cache writes and cache reads. Optional `tz` (an IANA name; this computer's zone by default) sets the hours and days. Returns `{stats, fetched_at, stale}` with `stats` as Hive answered. Bee asks Hive at most once every 30 seconds per range; when Hive cannot answer it returns the last figures with `stale: true` and the `problem`, or the problem itself when it has none. A Hive without these figures answers `BEE-STATS-UNSUPPORTED`. |
+| `GET /v1/explanations` | Every reason and error code with an English and Chinese title, cause and fix, its category and the action that fixes it, for the desktop app to show. |
+| `GET /v1/diagnostics` | A diagnostic report to attach to a support request: the overview and every `bee doctor` check, with the home directory and email addresses masked. It holds no credential. |
+| `GET /v1/events` | Server-sent events: `overview` first, then `connection`, `binding`, `pairing`, `problem`, `supply`, `accounts` and `authorize` changes. |
+
+Accounts the desktop app adds are recorded in `accounts.json` beside the device configuration (no credential, only the id, platform, source, email, plan and fingerprint) and written to `egress.json`, so `bee run` and `bee status` see them too. An imported credential file is copied into a private `accounts/<id>/` directory; Bee renews an imported Claude sign-in itself (`claude.refresh`), since no official client does.
+
+`bee run --desktop` is how the desktop app runs Bee. It starts without a device configuration and pairs through the control interface, keeps the tunnel open with no account configured, and when Hive revokes the device it keeps running and reports it instead of exiting. A confirmed pairing saves the new device configuration, keeps a private copy of the previous one in a `bee.json.backup.*` directory beside it, and reconnects as the new device.
+
+Errors are `{"error": {"code": "...", "message": "..."}}`. If the socket cannot be opened, for example because its path is longer than 103 bytes, Bee keeps running without it and logs why.
 
 ## Running as a service
 
@@ -288,13 +325,13 @@ cmd/bee/     command-line entry point
 agent/       pairing, authorization sync, egress relay, setup and doctor
 beewire/     wire types shared by Bee and Hive
 relay/       multiplexed tunnel sessions over WebSocket
+localpipe/   the Windows named pipe of the local control interface
 logx/        structured logging
 telemetry/   metrics and diagnostic timing logs
 docs/        error code reference
+desktop/     desktop app: Tauri shell, React window and a mock Bee (see desktop/README.md)
 ```
 
 ## License
 
 [MIT](LICENSE)
-
-The desktop development client supports verified device pairing, read-only OpenAI/Claude login and account observations, and shared per-platform Hive pause/resume controls. Login detection is explicit; resume does not start contribution. Account selection, account changes and removal await runtime ownership and drain/detach support. See the [account guide](docs/desktop/ai-accounts.md) and [supply guide](docs/desktop/supply-control.md) for behavior, local Mac package evidence and remaining native checks.

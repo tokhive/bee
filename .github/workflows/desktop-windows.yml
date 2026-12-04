@@ -1,0 +1,71 @@
+name: Desktop on Windows
+# Builds and tests Bee and the desktop app on Windows, and keeps an unsigned
+# installer (development version 0.0.0, whose bee talks to a software TEE) as
+# the windows-x64 artifact for trying the app. Releases are not made here.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "**.go"
+      - go.mod
+      - go.sum
+      - "desktop/**"
+      - Makefile
+      - .github/workflows/desktop-windows.yml
+  pull_request:
+    paths:
+      - "**.go"
+      - go.mod
+      - go.sum
+      - "desktop/**"
+      - Makefile
+      - .github/workflows/desktop-windows.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: desktop-windows-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+      - name: Bee builds, and its control pipe works
+        run: |
+          go build ./...
+          go vet ./localpipe ./desktop/mock-bee
+          go test ./localpipe
+      - name: Window and bundled bee
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run build
+          npm run bee:build
+      # BEE_TEST_BEE also runs the test that starts the bundled bee, reaches
+      # it over its pipe and asks it to stop.
+      - name: Shell tests, against the bundled bee
+        working-directory: desktop/src-tauri
+        run: BEE_TEST_BEE="$(pwd -W)/binaries/bee-x86_64-pc-windows-msvc.exe" cargo test -- --nocapture
+      - name: Installer (unsigned)
+        working-directory: desktop
+        run: sh scripts/package-windows.sh x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: desktop/out/windows-x64/
+          if-no-files-found: error

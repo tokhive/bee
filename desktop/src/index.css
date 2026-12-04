@@ -1,0 +1,230 @@
+@import "tailwindcss";
+
+/* TokHive colours: Graphite #141517, Paper #F2F2EE and Volt #C8F031. Volt is
+   only ever a fill (selection, primary buttons in the dark, the earnings
+   chart); on a light page it fails as text, so light text accents use a deep
+   olive. Status colours stay apart from the brand and always come with words.
+   The colour mode follows the system unless settings pick light or dark,
+   which the window stamps on <html> as data-theme. */
+:root {
+  --page: #fafaf8;
+  --card: #ffffff;
+  --side: #f2f2ee;
+  --sunken: #f2f2ee;
+  --hover: #ebebe6;
+  --line: #e4e4de;
+  --line-strong: #cfd0c9;
+  --fg: #141517;
+  --fg2: #3b3d41;
+  --muted: #66686d;
+  --faint: #9a9ca0;
+  --btn: #141517;
+  --btn-fg: #f2f2ee;
+  --btn2: #ffffff;
+  --btn2-fg: #141517;
+  --volt: #c8f031;
+  --on-volt: #141517;
+  /* The ring of a chosen option: Graphite in light, Volt in the dark. */
+  --selected: #141517;
+  --accent: #4f6b00;
+  --accent-soft: #eef8cf;
+  --focus: #2f6fd6;
+  --good: #1a7f37;
+  --good-bg: #e5f4e8;
+  --warn: #8a5a00;
+  --warn-bg: #fbf0d4;
+  --bad: #c4302b;
+  --bad-bg: #fbe7e5;
+  --info: #1f5f9e;
+  --info-bg: #e5eef8;
+  --bar: #3b3d41;
+  --bar-track: #ebebe6;
+  /* Charts: earnings is one series (light: deep olive; dark: Volt); the four
+     token series are told apart in both modes and under colour-vision
+     deficiency, and the legend names them. */
+  --earn: #7a9e00;
+  --earn-hover: #5f7c00;
+  --s1: #2a78d6;
+  --s2: #eb6834;
+  --s3: #1baf7a;
+  --s4: #6250d6;
+  --overlay: rgba(20, 21, 23, 0.32);
+  --shadow: 0 24px 64px rgba(20, 21, 23, 0.2), 0 2px 8px rgba(20, 21, 23, 0.08);
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+  --page: #141517;
+  --card: #1b1c1f;
+  --side: #101113;
+  --sunken: #202226;
+  --hover: #24262a;
+  --line: #2a2c30;
+  --line-strong: #3a3d42;
+  --fg: #f2f2ee;
+  --fg2: #d4d5d0;
+  --muted: #a2a4a8;
+  --faint: #6f7277;
+  --btn: #c8f031;
+  --selected: #c8f031;
+  --btn-fg: #141517;
+  --btn2: #24262a;
+  --btn2-fg: #f2f2ee;
+  --volt: #c8f031;
+  --on-volt: #141517;
+  --accent: #c8f031;
+  --accent-soft: #2a3310;
+  --focus: #7fb2ea;
+  --good: #4cc774;
+  --good-bg: #16301f;
+  --warn: #e3b341;
+  --warn-bg: #352a12;
+  --bad: #f07067;
+  --bad-bg: #3a1d1b;
+  --info: #7fb2ea;
+  --info-bg: #1a2a3c;
+  --bar: #d4d5d0;
+  --bar-track: #2a2c30;
+  --earn: #c8f031;
+  --earn-hover: #e0ff7a;
+  --s1: #3987e5;
+  --s2: #d95926;
+  --s3: #199e70;
+  --s4: #9085e9;
+  --overlay: rgba(0, 0, 0, 0.5);
+  --shadow: 0 24px 64px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.3);
+  color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --page: #141517;
+  --card: #1b1c1f;
+  --side: #101113;
+  --sunken: #202226;
+  --hover: #24262a;
+  --line: #2a2c30;
+  --line-strong: #3a3d42;
+  --fg: #f2f2ee;
+  --fg2: #d4d5d0;
+  --muted: #a2a4a8;
+  --faint: #6f7277;
+  --btn: #c8f031;
+  --selected: #c8f031;
+  --btn-fg: #141517;
+  --btn2: #24262a;
+  --btn2-fg: #f2f2ee;
+  --volt: #c8f031;
+  --on-volt: #141517;
+  --accent: #c8f031;
+  --accent-soft: #2a3310;
+  --focus: #7fb2ea;
+  --good: #4cc774;
+  --good-bg: #16301f;
+  --warn: #e3b341;
+  --warn-bg: #352a12;
+  --bad: #f07067;
+  --bad-bg: #3a1d1b;
+  --info: #7fb2ea;
+  --info-bg: #1a2a3c;
+  --bar: #d4d5d0;
+  --bar-track: #2a2c30;
+  --earn: #c8f031;
+  --earn-hover: #e0ff7a;
+  --s1: #3987e5;
+  --s2: #d95926;
+  --s3: #199e70;
+  --s4: #9085e9;
+  --overlay: rgba(0, 0, 0, 0.5);
+  --shadow: 0 24px 64px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.3);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-page: var(--page);
+  --color-card: var(--card);
+  --color-side: var(--side);
+  --color-sunken: var(--sunken);
+  --color-hover: var(--hover);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-fg: var(--fg);
+  --color-fg2: var(--fg2);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-btn: var(--btn);
+  --color-btn-fg: var(--btn-fg);
+  --color-btn2: var(--btn2);
+  --color-btn2-fg: var(--btn2-fg);
+  --color-volt: var(--volt);
+  --color-selected: var(--selected);
+  --color-on-volt: var(--on-volt);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-good: var(--good);
+  --color-good-bg: var(--good-bg);
+  --color-warn: var(--warn);
+  --color-warn-bg: var(--warn-bg);
+  --color-bad: var(--bad);
+  --color-bad-bg: var(--bad-bg);
+  --color-info: var(--info);
+  --color-info-bg: var(--info-bg);
+  --color-bar: var(--bar);
+  --color-bar-track: var(--bar-track);
+  --color-earn: var(--earn);
+  --color-earn-hover: var(--earn-hover);
+  --color-s1: var(--s1);
+  --color-s2: var(--s2);
+  --color-s3: var(--s3);
+  --color-s4: var(--s4);
+  --color-overlay: var(--overlay);
+  --shadow-pop: var(--shadow);
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Keyboard focus is always visible; the mouse leaves no ring. */
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--fg);
+  border-radius: 50%;
+  animation: spin 1s linear infinite;
+  vertical-align: -2px;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
+}

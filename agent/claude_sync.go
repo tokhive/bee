@@ -28,7 +28,6 @@ type claudeSource struct {
 	lastState             string
 	maintenance           *claudeMaintenance
 	capabilities          claudeCapabilitySource
-	capabilitySequence    int64
 	capabilityRevision    string
 	lastCapabilitySync    time.Time
 	lastCapabilityAttempt time.Time
@@ -43,7 +42,6 @@ type claudeSource struct {
 	metadataLease      string
 	pacer              syncPacer
 	reportedAuth       beewire.Authorization
-	synchronized       *desktopSynchronizationReceipt
 	// suspended is the last unavailable source this Bee told Hive about: why,
 	// on which connection, and when. See unavailableReportInterval.
 	suspended struct {
@@ -153,7 +151,6 @@ func (source *claudeSource) synchronize(ctx context.Context, state localState, l
 	if !force && err == nil && auth == source.reportedAuth && !capabilityRequestDue(source.capabilityWanted, source.lastCapabilityAttempt) && source.pacer.skip(time.Now()) {
 		return nil
 	}
-	source.synchronized = nil
 	path := "/api/bee/platforms/claude/account"
 	// The previous cycle's response already carried the account version this
 	// one has to claim, so the read is only for a cycle that has none.
@@ -269,8 +266,7 @@ func (source *claudeSource) synchronize(ctx context.Context, state localState, l
 		if source.capabilityWanted != nil {
 			source.capabilityWanted.Store(false)
 		}
-		source.capabilitySequence++
-		snapshot, err := source.capabilities.observe(ctx, credential, auth.AccountFingerprint, source.capabilitySequence, source.transport)
+		snapshot, err := source.capabilities.observe(ctx, credential, auth.AccountFingerprint, nextCapabilitySequence(), source.transport)
 		source.capabilities.announce(out)
 		if logCapabilityFailure("claude", &source.capabilities.logged, source.capabilities.failure) {
 			source.announceReady = true
@@ -313,6 +309,5 @@ func (source *claudeSource) synchronize(ctx context.Context, state localState, l
 		source.reportedAuth = auth
 		source.pacer.settled(result.Account, time.Now(), source.capabilityWorkAt())
 	}
-	source.synchronized = &desktopSynchronizationReceipt{lease: lease, generation: result.Account.Generation, fingerprint: auth.AccountFingerprint, revision: auth.CredentialRevision}
 	return nil
 }

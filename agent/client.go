@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -27,7 +28,7 @@ type apiFailure struct {
 
 func (e *apiFailure) Error() string {
 	detail := e.hint()
-	text := fmt.Sprintf("Hive request rejected: HTTP %d; code=%q; required=HTTP 2xx", e.Status, desktopSafeText(e.Code))
+	text := fmt.Sprintf("Hive request rejected: HTTP %d; code=%q; required=HTTP 2xx", e.Status, safeText(e.Code))
 	if e.Body != "" {
 		text += "; response_body=" + e.Body
 	}
@@ -85,12 +86,32 @@ func hiveOrigin(raw string) (string, error) {
 	return u.Scheme + "://" + u.Host, nil
 }
 
+// hiveTransport carries Bee's requests and its connection to Hive when the
+// desktop app's network setting sends them through the local proxy; nil
+// leaves them to the default transport, which follows HTTPS_PROXY alone.
+var hiveTransport atomic.Pointer[http.Transport]
+
+// useHiveProxy sends Bee's connections to Hive through the local proxy at
+// address (host:port), or, with "", leaves them direct. An HTTPS_PROXY that
+// is set keeps its meaning, and Hive on this machine is never proxied.
+func useHiveProxy(address string) {
+	if address == "" {
+		hiveTransport.Store(nil)
+		return
+	}
+	hiveTransport.Store(officialTransport(address).(*http.Transport))
+}
+
 func httpClient() *http.Client {
-	return &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if transport := hiveTransport.Load(); transport != nil {
+		client.Transport = transport
+	}
+	return client
 }
 
 func call(ctx context.Context, client *http.Client, origin, path, method, secret string, input, output any) error {
-	return callWithEpoch(ctx, client, origin, path, method, secret, "", input, output)
+	return callLimit(ctx, client, origin, path, method, secret, 65536, input, output)
 }
 
 func callState(ctx context.Context, client *http.Client, state localState, path, method string, input, output any) error {
@@ -101,15 +122,10 @@ func callState(ctx context.Context, client *http.Client, state localState, path,
 // credential-key statement is the one answer that can legitimately exceed the
 // default: it carries the enclave's evidence inline.
 func callStateLimit(ctx context.Context, client *http.Client, state localState, path, method string, limit int64, input, output any) error {
-	return callWithEpochLimit(ctx, client, state.Hive, path, method, state.Credential, state.RuntimeEpoch, limit, input, output)
+	return callLimit(ctx, client, state.Hive, path, method, state.Credential, limit, input, output)
 }
 
-func callWithEpoch(ctx context.Context, client *http.Client, origin, path, method, secret, epoch string, input, output any) error {
-	return callWithEpochLimit(ctx, client, origin, path, method, secret, epoch, 65536, input, output)
-}
-
-func callWithEpochLimit(ctx context.Context, client *http.Client, origin, path, method, secret, epoch string, limit int64, input, output any) (failure error) {
-	defer func() { failure = recordRequestFailure(ctx, "hive_request", failure, secret) }()
+func callLimit(ctx context.Context, client *http.Client, origin, path, method, secret string, limit int64, input, output any) (failure error) {
 	var body io.Reader
 	if input != nil {
 		data, err := json.Marshal(input)
@@ -125,9 +141,6 @@ func callWithEpochLimit(ctx context.Context, client *http.Client, origin, path, 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Hive-Request", "1")
 	req.Header.Set("User-Agent", userAgent())
-	if epoch != "" {
-		req.Header.Set(beewire.RuntimeEpochHeader, epoch)
-	}
 	if secret != "" {
 		req.Header.Set("Authorization", "Bearer "+secret)
 	}
@@ -176,21 +189,6 @@ func pause(ctx context.Context, duration time.Duration) error {
 }
 
 func connect(ctx context.Context, state localState, egress *egressConfig, out io.Writer) error {
-	return connectObserved(ctx, state, egress, out, nil)
-}
-
-func connectObserved(ctx context.Context, state localState, egress *egressConfig, out io.Writer, observe func(DesktopConnectionObservation)) error {
-	return connectObservedOwned(ctx, state, egress, out, false, observe)
-}
-
-func connectObservedOwned(ctx context.Context, state localState, egress *egressConfig, out io.Writer, owned bool, observe func(DesktopConnectionObservation)) error {
-	var lastFailure *DesktopConnectionFailure
-	var currentLease string
-	emit := func(value, retry string, next *string) {
-		if observe != nil {
-			observe(DesktopConnectionObservation{Connection: value, Lease: currentLease, Detail: &DesktopConnectionDetail{Failure: lastFailure, Retry: retry, NextRetryAt: next}})
-		}
-	}
 	if _, ok := out.(*console); !ok {
 		// The console's handler serialises its own writes, and notify needs
 		// to see it unwrapped to print records rather than bare lines.
@@ -211,16 +209,17 @@ func connectObservedOwned(ctx context.Context, state localState, egress *egressC
 		// anything again; leaving sandboxes behind would only hide them until
 		// the next startup reaps them.
 		defer egress.closeWorkspaces()
+		if egress.review == nil {
+			if egress.review = newReviewWorker(ctx, state); egress.review != nil {
+				go egress.review.run(ctx)
+			}
+		}
 	}
 	attempted := false
 	delay := time.Second
 	conflicts := 0
 	rejectionReported := false
 	for {
-		if !desktopReconnectPermitted(ctx) {
-			emit("disconnected", "halted", nil)
-			return nil
-		}
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -228,15 +227,11 @@ func connectObservedOwned(ctx context.Context, state localState, egress *egressC
 			metrics.reconnect()
 		}
 		attempted = true
-		if owned {
-			emit("reconnecting", "attempting", nil)
-		} else {
-			emit("connecting", "attempting", nil)
-		}
+		runStatusFrom(ctx).setConnection(connectionConnecting)
 		connectStart := time.Now()
 		handshake, cancel := context.WithTimeout(ctx, 10*time.Second)
 		slog.Info("connecting to Hive", "module", "connect", "endpoint", endpoint, "delay_backoff", delay.String())
-		header := http.Header{"Authorization": []string{"Bearer " + state.Credential}, "User-Agent": []string{userAgent()}, beewire.RuntimeEpochHeader: []string{state.RuntimeEpoch}}
+		header := http.Header{"Authorization": []string{"Bearer " + state.Credential}, "User-Agent": []string{userAgent()}}
 		if egress != nil {
 			controls := beewire.ControlCapabilities
 			if egress.Workspace != nil {
@@ -246,6 +241,9 @@ func connectObservedOwned(ctx context.Context, state localState, egress *egressC
 					header.Set(beewire.WorkspaceLimitsHeader, string(limits))
 				}
 			}
+			if egress.review != nil {
+				controls += "," + beewire.ControlAgentReview
+			}
 			header.Set(beewire.ControlsHeader, controls)
 		}
 		conn, response, err := websocket.Dial(handshake, endpoint, &websocket.DialOptions{HTTPClient: client, HTTPHeader: header})
@@ -253,12 +251,9 @@ func connectObservedOwned(ctx context.Context, state localState, egress *egressC
 		metrics.connect(connectStart, err)
 		handshakeConnected := err == nil
 		if handshakeConnected {
-			currentLease = response.Header.Get("X-Bee-Lease")
-			owned = true
-			lastFailure = nil
-			emit("connected", "idle", nil)
 			delay, conflicts = time.Second, 0
 			notifyConnected(out, endpoint)
+			runStatusFrom(ctx).setConnection(connectionConnected)
 			var live context.Context
 			var end func()
 			var syncFailures <-chan error
@@ -287,13 +282,11 @@ func connectObservedOwned(ctx context.Context, state localState, egress *egressC
 					err = egress.register(live, state, response.Header.Get("X-Bee-Lease"))
 				}
 				if err != nil {
-					lastFailure = observedConnectionFailure(err, nil, state, path, "synchronize")
 					end()
 					conn.CloseNow()
 					metrics.disconnect()
 					var failure *apiFailure
 					if errors.Is(err, errInboxIdentity) || errors.Is(err, errCodexExpired) || errors.Is(err, errCodexAuthorization) || errors.As(err, &failure) && failure.Status >= 400 && failure.Status < 500 && failure.Status != 409 && failure.Status != 429 {
-						emit("disconnected", "halted", nil)
 						if replacedDevice(err, out) {
 							return nil
 						}
@@ -328,7 +321,6 @@ func connectObservedOwned(ctx context.Context, state localState, egress *egressC
 				metrics.ping(pingStart, err)
 				if err != nil {
 					stalled = errors.Is(err, relay.ErrStalled)
-					lastFailure = observedConnectionFailure(err, nil, state, path, "heartbeat")
 					slog.Warn("Hive connection lost", "module", "connect", "error", err.Error())
 					break
 				}
@@ -360,6 +352,7 @@ func connectObservedOwned(ctx context.Context, state localState, egress *egressC
 				conn.CloseNow()
 			}
 			metrics.disconnect()
+			runStatusFrom(ctx).setConnection(connectionDisconnected)
 			end()
 			// Join synchronization before choosing a reconnect. The transport
 			// may close at the same time a worker queues a terminal failure;
@@ -371,10 +364,6 @@ func connectObservedOwned(ctx context.Context, state localState, egress *egressC
 				}
 			}
 			if syncErr != nil {
-				if ctx.Err() == nil {
-					lastFailure = observedConnectionFailure(syncErr, nil, state, path, "synchronize")
-					emit("disconnected", "halted", nil)
-				}
 				slog.Error("authorization synchronization failed", "module", "sync", "error", syncErr.Error())
 				if replacedDevice(syncErr, out) {
 					return nil
@@ -385,8 +374,6 @@ func connectObservedOwned(ctx context.Context, state localState, egress *egressC
 			if ctx.Err() != nil {
 				return nil
 			}
-			lastFailure = observedConnectionFailure(err, response, state, path, "connect")
-			emit("rejected", "halted", nil)
 			identityErr := callState(ctx, httpClient(), state, "/api/bee/identity", "GET", nil, nil)
 			if replacedDevice(identityErr, out) {
 				return nil
@@ -396,19 +383,6 @@ func connectObservedOwned(ctx context.Context, state localState, egress *egressC
 		if ctx.Err() != nil {
 			return nil
 		}
-		if observe != nil && response != nil && response.StatusCode == http.StatusConflict && (!owned || conflicts >= conflictRetries) {
-			lastFailure = observedConnectionFailure(err, response, state, path, "connect")
-			lastFailure.Code = "ownership_unconfirmed"
-			lastFailure.Evidence["owned_session"] = fmt.Sprint(owned)
-			lastFailure.Evidence["consecutive_conflicts"] = fmt.Sprint(conflicts + 1)
-			emit("occupied", "halted", nil)
-			return fmt.Errorf("Hive connection ownership unconfirmed: HTTP 409 owned_session=%t consecutive_conflicts=%d", owned, conflicts+1)
-		}
-		if !handshakeConnected {
-			lastFailure = observedConnectionFailure(err, response, state, path, "connect")
-		} else if lastFailure == nil {
-			lastFailure = observedConnectionFailure(err, nil, state, path, "heartbeat")
-		}
 		if err != nil {
 			notify(out, slog.LevelWarn, "connect", "connection lost; reconnecting", "error", err.Error(), "retry_delay", delay.String())
 		} else {
@@ -416,8 +390,6 @@ func connectObservedOwned(ctx context.Context, state localState, egress *egressC
 		}
 		deadline := time.Now().Add(delay)
 		timer := time.NewTimer(time.Until(deadline))
-		next := deadline.UTC().Format(time.RFC3339Nano)
-		emit("reconnecting", "scheduled", &next)
 		select {
 		case <-ctx.Done():
 			timer.Stop()

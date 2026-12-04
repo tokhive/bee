@@ -134,7 +134,10 @@ func TestClaudeExpandedQuotaResponse(t *testing.T) {
 			case "monetary_window":
 				five["remaining_dollars"] = 0
 			case "unknown_window_field":
-				five["future_lock"] = true
+				// Fields a window gains are ignored, as utilization_precise was
+				// on 2026-12-02; its monetary and lock fields still decide.
+				five["utilization_precise"] = five["utilization"]
+				wantReady = true
 			case "activated_extension":
 				// A named extension bucket that has started counting is read the
 				// same way as any other bucket nobody here parses: ignored, with

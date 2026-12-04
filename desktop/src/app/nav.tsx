@@ -1,0 +1,34 @@
+import * as React from "react";
+import type { Account, Handover, PlatformId } from "../lib/bee";
+
+export type BindMode = "onboarding" | "switch" | "rebind";
+/** "import" is the method step with the file import open. */
+export type AddStep = "platform" | "method" | "import" | "authorize";
+
+export type Screen =
+  | { name: "welcome" }
+  | { name: "bind"; mode: BindMode }
+  /** accounts says, for a switch, what to do with each account on this computer. */
+  | { name: "wait"; mode: BindMode; hive?: string; accounts?: Record<string, Handover> }
+  | { name: "done" }
+  | { name: "dashboard" }
+  | { name: "accounts" }
+  | { name: "logs" }
+  | { name: "settings" }
+  /** replacing is removed once the new account is added; again is signed in again in the browser. */
+  | { name: "add"; step: AddStep; platform?: PlatformId; replacing?: Account; again?: Account };
+
+/** The pages the sidebar lists, in order. */
+export const PAGES = ["dashboard", "accounts", "logs", "settings"] as const;
+export type Page = (typeof PAGES)[number];
+
+/** behind is the page the add-account dialog opened over. */
+export type Nav = { screen: Screen; behind: Screen; go: (screen: Screen) => void; onboarding: boolean; finishOnboarding: () => void };
+
+export const NavContext = React.createContext<Nav | null>(null);
+
+export function useNav(): Nav {
+  const nav = React.useContext(NavContext);
+  if (!nav) throw new Error("useNav outside App");
+  return nav;
+}

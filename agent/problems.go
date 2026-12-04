@@ -70,11 +70,11 @@ var problems = map[string]problem{
 	},
 	"BEE-CONFIG-NO-SOURCE": {
 		"egress configuration has neither an official account source nor a static credential",
-		`add a "codex" or "claude" section naming the official sign-in to supply`,
+		`add a "codex", "claude" or "antigravity" section naming the sign-in to supply`,
 	},
 	"BEE-CONFIG-STATIC-MIXED": {
 		"an official account source is combined with a static credential",
-		`remove "credential"; codex and claude sources may be configured together`,
+		`remove "credential"; codex, claude and antigravity sources may be configured together`,
 	},
 	"BEE-CONFIG-STATIC-CREDENTIAL": {
 		"the static credential is incomplete or malformed",
@@ -112,6 +112,22 @@ var problems = map[string]problem{
 		"the official Claude API key file is missing, unreadable, open to other users or does not hold a single key",
 		"set claude_api.key_file to an absolute path holding only the key, with permissions 600",
 	},
+	"BEE-CONFIG-GEMINI-API": {
+		"Gemini API supply configuration is invalid",
+		"select 1 to 512 distinct model IDs; local_url is only for loopback test fixtures",
+	},
+	"BEE-CONFIG-GEMINI-API-KEY": {
+		"the Gemini API key file is missing, unreadable, open to other users or does not hold a single key",
+		"set gemini_api.key_file to an absolute path holding only the key, with permissions 600",
+	},
+	"BEE-CONFIG-VERTEX-API": {
+		"Vertex AI API supply configuration is invalid",
+		"set vertex_api.project to the key's Google Cloud project ID and select 1 to 512 distinct model IDs; local_url is only for loopback test fixtures",
+	},
+	"BEE-CONFIG-VERTEX-API-KEY": {
+		"the Vertex AI API key file is missing, unreadable, open to other users or does not hold a single key",
+		"set vertex_api.key_file to an absolute path holding only the key, with permissions 600",
+	},
 	"BEE-CONFIG-RESELLER": {
 		"reseller names an API reseller Bee does not know",
 		"set reseller.reseller to a supported reseller, such as wokey",
@@ -148,6 +164,10 @@ var problems = map[string]problem{
 		"Hive returned an unexpected error",
 		"retry; if it persists, report the code and time to the market administrator",
 	},
+	"BEE-STATS-UNSUPPORTED": {
+		"this Hive does not provide earnings and token statistics to Bee",
+		"see earnings in the TokHive web console; the dashboard shows them once Hive is updated",
+	},
 	"BEE-CODEX-SOURCE": {
 		"Bee cannot read the official Codex sign-in",
 		"sign in with the official Codex client, and check codex.home and codex.store in the egress configuration",
@@ -172,9 +192,81 @@ var problems = map[string]problem{
 		"the Claude Code sign-in lacks the user:inference scope",
 		"sign in again in Claude Code with a subscription account",
 	},
+	"BEE-ANTIGRAVITY-SOURCE": {
+		"Bee has no usable Antigravity sign-in",
+		"run bee antigravity-login and sign in with the Google account to supply",
+	},
+	"BEE-ANTIGRAVITY-SIGNIN": {
+		"Google no longer accepts the stored Antigravity sign-in",
+		"run bee antigravity-login to sign in again; the running Bee picks the new sign-in up automatically",
+	},
+	"BEE-ANTIGRAVITY-EXPIRED": {
+		"the Antigravity access token has expired",
+		"keep bee run connected so Hive can schedule a refresh; if supply does not resume, run bee antigravity-login",
+	},
+	"BEE-ANTIGRAVITY-LOGIN": {
+		"the Google sign-in did not complete",
+		"run bee antigravity-login again and finish the sign-in in the browser; with --no-browser, paste the whole address the browser was sent to",
+	},
+	"BEE-ANTIGRAVITY-OTHER-ACCOUNT": {
+		"the browser signed in to a different Google account than the one being shared",
+		"sign in again with the account being shared; to share another account, remove this one first and add the new one",
+	},
+	"BEE-OAUTH-LOGIN": {
+		"the browser sign-in did not complete",
+		"start the sign-in again and finish it in the browser; if the browser does not come back, paste the whole address it ends on, or the code the page shows",
+	},
+	"BEE-OAUTH-OTHER-ACCOUNT": {
+		"the browser signed in to a different account than the one being shared",
+		"sign in again with the account being shared; to share another account, remove this one first and add the new one",
+	},
+	"BEE-OAUTH-ACCOUNT": {
+		"the account signed in to cannot be shared",
+		"sign in with an account on a ChatGPT or Claude subscription; the detail says what the sign-in lacks",
+	},
+	"BEE-OAUTH-UPSTREAM": {
+		"Bee could not reach OpenAI or Anthropic to finish the sign-in",
+		"check the network, HTTPS_PROXY or the connect_proxy of the egress configuration, then sign in again",
+	},
+	"BEE-OAUTH-STORE": {
+		"Bee could not save the sign-in",
+		"check that the directory of the device configuration belongs to the user running Bee and that its accounts directory is not a link, then sign in again",
+	},
+	"BEE-ANTIGRAVITY-STORE": {
+		"Bee could not save the Antigravity sign-in",
+		"check that the directory of the device configuration belongs to the user running Bee and that its accounts directory is not a link, then run bee antigravity-login again",
+	},
+	"BEE-ANTIGRAVITY-TIER": {
+		"this Google account's Antigravity tier is not one Bee supplies",
+		"sign in with a personal Google account on the free tier, Google AI Pro or Google AI Ultra",
+	},
+	"BEE-ANTIGRAVITY-INELIGIBLE": {
+		"Google does not admit this account to Antigravity",
+		"check the account in the Antigravity app; an account Google does not admit cannot supply",
+	},
+	"BEE-ANTIGRAVITY-PROJECT": {
+		"Google gave this account no Antigravity project",
+		"open the Antigravity app once with this account so Google finishes setting it up, then run bee antigravity-login again",
+	},
+	"BEE-ANTIGRAVITY-VERIFY": {
+		"Google asks you to verify this account before it can use Antigravity",
+		"open the reported address in a browser signed in to this account and finish the verification; Bee tries again by itself",
+	},
+	"BEE-ANTIGRAVITY-DISABLED": {
+		"Google has disabled Antigravity for this account",
+		"the account cannot supply while Google keeps it disabled; if an address is reported, appeal there",
+	},
+	"BEE-ANTIGRAVITY-FORBIDDEN": {
+		"Google refused this account's Antigravity request",
+		"check that the account can use Antigravity in the official app; if it can, run bee antigravity-login to sign in again",
+	},
+	"BEE-ANTIGRAVITY-UPSTREAM": {
+		"a request to Google for the Antigravity sign-in failed",
+		"check the network and HTTPS_PROXY, or connect_proxy in the egress configuration, then try again",
+	},
 	"BEE-SETUP-PLATFORM": {
 		"--platform names a platform Bee does not supply",
-		"use openai, claude, or both separated by a comma",
+		"use openai, claude or google, or several separated by commas",
 	},
 	"BEE-SETUP-CODEX-NOT-FOUND": {
 		"no official Codex directory was found",

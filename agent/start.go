@@ -24,8 +24,9 @@ Get started (run it again any time to start Bee):
 
 Everyday:
   bee status                 what Bee is connected to and whether each account takes work
-  bee pause --platform P     stop taking new work for openai or claude
+  bee pause --platform P     stop taking new work for openai, claude or google
   bee resume --platform P    take new work again
+  bee review on|off|status   take PR review tasks with your Claude Code or agy sign-in (separate from supply)
   bee doctor                 check everything and explain what to fix
   bee version                show this build
 
@@ -34,17 +35,17 @@ The steps bee start runs for you:
   bee setup                  find the subscriptions signed in here and choose which to supply
   bee run                    stay connected and serve work
 
+Google (Antigravity) has no official sign-in on this machine to read, so Bee keeps its own:
+  bee antigravity-login      sign in to the Google account to supply, then run bee setup
+
 More:
   bee supply-status --platform P       why Hive is or is not sending work to an account
   bee account-status --platform P      the account Hive knows and any change waiting
   bee confirm-account --platform P --account-fingerprint FP
   bee codex-status / bee claude-status inspect the local sign-in without contacting Hive
-
-Machine entry (no contribution or configuration access):
-  bee desktop                private versioned JSON protocol over stdin/stdout
+  bee antigravity-status               inspect the sign-in Bee keeps for Google
 
 Device commands take --config PATH to use another device configuration.
-bee desktop accepts no flags or additional arguments.
 codex-status and claude-status use their own official-client directory options.
 help and version do not read device configuration.
 Run bee <command> -h for its options.
@@ -143,35 +144,100 @@ func status(ctx context.Context, client *http.Client, configPath string, state l
 		fmt.Fprintf(out, "Supply:  %s cannot be used: %s [%s]; run bee doctor\n", egressPath, summary, code)
 		return nil
 	}
-	var platforms []string
-	if cfg.Codex != nil {
-		platforms = append(platforms, "openai")
+	platforms := configuredPlatforms(cfg)
+	names := append([]string(nil), platforms...)
+	for _, source := range cfg.officialAPIs() {
+		names = append(names, source.spec().name)
 	}
-	if cfg.Claude != nil {
-		platforms = append(platforms, "claude")
-	}
-	fmt.Fprintf(out, "Supply:  %s (%s)\n", strings.Join(platforms, ", "), filepath.Base(egressPath))
+	fmt.Fprintf(out, "Supply:  %s (%s)\n", strings.Join(names, ", "), filepath.Base(egressPath))
 	for _, platform := range platforms {
 		var supply beewire.PlatformSupply
 		if err := callState(ctx, client, state, "/api/bee/platforms/"+platform, "GET", nil, &supply); err != nil {
-			fmt.Fprintf(out, "  %-7s state unknown: %v\n", platform, err)
+			fmt.Fprintf(out, "  %-10s state unknown: %v\n", platform, err)
 			continue
 		}
 		if supply.Ready {
-			fmt.Fprintf(out, "  %-7s taking new work\n", platform)
-			continue
-		}
-		var reasons []string
-		for _, reason := range supply.Reasons {
-			label, ok := supplyReasonLabels[reason]
-			if !ok {
-				label = reason
+			fmt.Fprintf(out, "  %-10s taking new work\n", platform)
+		} else {
+			var reasons []string
+			for _, reason := range supply.Reasons {
+				label, ok := supplyReasonLabels[reason]
+				if !ok {
+					label = reason
+				}
+				reasons = append(reasons, label)
 			}
-			reasons = append(reasons, label)
+			fmt.Fprintf(out, "  %-10s not taking work: %s\n", platform, strings.Join(reasons, "; "))
 		}
-		fmt.Fprintf(out, "  %-7s not taking work: %s\n", platform, strings.Join(reasons, "; "))
+		if notice := supply.Notice; notice != nil {
+			fmt.Fprintf(out, "  %-10s %s\n", "", supplyNoticeText(*notice))
+		}
+	}
+	for _, source := range cfg.officialAPIs() {
+		officialAPIStatus(ctx, client, state, source, out)
 	}
 	return nil
+}
+
+// officialReasonLabels says why an official key takes no new work, and what
+// the Provider can do about it.
+var officialReasonLabels = map[string]string{
+	beewire.ReasonManuallyPaused:      "paused in the console",
+	beewire.ReasonBanned:              "banned by administrator",
+	beewire.ReasonOffline:             "no running Bee is carrying this key",
+	beewire.ReasonRateLimited:         "upstream rate limit cooldown active",
+	beewire.ReasonAPIKeyNotRegistered: "key not registered yet; bee run registers it",
+	beewire.ReasonAPIKeyUnverified:    "the key's model listing has not been read; check the key and the connection to the vendor",
+	beewire.ReasonAPIKeyNoModels:      "none of the selected models is on the key's listing and sold by Hive",
+	beewire.ReasonAPIKeyInvalid:       "key rejected by the vendor; replace it, then use Retry after fixing account in the console",
+	beewire.ReasonAPIKeyOutOfCredit:   "out of credit; top up, then use Retry after fixing account in the console",
+}
+
+// officialAPIStatus prints whether Hive sends work to an official key this
+// Bee contributes, and which models it serves.
+func officialAPIStatus(ctx context.Context, client *http.Client, state localState, source *officialAPISource, out io.Writer) {
+	p := source.spec()
+	var supply beewire.OfficialAPISupply
+	if err := callState(ctx, client, state, p.statusPath, "GET", nil, &supply); err != nil {
+		var failure *apiFailure
+		if errors.As(err, &failure) && (failure.Status == http.StatusNotFound || failure.Status == http.StatusMethodNotAllowed) {
+			fmt.Fprintf(out, "  %-10s state unknown: this Hive does not report official API keys; see the console's Bee Device page\n", p.name)
+		} else {
+			fmt.Fprintf(out, "  %-10s state unknown: %v\n", p.name, err)
+		}
+		return
+	}
+	if supply.Platform != p.name {
+		fmt.Fprintf(out, "  %-10s state unknown: Hive answered for %q\n", p.name, supply.Platform)
+		return
+	}
+	var reasons []string
+	// The key file was readable when the configuration was read; a key Hive
+	// does not hold yet is one bee run has not registered.
+	if key, err := source.key(); err == nil && supply.KeyFingerprint != "" && supply.KeyFingerprint != fingerprint(key) {
+		reasons = append(reasons, "Hive holds a different key; bee run registers this one when it next synchronizes")
+	}
+	for _, reason := range supply.Reasons {
+		label, ok := officialReasonLabels[reason]
+		if !ok {
+			label = reason
+		}
+		if reason == beewire.ReasonRateLimited && supply.BlockedUntil != nil {
+			label += " until " + supply.BlockedUntil.Local().Format("15:04")
+		}
+		reasons = append(reasons, label)
+	}
+	if len(reasons) == 0 && supply.Ready {
+		fmt.Fprintf(out, "  %-10s taking new work: %s\n", p.name, strings.Join(supply.Models, ", "))
+	} else {
+		fmt.Fprintf(out, "  %-10s not taking work: %s\n", p.name, strings.Join(reasons, "; "))
+	}
+	if len(supply.UnsoldModels) > 0 {
+		fmt.Fprintf(out, "  %-10s not sold by Hive: %s\n", "", strings.Join(supply.UnsoldModels, ", "))
+	}
+	if len(supply.DeniedModels) > 0 {
+		fmt.Fprintf(out, "  %-10s refused by the vendor: %s\n", "", strings.Join(supply.DeniedModels, ", "))
+	}
 }
 
 func fileExists(path string) bool {

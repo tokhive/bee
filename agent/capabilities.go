@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/tokhive/bee/beewire"
@@ -216,7 +217,7 @@ func (s capabilitySource) query(ctx context.Context, credential codexCredential,
 	observed := observedOfficialTransport(s.transport)
 	defer func() {
 		if failure != "" {
-			failure = finishOfficialFailure(ctx, observed, errors.New(failure), credential.Secret.Token).Error()
+			failure = finishOfficialFailure(observed, errors.New(failure)).Error()
 		}
 	}()
 
@@ -262,7 +263,7 @@ func (s capabilitySource) query(ctx context.Context, credential codexCredential,
 	}
 	decoder := json.NewDecoder(io.LimitReader(res.Body, 1<<20))
 	if err := decoder.Decode(target); err != nil {
-		return fmt.Sprintf("decode %s response HTTP %d: %s; required=capability JSON", reference.Path, res.StatusCode, desktopSafeText(err.Error(), credential.Secret.Token)), time.Time{}, false
+		return fmt.Sprintf("decode %s response HTTP %d: %s; required=capability JSON", reference.Path, res.StatusCode, safeText(err.Error(), credential.Secret.Token)), time.Time{}, false
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return fmt.Sprintf("decode %s response: trailing JSON result=%v; required=EOF", reference.Path, err), time.Time{}, false
@@ -360,6 +361,19 @@ func subscriptionSpendAvailable(raw json.RawMessage) bool {
 // would keep sending model metadata it still thinks is fresh and Hive rejects
 // as expired. Times without the reading compare on the wall clock.
 func wallNow() time.Time { return time.Now().Round(0) }
+
+// capabilitySequences numbers capability reports for the whole process.
+//
+// Hive keeps a platform's newest report per connection and refuses one whose
+// sequence is not above it (409 stale_observation). A counter kept by each
+// source started again at one whenever a desktop account was removed and added
+// back, because adding builds a new source on the connection already open, and
+// Hive then refused that account's reports until Bee reconnected. One counter
+// for every source only ever rises, so no source on the connection can fall
+// behind a number an earlier one used.
+var capabilitySequences atomic.Int64
+
+func nextCapabilitySequence() int64 { return capabilitySequences.Add(1) }
 
 func (s *capabilitySource) observe(ctx context.Context, credential codexCredential, sequence int64) beewire.Capabilities {
 	now := wallNow()
@@ -526,9 +540,8 @@ func (s *capabilitySource) observe(ctx context.Context, credential codexCredenti
 
 func (cfg *egressConfig) synchronizeCapabilities(ctx context.Context, state localState, lease string, force bool) error {
 	credential := *cfg.authorization
-	cfg.capabilitySequence++
 	cfg.Capabilities.home = cfg.Codex.Home
-	snapshot := cfg.Capabilities.observe(ctx, credential, cfg.capabilitySequence)
+	snapshot := cfg.Capabilities.observe(ctx, credential, nextCapabilitySequence())
 	if logCapabilityFailure("openai", &cfg.Capabilities.logged, cfg.Capabilities.failure) {
 		cfg.announceReady = true
 	}

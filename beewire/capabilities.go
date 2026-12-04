@@ -288,14 +288,7 @@ func (c Capabilities) ReasonFor(platform string, now time.Time, model string) st
 		return ReasonCapabilitiesUnknown
 	}
 	for _, window := range c.Windows {
-		if window.Scope == "opus" || window.Scope == "sonnet" {
-			if model == "" || ClaudeModelFamily(model) != window.Scope {
-				continue
-			}
-		}
-		// A Google account meters its Gemini models and its Claude models
-		// apart: each group's windows stop only that group's models.
-		if platform == GooglePlatform && (window.Scope == GoogleClaudeScope) != (model != "" && GoogleClaudeModel(model)) {
+		if !WindowApplies(platform, window, model) {
 			continue
 		}
 		if window.UsedPercent == nil {
@@ -327,6 +320,23 @@ func (c Capabilities) ReasonFor(platform string, now time.Time, model string) st
 		return ReasonModelUnavailable
 	}
 	return ""
+}
+
+// WindowApplies reports whether a quota window limits model on platform; an
+// empty model asks about the account as a whole. A Claude account's opus and
+// sonnet windows limit only that family. A Google account meters its Gemini
+// models and its Claude models apart: each group's windows stop only that
+// group's models, and the account as a whole is metered by its Gemini group.
+func WindowApplies(platform string, window QuotaWindow, model string) bool {
+	if window.Scope == "opus" || window.Scope == "sonnet" {
+		if model == "" || ClaudeModelFamily(model) != window.Scope {
+			return false
+		}
+	}
+	if platform == GooglePlatform && (window.Scope == GoogleClaudeScope) != (model != "" && GoogleClaudeModel(model)) {
+		return false
+	}
+	return true
 }
 
 // Unknown families require new quota mapping before discovery can expose them.

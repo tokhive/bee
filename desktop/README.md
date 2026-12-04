@@ -353,20 +353,20 @@ publish such a build.
 
 ## Release
 
-A desktop release has the version of the command-line release whose commit it
-is built from: tag `desktop-vX.Y.Z` on the commit of `vX.Y.Z`. When only the
-app needs a fix, both get a new version.
+The app is released with the command line, in the same release and with the
+same version: one tag `vX.Y.Z`. When only the app needs a fix, both get a new
+version. A pre-release tag such as `v0.2.0-rc.1` releases the command line only.
 
-Pushing the tag runs the [desktop release workflow](../.github/workflows/desktop-release.yml):
-it builds, signs and notarises both architectures and runs
-`scripts/publish-macos.sh`, which creates the release `desktop-vX.Y.Z` with
-the dmgs and update archives, never marked *Latest* (that stays the
-command-line release, which `install.sh` downloads), and only then replaces
-`latest.json` in the release `desktop-latest`. Without Actions, do the same by
-hand on a Mac with the certificate, notary profile and update key:
+Pushing the tag runs the [release workflow](../.github/workflows/release.yml).
+Alongside GoReleaser it builds, signs and notarises both architectures; once
+the release exists, `scripts/publish-macos.sh` uploads the dmgs and update
+archives to it, adds a section on the app to its notes, and only then replaces
+`latest.json` in the release `desktop-latest`. If the app's jobs fail, the
+release is already out without the app: fix the cause (a secret, say) and
+re-run the failed jobs, or publish by hand on a Mac with the certificate,
+notary profile and update key:
 
 ```sh
-git tag desktop-v0.1.0 v0.1.0^{commit} && git push origin desktop-v0.1.0
 for arch in arm64 x64; do BEE_VERSION=0.1.0 BEE_SIGN_IDENTITY=... BEE_NOTARY_PROFILE=bee-notary TAURI_SIGNING_PRIVATE_KEY_PATH=... sh scripts/package-macos.sh $arch; done
 BEE_VERSION=0.1.0 sh scripts/publish-macos.sh
 ```

@@ -134,16 +134,31 @@ var statusRules = []statusRule{
 		describe: func(s *SupplyStatus, _ string, supply PlatformSupply) {
 			notice := supply.Notice
 			s.URL = notice.URL
+			// Google does not always give a link; without one, the steps say
+			// where to act instead of pointing at a link that isn't there.
+			linked := notice.URL != ""
 			switch notice.Reason {
 			case "validation_required":
 				s.Summary = "Google asks you to verify this account before it serves again."
-				s.Steps = []string{"Open the verification link while signed in to that Google account and complete Google's check."}
+				if linked {
+					s.Steps = []string{"Open the verification link while signed in to that Google account and complete Google's check."}
+				} else {
+					s.Steps = []string{"Sign in to that Google account in a browser and complete the check Google asks for."}
+				}
 			case "terms_of_service":
 				s.Summary = "Google has suspended Antigravity for this account."
-				s.Steps = []string{"Open the appeal link and follow Google's appeal. Until Google lifts the suspension, the account can't supply."}
+				if linked {
+					s.Steps = []string{"Open the appeal link and follow Google's appeal. Until Google lifts the suspension, the account can't supply."}
+				} else {
+					s.Steps = []string{"Sign in to that Google account in a browser and follow the appeal Google offers. Until Google lifts the suspension, the account can't supply."}
+				}
 			default:
 				s.Summary = "The upstream asked: " + notice.Reason + "."
-				s.Steps = []string{"Open the link the upstream gave and do what it asks."}
+				if linked {
+					s.Steps = []string{"Open the link the upstream gave and do what it asks."}
+				} else {
+					s.Steps = []string{"Sign in to that Google account in a browser and do what Google asks."}
+				}
 			}
 			s.Steps = append(s.Steps, "If Google signed you out, run `bee antigravity-login` again afterwards.")
 		},
@@ -163,15 +178,27 @@ var statusRules = []statusRule{
 	{
 		id: "expired", label: "Expired", severity: SeverityError,
 		reasons: func(platform string) []string {
-			return []string{AccountReason(platform, "source_unavailable"), ReasonAccountNotRegistered}
+			return []string{AccountReason(platform, "source_unavailable"), ReasonAccountNotRegistered, ReasonNotConfigured}
 		},
 		describe: func(s *SupplyStatus, platform string, _ PlatformSupply) {
-			if s.Reason == ReasonAccountNotRegistered {
+			switch s.Reason {
+			case ReasonAccountNotRegistered:
 				s.Summary = "No account is signed in for this platform on this Bee."
-			} else {
+				s.Steps = signInSteps(platform)
+			case ReasonNotConfigured:
+				// A Hive that gives only the legacy reasons says this both when
+				// no account is registered and when the market does not offer
+				// the platform; the first is the provider's to fix.
+				s.Summary = "No account is registered for this platform, or the marketplace doesn't offer it."
+				s.Steps = []string{
+					"Run `bee setup` and choose this platform, then restart `bee run`.",
+					signInSteps(platform)[0],
+					"If it is set up and signed in and this stays, the marketplace may not offer this platform yet: email hello@tokhive.ai.",
+				}
+			default:
 				s.Summary = "Bee can't read a valid " + signInClients[platform] + " sign-in."
+				s.Steps = signInSteps(platform)
 			}
-			s.Steps = signInSteps(platform)
 		},
 	},
 	{
@@ -188,7 +215,7 @@ var statusRules = []statusRule{
 	},
 	{
 		id: "pending", label: "Pending", severity: SeverityWarning, admin: true,
-		reasons: reasons(ReasonMarketNotOpen, ReasonSupplyNotEnabled, ReasonSupplyDeviceRestricted, ReasonAccountNotAdmitted, ReasonPlanNotConfigured, ReasonNotConfigured),
+		reasons: reasons(ReasonMarketNotOpen, ReasonSupplyNotEnabled, ReasonSupplyDeviceRestricted, ReasonAccountNotAdmitted, ReasonPlanNotConfigured),
 		describe: func(s *SupplyStatus, _ string, _ PlatformSupply) {
 			switch s.Reason {
 			case ReasonPlanNotConfigured:

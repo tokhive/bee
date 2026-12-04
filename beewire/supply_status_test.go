@@ -26,12 +26,22 @@ func TestSupplyStatusShowsTheCauseFirst(t *testing.T) {
 		{"pause outlasts an exhausted quota", PlatformSupply{Platform: "claude", Reasons: []string{ReasonManuallyPaused, ReasonQuotaExhausted}}, "paused", ReasonManuallyPaused, "bee resume --platform claude"},
 		{"authorization alone is syncing", PlatformSupply{Platform: "openai", Reasons: []string{ReasonAuthorizationUnavailable}}, "syncing", ReasonAuthorizationUnavailable, "codex login"},
 		{"a notice outranks the refusal behind it", PlatformSupply{Platform: GooglePlatform, Reasons: []string{ReasonRateLimited}, Notice: &SupplyNotice{Reason: "validation_required", URL: "https://accounts.google.com/x"}}, "unverified", "", "verification link"},
+		{"a notice without a link says where to act", PlatformSupply{Platform: GooglePlatform, Reasons: []string{ReasonRateLimited}, Notice: &SupplyNotice{Reason: "terms_of_service"}}, "unverified", "", "in a browser"},
+		// A Hive giving only legacy reasons says not_configured when no
+		// account is registered: the provider's to fix, not the administrator's.
+		{"legacy not configured is the provider's", PlatformSupply{Platform: "openai", Reasons: []string{ReasonNotConfigured}}, "expired", ReasonNotConfigured, "bee setup"},
 		{"suspension outranks everything", PlatformSupply{Platform: "claude", Reasons: []string{ReasonOffline, ReasonBanned}}, "suspended", ReasonBanned, "hello@tokhive.ai"},
 		{"switched account", PlatformSupply{Platform: "openai", Reasons: []string{"codex_confirmation_required"}}, "unconfirmed", "codex_confirmation_required", "bee confirm-account --platform openai --account-fingerprint"},
 		{"busy is fine", PlatformSupply{Platform: "openai", Reasons: []string{ReasonConcurrencyFull}}, "busy", ReasonConcurrencyFull, ""},
 		{"a newer Hive's reason", PlatformSupply{Platform: "openai", Reasons: []string{"from_a_newer_hive"}}, "blocked", "from_a_newer_hive", ""},
 	} {
 		s := SupplyStatusOf(test.supply, nil, now)
+		if test.supply.Notice != nil && test.supply.Notice.URL == "" && strings.Contains(strings.Join(s.Steps, " "), "link") {
+			t.Errorf("%s: steps name a link Google did not give: %v", test.name, s.Steps)
+		}
+		if test.reason == ReasonNotConfigured && s.Admin {
+			t.Errorf("%s: left to the administrator: %+v", test.name, s)
+		}
 		if s.ID != test.want || s.Reason != test.reason || s.Label == "" || s.Summary == "" || s.Severity == "" {
 			t.Errorf("%s: %+v", test.name, s)
 			continue

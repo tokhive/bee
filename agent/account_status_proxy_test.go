@@ -114,3 +114,21 @@ func TestCodexCheckNeedsAReadyAnswer(t *testing.T) {
 		}
 	}
 }
+
+// A check that failed established nothing: the next step is to fix it, not to
+// add --verify again or confirm an account nobody has identified.
+func TestAFailedCheckDoesNotSuggestVerifyingOrConfirming(t *testing.T) {
+	for _, status := range []string{"ready", "confirmation_required"} {
+		report := accountReport{
+			Platform:     "claude",
+			Local:        map[string]any{"status": "available"},
+			Hive:         &hiveAccountView{Status: status, AccountFingerprint: "confirmed-fingerprint", PendingFingerprint: "pending-fingerprint"},
+			onlineFailed: true,
+		}
+		report.Match = accountMatch(report)
+		next := accountNextStep(report)
+		if report.Match != "unknown" || strings.Contains(next, "--verify") || strings.Contains(next, "confirm-account") || !strings.Contains(next, "run this again") {
+			t.Fatalf("%s: match %q, next step %q", status, report.Match, next)
+		}
+	}
+}

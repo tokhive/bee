@@ -572,6 +572,11 @@ func accountNextStep(report accountReport) string {
 	case "unregistered":
 		return "Hive holds no account for " + report.Platform + " yet; a running Bee registers this one (check with bee status)."
 	case "unknown":
+		// The check that would have named the account failed, so neither
+		// another --verify nor a confirmation would go on anything.
+		if report.onlineFailed {
+			return "! The check did not say which account is signed in here. Fix the problem above and run this again."
+		}
 		if waiting {
 			return "! Hive is waiting for you to confirm another account. Add --verify to check it is the one signed in here, then run:\n     " + confirm
 		}

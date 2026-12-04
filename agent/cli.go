@@ -136,7 +136,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		go stopWhenClosed(os.Stdin, stop)
 	}
 	if command == "login" || command == "run" {
-		unlock, err := lockState(*configPath)
+		unlock, err := lockDevice(*configPath)
 		if err != nil {
 			return err
 		}

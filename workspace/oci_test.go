@@ -82,7 +82,7 @@ func TestBuildSpecHasNoHostNetwork(t *testing.T) {
 			t.Fatalf("host resolver mounted with config %+v", cfg)
 		}
 	}
-	if err := (Config{Runtime: "gvisor", Environment: "/env", Cgroups: true, AllowNetwork: true}).Validate(); err == nil {
+	if err := (Config{Runtime: "gvisor", Environment: "/env", AllowNetwork: true}).Validate(); err == nil {
 		t.Fatal("allow_network was accepted")
 	}
 }
@@ -217,7 +217,7 @@ func TestBuildSpecWrapsHarnessInTheBridge(t *testing.T) {
 		"--socket " + inferenceSocketPath,
 		"--listen " + inferenceListen,
 		"--harness codex",
-		"--model gpt-5.1-codex",
+		"-m gpt-5.1-codex",
 		"codex exec",
 		"--dangerously-bypass-approvals-and-sandbox",
 		`model_providers.hive.base_url="http://127.0.0.1:18080/v1"`,
@@ -323,17 +323,8 @@ func TestGVisorArgs(t *testing.T) {
 // A Bee hosts nothing until it is told how, and the supported runtime needs an
 // environment to run sessions from.
 func TestNewRejectsGVisorWithoutAnEnvironment(t *testing.T) {
-	if _, err := New(Config{Runtime: "gvisor", Cgroups: true}, t.TempDir()); err == nil {
+	if _, err := New(Config{Runtime: "gvisor"}, t.TempDir()); err == nil {
 		t.Fatal("gvisor started with no environment")
-	}
-}
-
-// A root Bee gives a runtime escape the whole machine, so it is refused even
-// before the environment is checked. The cgroups check runs on every platform.
-func TestGVisorRequiresCgroups(t *testing.T) {
-	err := (Config{Runtime: "gvisor", Environment: "/env", Cgroups: false}).Validate()
-	if err == nil || !strings.Contains(err.Error(), "cgroups") {
-		t.Fatalf("validate: %v", err)
 	}
 }
 

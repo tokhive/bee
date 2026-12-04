@@ -27,8 +27,6 @@ func main() {
 	socket := flag.String("socket", "/run/tokhive/inference.sock", "provider inference socket")
 	listen := flag.String("listen", "127.0.0.1:18080", "loopback endpoint for the harness")
 	harness := flag.String("harness", "", "harness to run: codex or claude")
-	model := flag.String("model", "", "model the harness asks for")
-	effort := flag.String("effort", "", "reasoning effort the harness asks for")
 	flag.Parse()
 
 	if *harness != "codex" && *harness != "claude" {
@@ -37,12 +35,11 @@ func main() {
 	if err := checkLoopback(*listen); err != nil {
 		fatalf("%v", err)
 	}
+	// The Bee always supplies the harness and its flags after "--": one place
+	// decides what a harness runs with, so the two cannot drift apart.
 	args := flag.Args()
 	if len(args) == 0 {
-		args = defaultCommand(*harness, *model, *effort, *listen)
-	}
-	if len(args) == 0 {
-		fatalf("no harness command")
+		fatalf("no harness command: the caller passes the harness after --")
 	}
 	listener, err := net.Listen("tcp", *listen)
 	if err != nil {
@@ -120,45 +117,6 @@ func harnessEnv(harness, listen string) []string {
 		)
 	}
 	return env
-}
-
-// defaultCommand runs the official harness non-interactively and lets it read
-// its prompt from stdin. The Bee supplies the same argv explicitly; this is
-// the fallback for a direct invocation.
-func defaultCommand(harness, model, effort, listen string) []string {
-	base := "http://" + listen
-	switch harness {
-	case "codex":
-		args := []string{"codex", "exec", "--ephemeral", "--ignore-user-config",
-			"--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox",
-			"--cd", "/workspace", "--json"}
-		if model != "" {
-			args = append(args, "-m", model)
-		}
-		if effort == "" {
-			effort = "low"
-		}
-		return append(args,
-			"-c", `model_provider="hive"`,
-			"-c", `model_providers.hive.name="Hive"`,
-			"-c", `model_providers.hive.base_url="`+base+`/v1"`,
-			"-c", `model_providers.hive.env_key="HIVE_API_KEY"`,
-			"-c", `model_providers.hive.wire_api="responses"`,
-			"-c", `model_providers.hive.requires_openai_auth=false`,
-			"-c", `model_reasoning_effort="`+effort+`"`,
-		)
-	case "claude":
-		args := []string{"claude", "--bare", "--print", "--output-format", "stream-json", "--verbose",
-			"--permission-mode", "acceptEdits", "--allowed-tools", "Read,Write,Edit,Bash,Glob,Grep"}
-		if model != "" {
-			args = append(args, "--model", model)
-		}
-		if effort != "" {
-			args = append(args, "--effort", effort)
-		}
-		return args
-	}
-	return nil
 }
 
 func checkLoopback(address string) error {

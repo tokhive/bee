@@ -87,11 +87,6 @@ type Config struct {
 	Environment string `json:"environment,omitempty"`
 	// Runsc is the gVisor binary; empty means "runsc" from PATH.
 	Runsc string `json:"runsc,omitempty"`
-	// Cgroups enforces the memory, CPU and process ceilings through the host's
-	// cgroups. It is off by default because a rootless runtime needs a cgroup
-	// tree delegated to the Bee before it can write one; with it off, a session
-	// is still bounded by MaxSessions but not by its own ceilings.
-	Cgroups bool `json:"cgroups,omitempty"`
 	// Command is the default entrypoint when a spec names none.
 	Command []string `json:"command,omitempty"`
 	// Harnesses are the official agent harnesses this Bee offers to run in a
@@ -130,9 +125,9 @@ func (c Config) Validate() error {
 	}
 	switch c.Runtime {
 	case "gvisor":
-		if !c.Cgroups {
-			return errors.New("workspace: cgroups must be enabled for gvisor sessions: delegate a cgroup subtree to the bee so memory, CPU and pids are enforced")
-		}
+		// The session's ceilings are cgroup limits, so a host that cannot apply
+		// them cannot host a sandbox. There is no configuration that turns them
+		// off: a buyer's build would otherwise be free to fill the machine.
 		if err := checkGVisor(c); err != nil {
 			return err
 		}

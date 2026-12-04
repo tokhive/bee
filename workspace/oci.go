@@ -328,11 +328,7 @@ func harnessCommand(spec beewire.WorkspaceSpec) ([]string, error) {
 		return nil, errors.New("workspace: unsupported harness " + strconv.Quote(spec.Harness))
 	}
 	bridge := []string{inferenceBridgePath, "--socket", inferenceSocketPath,
-		"--listen", inferenceListen, "--harness", spec.Harness, "--model", spec.Model}
-	if effort != "" {
-		bridge = append(bridge, "--effort", effort)
-	}
-	bridge = append(bridge, "--")
+		"--listen", inferenceListen, "--harness", spec.Harness, "--"}
 	return append(bridge, inner...), nil
 }
 

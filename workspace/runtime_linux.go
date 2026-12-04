@@ -16,7 +16,10 @@ import (
 )
 
 // checkGVisor refuses a configuration this machine cannot honor, before a buyer
-// is charged for a session that would fail to start.
+// is charged for a session that would fail to start. A session's memory, CPU
+// and pid ceilings are cgroup limits, so the Bee needs a cgroup subtree
+// delegated to it; that is checked by the runtime when it starts, and a failure
+// is reported as a session that could not start rather than paid for.
 func checkGVisor(c Config) error {
 	// gVisor maps the sandbox's root to the Bee's account. If that account is
 	// root, a runtime escape is the whole machine; a dedicated user makes the

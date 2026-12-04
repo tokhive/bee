@@ -594,46 +594,12 @@ func (c *countingConn) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// workspaceSettings is the Provider's consent to host buyer sandboxes. It is
-// absent by default: a Bee that never asks to host one is never sent one, and
-// its connection does not advertise the capability.
-type workspaceSettings struct {
-	// Runtime is "gvisor" (one OCI container per session, rootless, the
-	// supported path) or "process" (no isolation, development only).
-	Runtime string `json:"runtime"`
-	// Environment is the absolute path of an unpacked root filesystem that
-	// every session runs from, read-only. The Provider builds it once with
-	// docker, podman or buildah and exports it; nothing here installs or runs
-	// Docker itself.
-	Environment string `json:"environment,omitempty"`
-	// Runsc is the gVisor binary; empty means "runsc" from PATH.
-	Runsc string `json:"runsc,omitempty"`
-	// Cgroups enforces each sandbox's memory, CPU and process ceilings through
-	// the host's cgroups; it needs a cgroup tree delegated to the Bee and is
-	// required for gvisor sessions.
-	Cgroups bool `json:"cgroups,omitempty"`
-	// Command is the default terminal command when Hive names none.
-	Command []string `json:"command,omitempty"`
-	// Harnesses are the official agent harnesses this Bee offers. A harness
-	// sandbox has no network; its model traffic crosses the tunnel through the
-	// inference bridge.
-	Harnesses []string `json:"harnesses,omitempty"`
-	// InferenceBridge is the static binary mounted into harness sandboxes.
-	InferenceBridge string `json:"inference_bridge,omitempty"`
-	// MemoryMB is the default memory ceiling for one sandbox.
-	MemoryMB int `json:"memory_mb,omitempty"`
-	// CPU is the vCPU ceiling this Provider rents out. Zero means the host's
-	// CPU count; a higher value is capped to it.
-	CPU float64 `json:"cpu,omitempty"`
-	// TTLSeconds bounds one sandbox, including a Hive that stopped talking.
-	TTLSeconds int `json:"ttl_seconds,omitempty"`
-	// VolumeMB bounds one sandbox's writable volume; zero means 2048.
-	VolumeMB int `json:"volume_mb,omitempty"`
-	// AllowNetwork is refused: v1 sandboxes have no outbound network.
-	AllowNetwork bool `json:"allow_network,omitempty"`
-	// MaxSessions is how many sandboxes may run at once.
-	MaxSessions int `json:"max_sessions,omitempty"`
-}
+// workspaceSettings is the Provider's consent to host buyer sandboxes: the
+// Manager's own Config, so a key cannot mean one thing to the Bee's startup
+// check and another to the manager that runs the sessions. It is absent by
+// default: a Bee that never asks to host one is never sent one, and its
+// connection does not advertise the capability.
+type workspaceSettings = workspace.Config
 
 // workspaces builds the sandbox manager on first use. The root is kept out of
 // the egress schema so an older Bee that only reads that file still loads.
@@ -652,21 +618,7 @@ func (cfg *egressConfig) workspaces() (*workspace.Manager, error) {
 			}
 			root = filepath.Join(directory, "tokhive", "workspaces")
 		}
-		cfg.workspaceMgr, cfg.workspaceErr = workspace.New(workspace.Config{
-			Runtime:         cfg.Workspace.Runtime,
-			Environment:     cfg.Workspace.Environment,
-			Runsc:           cfg.Workspace.Runsc,
-			Cgroups:         cfg.Workspace.Cgroups,
-			Command:         cfg.Workspace.Command,
-			Harnesses:       cfg.Workspace.Harnesses,
-			InferenceBridge: cfg.Workspace.InferenceBridge,
-			MemoryMB:        cfg.Workspace.MemoryMB,
-			CPU:             cfg.Workspace.CPU,
-			TTLSeconds:      cfg.Workspace.TTLSeconds,
-			VolumeMB:        cfg.Workspace.VolumeMB,
-			AllowNetwork:    cfg.Workspace.AllowNetwork,
-			MaxSessions:     cfg.Workspace.MaxSessions,
-		}, root)
+		cfg.workspaceMgr, cfg.workspaceErr = workspace.New(*cfg.Workspace, root)
 		if cfg.workspaceErr == nil {
 			cfg.workspaceMgr.SetExitNotifier(cfg.reportWorkspaceExit)
 			cfg.workspaceMgr.SetInferenceDialer(cfg.dialWorkspaceInference)

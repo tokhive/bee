@@ -1,0 +1,110 @@
+package beewire
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestSupplyStatusShowsTheCauseFirst(t *testing.T) {
+	now := time.Now()
+	for _, test := range []struct {
+		name     string
+		supply   PlatformSupply
+		want     string
+		reason   string
+		contains string
+	}{
+		{"ready", PlatformSupply{Platform: "openai", Ready: true, Reasons: []string{}}, "ready", "", "Taking new work"},
+		{"no reason yet", PlatformSupply{Platform: "openai", Reasons: []string{}}, "syncing", "", ""},
+		// The page this came from listed all three; the sign-in is what still
+		// needs fixing once the provider resumes.
+		{"paused without a sign-in", PlatformSupply{Platform: "claude", Paused: true, Reasons: []string{ReasonManuallyPaused, "claude_source_unavailable", ReasonAuthorizationUnavailable}}, "expired", "claude_source_unavailable", "`claude`"},
+		{"Google sign-in lost", PlatformSupply{Platform: GooglePlatform, Reasons: []string{"antigravity_source_unavailable", ReasonAuthorizationUnavailable}}, "expired", "antigravity_source_unavailable", "bee antigravity-login"},
+		{"offline hides what it last knew", PlatformSupply{Platform: "openai", Reasons: []string{ReasonOffline, "codex_source_unavailable", ReasonAuthorizationUnavailable}}, "offline", ReasonOffline, "bee start"},
+		{"administrator's part outlasts a pause", PlatformSupply{Platform: "openai", Reasons: []string{ReasonManuallyPaused, ReasonPlanNotConfigured}}, "pending", ReasonPlanNotConfigured, "hello@tokhive.ai"},
+		{"pause outlasts an exhausted quota", PlatformSupply{Platform: "claude", Reasons: []string{ReasonManuallyPaused, ReasonQuotaExhausted}}, "paused", ReasonManuallyPaused, "bee resume --platform claude"},
+		{"authorization alone is syncing", PlatformSupply{Platform: "openai", Reasons: []string{ReasonAuthorizationUnavailable}}, "syncing", ReasonAuthorizationUnavailable, "codex login"},
+		{"a notice outranks the refusal behind it", PlatformSupply{Platform: GooglePlatform, Reasons: []string{ReasonRateLimited}, Notice: &SupplyNotice{Reason: "validation_required", URL: "https://accounts.google.com/x"}}, "unverified", "", "verification link"},
+		{"suspension outranks everything", PlatformSupply{Platform: "claude", Reasons: []string{ReasonOffline, ReasonBanned}}, "suspended", ReasonBanned, "hello@tokhive.ai"},
+		{"switched account", PlatformSupply{Platform: "openai", Reasons: []string{"codex_confirmation_required"}}, "unconfirmed", "codex_confirmation_required", "bee confirm-account --platform openai --account-fingerprint"},
+		{"busy is fine", PlatformSupply{Platform: "openai", Reasons: []string{ReasonConcurrencyFull}}, "busy", ReasonConcurrencyFull, ""},
+		{"a newer Hive's reason", PlatformSupply{Platform: "openai", Reasons: []string{"from_a_newer_hive"}}, "blocked", "from_a_newer_hive", ""},
+	} {
+		s := SupplyStatusOf(test.supply, nil, now)
+		if s.ID != test.want || s.Reason != test.reason || s.Label == "" || s.Summary == "" || s.Severity == "" {
+			t.Errorf("%s: %+v", test.name, s)
+			continue
+		}
+		if test.contains != "" && !strings.Contains(s.Summary+" "+strings.Join(s.Steps, " "), test.contains) {
+			t.Errorf("%s: %q not in %+v", test.name, test.contains, s)
+		}
+	}
+}
+
+// ownReasons are the reasons Hive gives for platform: every reason but
+// another platform's account reasons.
+func ownReasons(platform string) []string {
+	var own []string
+	for _, reason := range DetailedSupplyReasons() {
+		foreign := false
+		for _, other := range []string{"openai", "claude", GooglePlatform} {
+			for _, status := range AccountStatuses {
+				if other != platform && reason == AccountReason(other, status) {
+					foreign = true
+				}
+			}
+		}
+		if !foreign {
+			own = append(own, reason)
+		}
+	}
+	return own
+}
+
+func TestEveryReasonHasAStatus(t *testing.T) {
+	for _, platform := range []string{"openai", "claude", GooglePlatform} {
+		for _, reason := range ownReasons(platform) {
+			s := SupplyStatusOf(PlatformSupply{Platform: platform, Reasons: []string{reason}}, nil, time.Now())
+			if s.ID == "blocked" {
+				t.Errorf("%s on %s has no status of its own", reason, platform)
+			}
+		}
+	}
+}
+
+func TestProviderStatusesSayWhatToDo(t *testing.T) {
+	quiet := map[string]bool{"exhausted": true, "throttled": true, "busy": true, "ready": true}
+	for _, platform := range []string{"openai", "claude", GooglePlatform} {
+		for _, reason := range ownReasons(platform) {
+			s := SupplyStatusOf(PlatformSupply{Platform: platform, Reasons: []string{reason}}, nil, time.Now())
+			if !quiet[s.ID] && len(s.Steps) == 0 {
+				t.Errorf("%s (%s on %s) gives no steps", s.ID, reason, platform)
+			}
+			if strings.Contains(strings.Join(s.Steps, " ")+s.Summary, "PLATFORM") || strings.Contains(s.Summary, "  ") {
+				t.Errorf("%s: unfilled text %+v", s.ID, s)
+			}
+			if !strings.HasSuffix(s.DocsURL(), "#"+s.ID) {
+				t.Errorf("%s: docs URL %s", s.ID, s.DocsURL())
+			}
+		}
+	}
+}
+
+func TestExhaustedStatusSaysWhenTheQuotaResets(t *testing.T) {
+	now := time.Now()
+	full, half := 100, 50
+	windows := []QuotaWindow{
+		{Seconds: 18000, UsedPercent: &full, ResetAt: now.Add(2 * time.Hour)},
+		{Seconds: 604800, UsedPercent: &full, ResetAt: now.Add(48 * time.Hour)},
+		{Seconds: 604800, Scope: "sonnet", UsedPercent: &half, ResetAt: now.Add(96 * time.Hour)},
+		{Seconds: 18000, UsedPercent: &full, ResetAt: now.Add(-time.Hour)},
+	}
+	s := SupplyStatusOf(PlatformSupply{Platform: "claude", Reasons: []string{ReasonQuotaExhausted}}, windows, now)
+	if s.ID != "exhausted" || s.Until == nil || !s.Until.Equal(now.Add(48*time.Hour)) {
+		t.Fatalf("exhausted until the latest full window: %+v", s)
+	}
+	if s := SupplyStatusOf(PlatformSupply{Platform: "claude", Reasons: []string{ReasonQuotaExhausted}}, nil, now); s.Until != nil {
+		t.Fatalf("no window, no reset time: %+v", s)
+	}
+}

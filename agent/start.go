@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/tokhive/bee/beewire"
 )
@@ -152,31 +153,39 @@ func status(ctx context.Context, client *http.Client, configPath string, state l
 	fmt.Fprintf(out, "Supply:  %s (%s)\n", strings.Join(names, ", "), filepath.Base(egressPath))
 	for _, platform := range platforms {
 		var supply beewire.PlatformSupply
-		if err := callState(ctx, client, state, "/api/bee/platforms/"+platform, "GET", nil, &supply); err != nil {
+		if err := callState(ctx, client, state, "/api/bee/platforms/"+platform+"?reason_detail=1", "GET", nil, &supply); err != nil {
 			fmt.Fprintf(out, "  %-10s state unknown: %v\n", platform, err)
 			continue
 		}
-		if supply.Ready {
-			fmt.Fprintf(out, "  %-10s taking new work\n", platform)
-		} else {
-			var reasons []string
-			for _, reason := range supply.Reasons {
-				label, ok := supplyReasonLabels[reason]
-				if !ok {
-					label = reason
-				}
-				reasons = append(reasons, label)
-			}
-			fmt.Fprintf(out, "  %-10s not taking work: %s\n", platform, strings.Join(reasons, "; "))
+		if supply.Platform == "" {
+			supply.Platform = platform
 		}
-		if notice := supply.Notice; notice != nil {
-			fmt.Fprintf(out, "  %-10s %s\n", "", supplyNoticeText(*notice))
-		}
+		printSupplyStatus(out, platform, beewire.SupplyStatusOf(supply, nil, time.Now()))
 	}
 	for _, source := range cfg.officialAPIs() {
 		officialAPIStatus(ctx, client, state, source, out)
 	}
 	return nil
+}
+
+// printSupplyStatus prints a platform's one status, what it means and, when
+// there is something to do, the steps and where they are explained in full.
+func printSupplyStatus(out io.Writer, platform string, s beewire.SupplyStatus) {
+	summary := s.Summary
+	if s.Until != nil {
+		summary += " Resets " + s.Until.Local().Format("Jan 2 15:04") + "."
+	}
+	fmt.Fprintf(out, "  %-10s %s: %s\n", platform, s.Label, summary)
+	indent := strings.Repeat(" ", 13)
+	if s.URL != "" {
+		fmt.Fprintf(out, "%sLink: %s\n", indent, s.URL)
+	}
+	for i, step := range s.Steps {
+		fmt.Fprintf(out, "%s%d. %s\n", indent, i+1, step)
+	}
+	if len(s.Steps) > 0 {
+		fmt.Fprintf(out, "%sMore: %s\n", indent, s.DocsURL())
+	}
 }
 
 // officialReasonLabels says why an official key takes no new work, and what

@@ -129,3 +129,61 @@ func TestStatusOfficialKeyNotRegisteredOrUnknown(t *testing.T) {
 		t.Fatalf("older Hive: %q", line)
 	}
 }
+
+// supplyStatusHive answers bee status for a device that supplies OpenAI and
+// Google subscriptions.
+type supplyStatusHive map[string]beewire.PlatformSupply
+
+func (h supplyStatusHive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.URL.Path == "/api/bee/identity":
+		json.NewEncoder(w).Encode(beewire.Identity{ID: "device-1", Name: "status", OwnerEmail: "provider@example.com"})
+	case r.URL.Query().Get("reason_detail") != "1":
+		w.WriteHeader(http.StatusBadRequest)
+	default:
+		supply, ok := h[r.URL.Path]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		json.NewEncoder(w).Encode(supply)
+	}
+}
+
+// bee status shows each subscription account's one status, the cause first,
+// with the steps to resolve it and where they are explained.
+func TestStatusShowsOneStatusPerAccount(t *testing.T) {
+	server := httptest.NewServer(supplyStatusHive{
+		"/api/bee/platforms/openai": {Platform: "openai", Ready: true, Reasons: []string{}},
+		"/api/bee/platforms/google": {Platform: beewire.GooglePlatform, Paused: true,
+			Reasons: []string{beewire.ReasonManuallyPaused, "antigravity_source_unavailable", beewire.ReasonAuthorizationUnavailable}},
+	})
+	defer server.Close()
+	config := officialStatusFixture(t, server.URL)
+	egress, _ := json.Marshal(map[string]any{
+		"targets": []string{"chatgpt.com:443", "cloudcode-pa.googleapis.com:443", "daily-cloudcode-pa.googleapis.com:443"},
+		"codex":   map[string]any{"home": "/x", "store": "file"}, "antigravity": map[string]any{},
+	})
+	if err := writePrivateFixture(filepath.Join(filepath.Dir(config), "egress.json"), egress); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := bee.Run(context.Background(), []string{"status", "--config", config}, &out); err != nil {
+		t.Fatalf("%v %s", err, out.String())
+	}
+	output := out.String()
+	if line := statusLine(t, output, "openai"); !strings.Contains(line, "Ready: Taking new work.") {
+		t.Fatalf("ready account: %q", line)
+	}
+	if line := statusLine(t, output, "google"); !strings.Contains(line, "Expired: Bee can't read a valid Antigravity sign-in.") {
+		t.Fatalf("lost sign-in not shown first: %q\n%s", line, output)
+	}
+	for _, want := range []string{"1. Run `bee antigravity-login`", "2. Keep `bee run` going", "More: " + beewire.AccountStatusDocsURL + "#expired"} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("%q missing:\n%s", want, output)
+		}
+	}
+	if strings.Contains(output, "Paused") || strings.Contains(output, "authorization") {
+		t.Fatalf("more than one status shown:\n%s", output)
+	}
+}

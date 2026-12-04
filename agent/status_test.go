@@ -153,25 +153,11 @@ func (h supplyStatusHive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // bee status shows each subscription account's one status, the cause first,
 // with the steps to resolve it and where they are explained.
 func TestStatusShowsOneStatusPerAccount(t *testing.T) {
-	server := httptest.NewServer(supplyStatusHive{
+	output := runSupplyStatus(t, supplyStatusHive{
 		"/api/bee/platforms/openai": {Platform: "openai", Ready: true, Reasons: []string{}},
 		"/api/bee/platforms/google": {Platform: beewire.GooglePlatform, Paused: true,
 			Reasons: []string{beewire.ReasonManuallyPaused, "antigravity_source_unavailable", beewire.ReasonAuthorizationUnavailable}},
 	})
-	defer server.Close()
-	config := officialStatusFixture(t, server.URL)
-	egress, _ := json.Marshal(map[string]any{
-		"targets": []string{"chatgpt.com:443", "cloudcode-pa.googleapis.com:443", "daily-cloudcode-pa.googleapis.com:443"},
-		"codex":   map[string]any{"home": "/x", "store": "file"}, "antigravity": map[string]any{},
-	})
-	if err := writePrivateFixture(filepath.Join(filepath.Dir(config), "egress.json"), egress); err != nil {
-		t.Fatal(err)
-	}
-	var out bytes.Buffer
-	if err := bee.Run(context.Background(), []string{"status", "--config", config}, &out); err != nil {
-		t.Fatalf("%v %s", err, out.String())
-	}
-	output := out.String()
 	if line := statusLine(t, output, "openai"); !strings.Contains(line, "Ready: Taking new work.") {
 		t.Fatalf("ready account: %q", line)
 	}
@@ -186,4 +172,45 @@ func TestStatusShowsOneStatusPerAccount(t *testing.T) {
 	if strings.Contains(output, "Paused") || strings.Contains(output, "authorization") {
 		t.Fatalf("more than one status shown:\n%s", output)
 	}
+}
+
+// What Google asked of the account's owner is printed even when another
+// status comes first, as only Hive sees those refusals.
+func TestStatusPrintsGoogleNoticeBehindAnotherStatus(t *testing.T) {
+	output := runSupplyStatus(t, supplyStatusHive{
+		"/api/bee/platforms/openai": {Platform: "openai", Ready: true, Reasons: []string{}},
+		"/api/bee/platforms/google": {Platform: beewire.GooglePlatform, Reasons: []string{beewire.ReasonOffline, beewire.ReasonRateLimited},
+			Notice: &beewire.SupplyNotice{Reason: "terms_of_service"}},
+	})
+	if line := statusLine(t, output, "google"); !strings.Contains(line, "Offline:") {
+		t.Fatalf("offline not shown first: %q\n%s", line, output)
+	}
+	// Google gave no appeal link, so the line points at what to do.
+	if want := "Google has also suspended Antigravity for this account. See " + beewire.AccountStatusDocsURL + "#unverified"; !strings.Contains(output, want) {
+		t.Fatalf("%q missing:\n%s", want, output)
+	}
+	if strings.Contains(statusLine(t, output, "openai"), "Google") {
+		t.Fatalf("notice on another account:\n%s", output)
+	}
+}
+
+// runSupplyStatus runs bee status against hive for a device that supplies
+// OpenAI and Google subscriptions.
+func runSupplyStatus(t *testing.T, hive supplyStatusHive) string {
+	t.Helper()
+	server := httptest.NewServer(hive)
+	t.Cleanup(server.Close)
+	config := officialStatusFixture(t, server.URL)
+	egress, _ := json.Marshal(map[string]any{
+		"targets": []string{"chatgpt.com:443", "cloudcode-pa.googleapis.com:443", "daily-cloudcode-pa.googleapis.com:443"},
+		"codex":   map[string]any{"home": "/x", "store": "file"}, "antigravity": map[string]any{},
+	})
+	if err := writePrivateFixture(filepath.Join(filepath.Dir(config), "egress.json"), egress); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := bee.Run(context.Background(), []string{"status", "--config", config}, &out); err != nil {
+		t.Fatalf("%v %s", err, out.String())
+	}
+	return out.String()
 }

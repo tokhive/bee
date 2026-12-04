@@ -29,10 +29,9 @@ func (m *managementMenu) commandReference() error {
 		{"start", "Guided foreground start", "引导前台启动"}, {"run", "Run existing configuration", "按现有配置运行"},
 		{"login", "Pair device", "设备配对"}, {"setup", "Select supplied accounts", "选择供给账号"},
 		{"status", "Status", "运行状态"}, {"supply-status", "Supply status", "接单状态"},
-		{"account-status", "Registered account", "已登记账号"}, {"pause", "Pause supply", "暂停接单"},
+		{"account-status", "Account here and in Hive", "本机与 Hive 账号"}, {"pause", "Pause supply", "暂停接单"},
 		{"resume", "Resume supply", "恢复接单"}, {"confirm-account", "Confirm account change", "确认账号变更"},
-		{"codex-status", "Codex checks", "Codex 检查"}, {"claude-status", "Claude Code checks", "Claude Code 检查"},
-		{"antigravity-login", "Sign in to Google (Antigravity)", "登录 Google (Antigravity)"}, {"antigravity-status", "Google (Antigravity) checks", "Google (Antigravity) 检查"},
+		{"antigravity-login", "Sign in to Google (Antigravity)", "登录 Google (Antigravity)"},
 		{"doctor", "Diagnostics", "诊断"},
 	}
 	actions := make([]menuAction, 0, len(commands)+1)

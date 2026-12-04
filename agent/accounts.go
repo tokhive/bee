@@ -15,7 +15,7 @@ import (
 )
 
 // accountStateLabels names each account state a provider can be in, for
-// `bee account-status`.
+// `bee account-status` and `bee confirm-account`.
 var accountStateLabels = map[string]string{
 	"not_configured":         "no registered account",
 	"ready":                  "authorization synchronized",
@@ -69,33 +69,34 @@ func reportReadiness(ctx context.Context, state localState, platform string, out
 	runStatusFrom(ctx).publish(controlEvent{Name: "supply", Data: map[string]string{"platform": platform}})
 }
 
-func accountControl(ctx context.Context, state localState, platform, fingerprint string, confirm bool, out io.Writer) error {
+// confirmAccount is bee confirm-account: it accepts the account Hive is
+// waiting to have confirmed, named by its full fingerprint so that a provider
+// confirms the account they checked and not whatever is pending by then.
+func confirmAccount(ctx context.Context, state localState, platform, fingerprint string, out io.Writer) error {
 	account, err := readPlatformAccount(ctx, state, platform)
 	if err != nil {
 		return err
 	}
-	if confirm {
-		if account.Status == "account_in_use" {
-			return errors.New(accountStateLabels["account_in_use"])
-		}
-		fingerprint = strings.ToLower(fingerprint)
-		decoded, err := hex.DecodeString(fingerprint)
-		if err != nil || len(decoded) != 32 {
-			return errors.New("--account-fingerprint must specify the full account fingerprint to confirm")
-		}
-		if account.PendingFingerprint != fingerprint || account.ConfirmationID == "" || account.Status != "confirmation_required" {
-			if account.AccountFingerprint == fingerprint && account.PendingFingerprint == "" {
-				fmt.Fprintln(out, "account already confirmed")
-			} else {
-				return errors.New("pending account changed or expired; run bee account-status again")
-			}
+	if account.Status == "account_in_use" {
+		return errors.New(accountStateLabels["account_in_use"])
+	}
+	fingerprint = strings.ToLower(fingerprint)
+	decoded, err := hex.DecodeString(fingerprint)
+	if err != nil || len(decoded) != 32 {
+		return errors.New("--account-fingerprint must specify the full account fingerprint to confirm; bee account-status --platform " + platform + " shows it")
+	}
+	if account.PendingFingerprint != fingerprint || account.ConfirmationID == "" || account.Status != "confirmation_required" {
+		if account.AccountFingerprint == fingerprint && account.PendingFingerprint == "" {
+			fmt.Fprintln(out, "account already confirmed")
 		} else {
-			account, err = submitAccountConfirmation(ctx, state, platform, fingerprint, account.ConfirmationID)
-			if err != nil {
-				return err
-			}
-			fmt.Fprintln(out, "Hive confirmed the account switch; waiting for the running Bee to synchronize authorization; manual pause state is preserved")
+			return errors.New("pending account changed or expired; run bee account-status again")
 		}
+	} else {
+		account, err = submitAccountConfirmation(ctx, state, platform, fingerprint, account.ConfirmationID)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "Hive confirmed the account switch; waiting for the running Bee to synchronize authorization; manual pause state is preserved")
 	}
 	label, ok := accountStateLabels[account.Status]
 	if !ok {

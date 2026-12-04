@@ -70,16 +70,31 @@ func codexStatus(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if report["status"] == "expired" {
+		// codex-status is kept for scripts written against it, which an
+		// expired sign-in has always failed.
+		return errCodexExpired
+	}
 	return json.NewEncoder(out).Encode(report)
 }
 
 func readCodexStatus(ctx context.Context, source codexSource, queryCapabilities bool) (map[string]any, error) {
-	credential, err := source.read(ctx)
+	// An expired access token is a state to report, as it is for Claude and
+	// Google, not a sign-in that cannot be read: Hive renews it while bee run
+	// is connected.
+	credential, err := source.readForMaintenance(ctx)
 	if err != nil {
 		return nil, err
 	}
+	state := "available"
+	if !time.Now().Add(30 * time.Second).Before(credential.ExpiresAt) {
+		state = "expired"
+	}
 	hash := sha256.Sum256([]byte(credential.AccountID + "\x00" + credential.UserID))
-	status := map[string]any{"source": credential.Source, "account_fingerprint": hex.EncodeToString(hash[:]), "plan": credential.Plan, "expires_at": credential.ExpiresAt.UTC().Format(time.RFC3339), "validation": "local_structure_only"}
+	status := map[string]any{"source": credential.Source, "status": state, "account_fingerprint": hex.EncodeToString(hash[:]), "plan": credential.Plan, "expires_at": credential.ExpiresAt.UTC().Format(time.RFC3339), "validation": "local_structure_only"}
+	if queryCapabilities && state == "expired" {
+		return nil, errCodexExpired
+	}
 	if queryCapabilities {
 		probe := &capabilitySource{home: source.Home, transport: source.transport}
 		capabilities := probe.observe(ctx, credential, 1)

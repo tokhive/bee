@@ -64,8 +64,14 @@ Check the installed version with `bee version`.
 ```sh
 git clone https://github.com/tokhive/bee.git
 cd bee
-make build        # builds bin/bee
+make build        # builds bin/bee and the Linux bridge a harness sandbox mounts
 ```
+
+A Bee that offers agent harnesses also needs `bin/workspace-bridge-linux-<arch>`
+(already built by `make build`; `BRIDGE_ARCH=arm64 make build-bridge` on an
+arm64 Provider). Point the workspace config's `inference_bridge` at its
+absolute path: the binary is mounted read-only into the sandbox at a fixed
+path, and the sandbox has no other way to reach a model.
 
 Bee depends on the TEE client library [`github.com/tokhive/tee`](https://github.com/tokhive/tee) as an ordinary Go module, pinned in `go.mod`. You can also build with plain `go build -o bin/bee ./cmd/bee`.
 

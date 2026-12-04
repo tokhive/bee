@@ -1,10 +1,21 @@
-.PHONY: build test test-install test-menu app
+.PHONY: build build-bridge test test-install test-menu app
 
 # Reuse an installed project-compatible Node; preflight checks the final tools.
 APP_NODE_BIN ?= $(firstword $(wildcard $(HOME)/.nvm/versions/node/v24.22.1/bin .cache/toolchains/node-v24.22.1-darwin-arm64/bin))
 
-build:
+# A harness sandbox mounts the inference bridge at a fixed Linux path, and the
+# sandbox never runs the build host's OS: the bridge is always built for
+# Linux. Set BRIDGE_ARCH when the Provider's machine is not amd64.
+BRIDGE_ARCH ?= amd64
+
+build: build-bridge
 	go build -o bin/bee ./cmd/bee
+
+# build-bridge is the static binary `workspace.inference_bridge` points at. It
+# carries a harness sandbox's model traffic to the Bee, so a Bee that offers
+# harnesses cannot start without it.
+build-bridge:
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(BRIDGE_ARCH) go build -trimpath -ldflags='-s -w' -o bin/workspace-bridge-linux-$(BRIDGE_ARCH) ./cmd/workspace-bridge
 
 test-install:
 	sh -n install.sh

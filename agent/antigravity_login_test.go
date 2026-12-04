@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tokhive/bee/beewire"
 	"golang.org/x/oauth2"
 )
 
@@ -50,10 +51,10 @@ func newAntigravityLogin(t *testing.T) *antigravityLoginFixture {
 			return 200, `{"id":"` + antigravityTestUser + `","email":"provider@example.test","verified_email":true}`
 		},
 		googleProd + "loadCodeAssist": func(r *http.Request, body string) (int, string) {
-			if r.Header.Get("Authorization") != "Bearer "+antigravityTestAccess || r.Header.Get("Content-Type") != "application/json" || !strings.HasPrefix(r.Header.Get("User-Agent"), "antigravity/hub/") {
+			if r.Header.Get("Authorization") != "Bearer "+antigravityTestAccess || r.Header.Get("Content-Type") != "application/json" || r.Header.Get("User-Agent") != beewire.AntigravityUserAgent(beewire.AntigravityClientVersion) {
 				t.Error("loadCodeAssist headers", r.Header)
 			}
-			if !strings.Contains(body, `"ideType":"ANTIGRAVITY"`) || !strings.Contains(body, `"ideName":"antigravity"`) {
+			if body != `{"metadata":{"ideType":"ANTIGRAVITY"}}` {
 				t.Error("loadCodeAssist body", body)
 			}
 			return 200, antigravityTestLoad

@@ -245,7 +245,8 @@ func antigravityLoad(token string, post antigravityPost) (antigravityAccount, er
 			Default bool   `json:"isDefault"`
 		} `json:"allowedTiers"`
 	}
-	metadata := map[string]string{"ideType": "ANTIGRAVITY", "ideVersion": beewire.AntigravityClientVersion, "ideName": "antigravity"}
+	// agy sends its IDE type alone (captured 2026-12-04).
+	metadata := map[string]string{"ideType": "ANTIGRAVITY"}
 	if err := post(antigravityLoadCodeAssist, map[string]any{"metadata": metadata}, &loaded); err != nil {
 		return antigravityAccount{}, err
 	}

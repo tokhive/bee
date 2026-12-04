@@ -21,9 +21,10 @@ func TestAntigravityThinkingLevelsAndSpentModels(t *testing.T) {
 	}
 	raw := `{
 	  "models": {
-	    "gemini-4-argon-low": {"quotaInfo": {"remainingFraction": 0.5, "resetTime": "2026-11-27T12:00:00Z"}},
-	    "gemini-4-argon-high": {"quotaInfo": {"remainingFraction": 1}},
-	    "gemini-4-hydrogen-sonar": {"quotaInfo": {"resetTime": "2026-11-27T11:00:00Z"}},
+	    "gemini-4-argon-low": {"model": "MODEL_PLACEHOLDER_M438", "quotaInfo": {"remainingFraction": 0.5, "resetTime": "2026-11-27T12:00:00Z"}},
+	    "gemini-4-argon-high": {"model": "model placeholder", "quotaInfo": {"remainingFraction": 1}},
+	    "gemini-4-hydrogen-sonar": {"model": "MODEL_PLACEHOLDER_M578", "quotaInfo": {"resetTime": "2026-11-27T11:00:00Z"}},
+	    "gemini-3.1-flash-image": {"model": "MODEL_PLACEHOLDER_M21"},
 	    "gemini-4-hydrogen": {"quotaInfo": {"remainingFraction": 0, "resetTime": "2026-11-27T09:00:00Z"}},
 	    "gemini-4-neon": {}
 	  },
@@ -49,6 +50,16 @@ func TestAntigravityThinkingLevelsAndSpentModels(t *testing.T) {
 	available, declared := antigravityAvailable(models, levels, spent, now)
 	if slices.Contains(available, "gemini-4-hydrogen-sonar") || !slices.Contains(available, "gemini-4-hydrogen") || declared["gemini-4-hydrogen"] != nil || len(declared["gemini-4-argon"]) != 2 {
 		t.Fatalf("available %v declared %v", available, declared)
+	}
+	// Each model supplied keeps the listing's enum for it; one that is not
+	// well formed, or a model not supplied (an image model), has none. A
+	// model not reported now does not report its enum either.
+	enums := antigravityModelEnums(listing.Models, models)
+	if len(enums) != 2 || enums["gemini-4-argon-low"] != "MODEL_PLACEHOLDER_M438" || enums["gemini-4-hydrogen-sonar"] != "MODEL_PLACEHOLDER_M578" {
+		t.Fatalf("enums: %v", enums)
+	}
+	if reported := antigravityEnumsOf(enums, available); len(reported) != 1 || reported["gemini-4-argon-low"] == "" {
+		t.Fatalf("enums reported: %v", reported)
 	}
 	// Once its quota resets, the model is offered again without a new listing.
 	if available, _ := antigravityAvailable(models, levels, spent, now.Add(2*time.Hour)); !slices.Contains(available, "gemini-4-hydrogen-sonar") {

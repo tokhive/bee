@@ -311,12 +311,20 @@ func TestValidateHarnesses(t *testing.T) {
 }
 
 // The runtime is driven directly: no daemon, no pull, no network, and cgroups
-// stay on so the declared ceilings are enforced.
+// stay on so the declared ceilings are enforced. Only a harness sandbox is
+// granted host sockets, because only it has one mounted.
 func TestGVisorArgs(t *testing.T) {
-	got := strings.Join(gvisorArgs("/state", "ws-1", "/state/bundle"), " ")
-	want := "--root=/state/runsc --network=none --rootless --host-uds=all run --bundle /state/bundle ws-1"
-	if got != want {
-		t.Fatalf("args:\n got %s\nwant %s", got, want)
+	for _, test := range []struct {
+		hostUDS bool
+		want    string
+	}{
+		{true, "--root=/state/runsc --network=none --rootless --host-uds=all run --bundle /state/bundle ws-1"},
+		{false, "--root=/state/runsc --network=none --rootless run --bundle /state/bundle ws-1"},
+	} {
+		got := strings.Join(gvisorArgs("/state", "ws-1", "/state/bundle", test.hostUDS), " ")
+		if got != test.want {
+			t.Fatalf("host-uds %v:\n got %s\nwant %s", test.hostUDS, got, test.want)
+		}
 	}
 }
 

@@ -366,19 +366,23 @@ func effectiveCPU(c Config, spec beewire.WorkspaceSpec) float64 {
 	return spec.CPU
 }
 
-// gvisorArgs is the command line for one session. Network is always off: v1
-// sandboxes are tools, not model clients. The sandbox always runs rootless and
-// mapped to the account running the Bee, so it can write its volume and nothing
-// else of the host; cgroups stay enabled so memory, CPU and pids are enforced.
-func gvisorArgs(state, id, bundle string) []string {
+// gvisorArgs is the command line for one session. Network is always off: a
+// sandbox's only path out is the inference socket a harness sandbox gets, and a
+// NAT would put the Provider's LAN one route away from a buyer's command. The
+// sandbox always runs rootless and mapped to the account running the Bee, so it
+// can write its volume and nothing else of the host; cgroups stay enabled so
+// memory, CPU and pids are enforced.
+func gvisorArgs(state, id, bundle string, hostUDS bool) []string {
 	args := []string{
 		"--root=" + filepath.Join(state, "runsc"),
 		"--network=none",
 		"--rootless",
-		// The harness reaches the Bee over the per-session unix socket that is
-		// bind-mounted into the sandbox; without this the sandbox cannot open
-		// a host socket even with no network.
-		"--host-uds=all",
+	}
+	// Only a harness sandbox has a host socket mounted into it (the per-session
+	// inference socket); a plain terminal has no business opening one, so it is
+	// not granted the ability.
+	if hostUDS {
+		args = append(args, "--host-uds=all")
 	}
 	return append(args, "run", "--bundle", bundle, id)
 }

@@ -601,6 +601,14 @@ func (c *countingConn) Write(p []byte) (int, error) {
 // connection does not advertise the capability.
 type workspaceSettings = workspace.Config
 
+// Open metadata bounds. An egress open is a host name and a few bytes; a
+// workspace spec carries the buyer's command — Hive allows 768 bytes of JSON
+// for it — plus the tier and harness settings, so it needs more room.
+const (
+	egressOpenLimit    = 1024
+	workspaceOpenLimit = 4 << 10
+)
+
 // workspaces builds the sandbox manager on first use. The root is kept out of
 // the egress schema so an older Bee that only reads that file still loads.
 func (cfg *egressConfig) workspaces() (*workspace.Manager, error) {
@@ -737,7 +745,9 @@ func (cfg *egressConfig) start(ctx context.Context, conn *websocket.Conn, out io
 	return session
 }
 
-// serveStream bridges one stream Hive opened to its upstream target.
+// serveStream bridges one stream Hive opened to its upstream target. A
+// workspace stream carries the buyer's command and harness settings, so it is
+// allowed more open metadata than an egress stream's 1 KiB.
 func (cfg *egressConfig) serveStream(out io.Writer) func(context.Context, *tunnel.Stream, []byte) {
 	return func(live context.Context, stream *tunnel.Stream, metadata []byte) {
 		var open struct {
@@ -745,8 +755,13 @@ func (cfg *egressConfig) serveStream(out io.Writer) func(context.Context, *tunne
 			beewire.Control
 			Workspace *beewire.WorkspaceSpec `json:"workspace,omitempty"`
 		}
-		if len(metadata) > 1024 || json.Unmarshal(metadata, &open) != nil {
+		if len(metadata) > workspaceOpenLimit || json.Unmarshal(metadata, &open) != nil {
 			egressDebug("stream rejected: unreadable open metadata (%d bytes)", len(metadata))
+			cfg.failures.report(out, failf("BEE-EGRESS-METADATA", "%d bytes", len(metadata)), "")
+			return
+		}
+		if open.Workspace == nil && len(metadata) > egressOpenLimit {
+			egressDebug("stream rejected: metadata past the egress bound (%d bytes)", len(metadata))
 			cfg.failures.report(out, failf("BEE-EGRESS-METADATA", "%d bytes", len(metadata)), "")
 			return
 		}

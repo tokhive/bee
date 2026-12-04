@@ -89,7 +89,7 @@ func startGVisor(c Config, spec beewire.WorkspaceSpec, volume, state, inferenceD
 		return nil, err
 	}
 	id := containerID(spec.ID)
-	cmd := exec.Command(c.runsc(), gvisorArgs(state, id, bundle)...)
+	cmd := exec.Command(c.runsc(), gvisorArgs(state, id, bundle, spec.Harness != "")...)
 	cmd.Stderr = logFile
 	setGroup(cmd)
 	stdin, stdout, err := pipes(cmd)

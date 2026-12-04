@@ -50,7 +50,7 @@ jobs:
       matrix:
         arch: [arm64, x64]
     # Both architectures build on Apple silicon; x64 is cross-compiled.
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       BEE_VERSION: ${{ needs.version.outputs.version }}
       BEE_NOTARY_PROFILE: bee-notary

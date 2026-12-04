@@ -310,7 +310,7 @@ func SupplyStatusOf(supply PlatformSupply, windows []QuotaWindow, now time.Time)
 		s := SupplyStatus{ID: rule.id, Label: rule.label, Severity: rule.severity, Admin: rule.admin, Reason: reason}
 		rule.describe(&s, platform, supply)
 		if rule.id == "exhausted" {
-			s.Until = exhaustedUntil(windows, now)
+			s.Until = exhaustedUntil(platform, windows, now)
 		}
 		return s
 	}
@@ -350,10 +350,17 @@ func firstReason(have, want []string) string {
 	return ""
 }
 
-func exhaustedUntil(windows []QuotaWindow, now time.Time) *time.Time {
+// exhaustedUntil is when an exhausted account takes work again: the latest
+// reset of the full windows that limit the account as a whole, the windows
+// Hive's quota_exhausted comes from. A model-scoped window, such as Claude's
+// weekly sonnet window, stops only its own models and is left out.
+func exhaustedUntil(platform string, windows []QuotaWindow, now time.Time) *time.Time {
 	var until *time.Time
 	for _, w := range windows {
 		reset := w.ResetAt
+		if !WindowApplies(platform, w, "") {
+			continue
+		}
 		if w.UsedPercent != nil && *w.UsedPercent >= 100 && reset.After(now) && (until == nil || reset.After(*until)) {
 			until = &reset
 		}

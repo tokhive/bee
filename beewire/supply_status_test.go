@@ -114,6 +114,24 @@ func TestExhaustedStatusSaysWhenTheQuotaResets(t *testing.T) {
 	if s.ID != "exhausted" || s.Until == nil || !s.Until.Equal(now.Add(48*time.Hour)) {
 		t.Fatalf("exhausted until the latest full window: %+v", s)
 	}
+	// A full model-scoped window stops only its own models: the account
+	// resumes when its own windows reset.
+	scoped := []QuotaWindow{
+		{Seconds: 18000, UsedPercent: &full, ResetAt: now.Add(time.Hour)},
+		{Seconds: 604800, Scope: "sonnet", UsedPercent: &full, ResetAt: now.Add(144 * time.Hour)},
+	}
+	if s := SupplyStatusOf(PlatformSupply{Platform: "claude", Reasons: []string{ReasonQuotaExhausted}}, scoped, now); s.Until == nil || !s.Until.Equal(now.Add(time.Hour)) {
+		t.Fatalf("a scoped window held back the account's reset: %+v", s)
+	}
+	// A Google account as a whole is metered by its Gemini group; its Claude
+	// group's windows don't move the account's reset.
+	google := []QuotaWindow{
+		{Seconds: 18000, UsedPercent: &full, ResetAt: now.Add(2 * time.Hour)},
+		{Seconds: 18000, Scope: GoogleClaudeScope, UsedPercent: &full, ResetAt: now.Add(5 * time.Hour)},
+	}
+	if s := SupplyStatusOf(PlatformSupply{Platform: GooglePlatform, Reasons: []string{ReasonQuotaExhausted}}, google, now); s.Until == nil || !s.Until.Equal(now.Add(2*time.Hour)) {
+		t.Fatalf("Google's Claude group moved the account's reset: %+v", s)
+	}
 	if s := SupplyStatusOf(PlatformSupply{Platform: "claude", Reasons: []string{ReasonQuotaExhausted}}, nil, now); s.Until != nil {
 		t.Fatalf("no window, no reset time: %+v", s)
 	}

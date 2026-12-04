@@ -136,3 +136,21 @@ func TestExhaustedStatusSaysWhenTheQuotaResets(t *testing.T) {
 		t.Fatalf("no window, no reset time: %+v", s)
 	}
 }
+
+func TestNoticeBehindAnotherStatus(t *testing.T) {
+	now := time.Now()
+	notice := &SupplyNotice{Reason: "validation_required", URL: "https://accounts.google.com/x"}
+	offline := PlatformSupply{Platform: GooglePlatform, Reasons: []string{ReasonOffline, ReasonRateLimited}, Notice: notice}
+	if s := SupplyStatusOf(offline, nil, now); s.ID != "offline" || NoticeBehind(offline, s) != "Google also asks you to verify this account." {
+		t.Fatalf("offline hid the notice: %+v %q", s, NoticeBehind(offline, s))
+	}
+	// When the status is the notice, it is not repeated.
+	refused := PlatformSupply{Platform: GooglePlatform, Reasons: []string{ReasonRateLimited}, Notice: notice}
+	if s := SupplyStatusOf(refused, nil, now); s.ID != "unverified" || NoticeBehind(refused, s) != "" {
+		t.Fatalf("notice repeated: %+v", s)
+	}
+	plain := PlatformSupply{Platform: GooglePlatform, Reasons: []string{ReasonOffline}}
+	if s := SupplyStatusOf(plain, nil, now); NoticeBehind(plain, s) != "" {
+		t.Fatal("a notice without one")
+	}
+}

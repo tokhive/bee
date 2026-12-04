@@ -160,7 +160,7 @@ func status(ctx context.Context, client *http.Client, configPath string, state l
 		if supply.Platform == "" {
 			supply.Platform = platform
 		}
-		printSupplyStatus(out, platform, beewire.SupplyStatusOf(supply, nil, time.Now()))
+		printSupplyStatus(out, platform, supply, beewire.SupplyStatusOf(supply, nil, time.Now()))
 	}
 	for _, source := range cfg.officialAPIs() {
 		officialAPIStatus(ctx, client, state, source, out)
@@ -170,13 +170,22 @@ func status(ctx context.Context, client *http.Client, configPath string, state l
 
 // printSupplyStatus prints a platform's one status, what it means and, when
 // there is something to do, the steps and where they are explained in full.
-func printSupplyStatus(out io.Writer, platform string, s beewire.SupplyStatus) {
+// What the upstream asked of the account's owner is printed too when another
+// status comes first.
+func printSupplyStatus(out io.Writer, platform string, supply beewire.PlatformSupply, s beewire.SupplyStatus) {
 	summary := s.Summary
 	if s.Until != nil {
 		summary += " Resets " + s.Until.Local().Format("Jan 2 15:04") + "."
 	}
 	fmt.Fprintf(out, "  %-10s %s: %s\n", platform, s.Label, summary)
 	indent := strings.Repeat(" ", 13)
+	if notice := beewire.NoticeBehind(supply, s); notice != "" {
+		where := beewire.AccountStatusDocsURL + "#unverified"
+		if supply.Notice.URL != "" {
+			where = supply.Notice.URL
+		}
+		fmt.Fprintf(out, "%s%s See %s\n", indent, notice, where)
+	}
 	if s.URL != "" {
 		fmt.Fprintf(out, "%sLink: %s\n", indent, s.URL)
 	}

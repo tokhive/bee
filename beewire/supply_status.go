@@ -51,6 +51,24 @@ func (s SupplyStatus) DocsURL() string {
 	return AccountStatusDocsURL + "#" + s.ID
 }
 
+// NoticeBehind is what the upstream asked of the account's owner, in one
+// sentence, when another status comes before Unverified: a suspension, a
+// replacement, an offline Bee or an account another Provider claimed. Only
+// Hive sees those refusals, so the provider may learn of them nowhere else. It is empty when there is no notice or the
+// status already carries it.
+func NoticeBehind(supply PlatformSupply, s SupplyStatus) string {
+	if supply.Notice == nil || s.ID == "unverified" {
+		return ""
+	}
+	switch supply.Notice.Reason {
+	case "validation_required":
+		return "Google also asks you to verify this account."
+	case "terms_of_service":
+		return "Google has also suspended Antigravity for this account."
+	}
+	return "The upstream also asked: " + supply.Notice.Reason + "."
+}
+
 var signInClients = map[string]string{"openai": "Codex", "claude": "Claude Code", GooglePlatform: "Antigravity"}
 var upstreamNames = map[string]string{"openai": "OpenAI", "claude": "Anthropic", GooglePlatform: "Google"}
 

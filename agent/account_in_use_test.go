@@ -24,13 +24,7 @@ func TestAccountInUseIsActionableAndCannotBeConfirmed(t *testing.T) {
 			defer server.Close()
 			state := localState{Hive: server.URL}
 			var out bytes.Buffer
-			if err := accountControl(context.Background(), state, platform, "", false, &out); err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(out.String(), "another Provider") || !strings.Contains(out.String(), "different account") {
-				t.Fatal(out.String())
-			}
-			if err := accountControl(context.Background(), state, platform, strings.Repeat("a", 64), true, &out); err == nil || !strings.Contains(err.Error(), "another Provider") {
+			if err := confirmAccount(context.Background(), state, platform, strings.Repeat("a", 64), &out); err == nil || !strings.Contains(err.Error(), "another Provider") {
 				t.Fatalf("blocked confirmation: %v", err)
 			}
 		})

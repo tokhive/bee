@@ -84,8 +84,11 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if command == "setup" {
 		return setup(ctx, args[1:], out)
 	}
+	if command == "account-status" {
+		return accountStatusCommand(ctx, args[1:], out)
+	}
 	control := command == "pause" || command == "resume" || command == "supply-status"
-	accountCommand := command == "account-status" || command == "confirm-account"
+	accountCommand := command == "confirm-account"
 	if command != "login" && command != "run" && command != "status" && !control && !accountCommand {
 		return fmt.Errorf("unknown Bee command %q; run bee help to list the commands", command)
 	}
@@ -186,7 +189,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	client := httpClient()
 	if accountCommand {
-		return accountControl(ctx, state, platform, fingerprint, command == "confirm-account", out)
+		return confirmAccount(ctx, state, platform, fingerprint, out)
 	}
 	if control {
 		return platformControl(ctx, client, state, platform, command, out)

@@ -68,7 +68,7 @@ func setupWith(ctx context.Context, args []string, out io.Writer, standalone boo
 	platformList := flags.String("platform", "", "platforms to supply, comma separated: openai, claude, google (default: every account found)")
 	codexHome := flags.String("codex-home", "", "official Codex directory (default: $CODEX_HOME, else ~/.codex)")
 	var claudeDir *string
-	flags.Func("claude-config-dir", "Claude Code configuration directory namespace, as for claude-status", func(value string) error {
+	flags.Func("claude-config-dir", "Claude Code configuration directory namespace (default: the one Claude Code uses); empty selects Claude Code's default", func(value string) error {
 		claudeDir = &value
 		return nil
 	})

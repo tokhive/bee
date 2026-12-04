@@ -152,12 +152,12 @@ A remote Hive must be reached over HTTPS; plain HTTP is accepted only for `local
 | `bee supply-status --platform P` | Show whether Hive is currently sending work to the account on platform `P`, and why not. |
 | `bee pause` / `bee resume --platform P` | Stop or restart new work for one platform. |
 | `bee review on\|off\|status` | Take PR review tasks with this machine's Claude Code (Claude models) or Antigravity CLI (Gemini models) sign-in, or stop. Separate from supplying Claude. Reviews never use a third-party API key or endpoint: agy tasks are refused while one is configured, and claude reviews stop unless claude answers from Anthropic. |
-| `bee account-status --platform P` | Show the confirmed account and any account change waiting for confirmation. |
-| `bee confirm-account --platform P --account-fingerprint FP` | Accept a new account after you switched accounts in the official client. |
-| `bee codex-status` / `bee claude-status` | Inspect the local official login without contacting Hive. |
-| `bee antigravity-status [--verify] [--capabilities]` | Inspect the sign-in Bee keeps for Google. By default it reads the file only; `--verify` asks Google which account and tier it is, and `--capabilities` reads its Gemini and Claude models and the quota windows of each. |
+| `bee account-status [--platform P] [--verify] [--capabilities] [--json]` | Show, for each platform in `egress.json` (or the one `--platform` names), the account signed in on this machine beside the one Hive has confirmed and any change waiting for confirmation, and say whether they match. The local sign-in is read where `bee run` reads it; `--codex-home`, `--codex-store`, `--claude-config-dir` and `--claude-store` point elsewhere. By default it reads the sign-in locally only; `--verify` also confirms the account with the upstream service (a Claude account's fingerprint needs it), and `--capabilities` reads its models and quota windows. The command fails when Hive cannot be asked, or when an online check you asked for fails; a local sign-in that cannot be read is reported, not a failure. |
+| `bee confirm-account --platform P --account-fingerprint FP` | Accept a new account after you switched accounts in the official client. `bee account-status` prints this command with the fingerprint filled in. |
 
-Every command accepts `--config PATH` to use a device configuration other than the default. `bee help` lists the commands and `bee <command> -h` shows a command's options.
+`bee codex-status`, `bee claude-status` and `bee antigravity-status` still work and print the local sign-in as JSON, for scripts written against them; `bee account-status --json` replaces them.
+
+Device commands accept `--config PATH` to use a device configuration other than the default. `bee help` lists the commands and `bee <command> -h` shows a command's options.
 
 ## Configuration
 

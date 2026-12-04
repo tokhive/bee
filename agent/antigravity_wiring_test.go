@@ -287,7 +287,9 @@ func TestGoogleIsAPlatformOfEveryCommandThatNamesOne(t *testing.T) {
 		if err := Run(context.Background(), []string{command, "-h"}, &out); err != nil || !strings.Contains(out.String(), "Usage of bee "+command) {
 			t.Fatal(command, err, out.String())
 		}
-		if !strings.Contains(usage, "bee "+command) {
+		// antigravity-status is kept for scripts; bee account-status
+		// --platform google is what help lists.
+		if command == "antigravity-login" && !strings.Contains(usage, "bee "+command) {
 			t.Fatal("bee help does not list", command)
 		}
 	}

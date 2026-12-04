@@ -41,13 +41,11 @@ Google (Antigravity) has no official sign-in on this machine to read, so Bee kee
 
 More:
   bee supply-status --platform P       why Hive is or is not sending work to an account
-  bee account-status --platform P      the account Hive knows and any change waiting
+  bee account-status [--platform P]    the account signed in here beside the one Hive knows,
+                                       and any change waiting (--verify, --capabilities: ask upstream)
   bee confirm-account --platform P --account-fingerprint FP
-  bee codex-status / bee claude-status inspect the local sign-in without contacting Hive
-  bee antigravity-status               inspect the sign-in Bee keeps for Google
 
 Device commands take --config PATH to use another device configuration.
-codex-status and claude-status use their own official-client directory options.
 help and version do not read device configuration.
 Run bee <command> -h for its options.
 `

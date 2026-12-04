@@ -144,7 +144,7 @@ func accountStatusCommand(ctx context.Context, args []string, out io.Writer) err
 		if egressProblem != nil {
 			report.EgressError = newReportError(egressProblem)
 		}
-		readLocalAccount(ctx, &report, *configPath, egress, sources, *verify, *capabilities, proxy)
+		readLocalAccount(ctx, &report, *configPath, egress, egressProblem, sources, *verify, *capabilities, proxy)
 		if pairingErr != nil {
 			report.HiveError = newReportError(pairingErr)
 		} else if account, err := readPlatformAccount(ctx, state, p); err != nil {
@@ -228,11 +228,23 @@ func pairedState(configPath string) (localState, error) {
 // read from where bee run would read it: the egress configuration's source,
 // unless a flag names another. What can be read here stays in the report when
 // an online check then fails, which is when a provider most needs it.
-func readLocalAccount(ctx context.Context, report *accountReport, configPath string, egress *egressConfig, flags accountSourceFlags, verify, capabilities bool, proxy http.RoundTripper) {
-	online := verify || capabilities
+func readLocalAccount(ctx context.Context, report *accountReport, configPath string, egress *egressConfig, egressProblem error, flags accountSourceFlags, verify, capabilities bool, proxy http.RoundTripper) {
 	checkFailed := func(err error) {
 		report.LocalError = newReportError(err)
 		report.onlineFailed = true
+	}
+	// goOnline says whether to send the access token upstream for a check.
+	// Without a readable egress.json Bee can't tell which proxy bee run
+	// would use, and the upstream must not see another address.
+	goOnline := func() bool {
+		switch {
+		case !verify && !capabilities:
+			return false
+		case egressProblem != nil:
+			checkFailed(errors.New("not sent: egress.json could not be read, so Bee can't tell which connect_proxy bee run uses; fix egress.json and run this again"))
+			return false
+		}
+		return true
 	}
 	switch report.Platform {
 	case "openai":
@@ -245,7 +257,7 @@ func readLocalAccount(ctx context.Context, report *accountReport, configPath str
 			return
 		}
 		report.Local = local
-		if !online {
+		if !goOnline() {
 			return
 		}
 		// Codex has no identity query of its own: the account is in the
@@ -256,8 +268,8 @@ func readLocalAccount(ctx context.Context, report *accountReport, configPath str
 			checkFailed(err)
 			return
 		}
-		if reason, ok := checked["capabilities_unknown_reason"].(string); ok {
-			checkFailed(fmt.Errorf("OpenAI did not answer the check: %s", reason))
+		if err := codexCheckProblem(checked); err != nil {
+			checkFailed(err)
 			return
 		}
 		local["validation"] = "openai_capabilities_read"
@@ -277,7 +289,7 @@ func readLocalAccount(ctx context.Context, report *accountReport, configPath str
 			return
 		}
 		report.Local = local
-		if !online {
+		if !goOnline() {
 			return
 		}
 		verified, err := readClaudeStatus(ctx, store.kind, store.read, true, proxy)
@@ -307,7 +319,7 @@ func readLocalAccount(ctx context.Context, report *accountReport, configPath str
 			return
 		}
 		report.Local = local
-		if !online {
+		if !goOnline() {
 			return
 		}
 		// Through the egress configuration's proxy, as for the others.
@@ -327,6 +339,27 @@ func readLocalAccount(ctx context.Context, report *accountReport, configPath str
 			verified["capabilities"] = snapshot
 		}
 	}
+}
+
+// codexCheckProblem is why a Codex models-and-limits query did not check the
+// access token, nil when it did. A rate-limited query answers without
+// failing, but it has not reached the account either.
+func codexCheckProblem(checked map[string]any) error {
+	if reason, ok := checked["capabilities_unknown_reason"].(string); ok {
+		return fmt.Errorf("OpenAI did not answer the check: %s", reason)
+	}
+	snapshot, _ := checked["capabilities"].(beewire.Capabilities)
+	if snapshot.Status == "ready" {
+		return nil
+	}
+	detail := "OpenAI answered " + snapshot.Status
+	if snapshot.Status == "" {
+		detail = "OpenAI gave no answer"
+	}
+	if snapshot.RetryAt != nil {
+		detail += ", try again after " + snapshot.RetryAt.Local().Format("2006-01-02 15:04:05")
+	}
+	return errors.New("the OpenAI check did not complete: " + detail)
 }
 
 // codexAccountSource is the Codex sign-in bee run reads: the egress

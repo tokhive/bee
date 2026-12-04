@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/tokhive/bee/beewire"
 )
 
 // refusingProxy is a local HTTP proxy that records each CONNECT it is asked
@@ -90,5 +92,25 @@ func TestAccountStatusChecksLeaveThroughTheConfiguredProxy(t *testing.T) {
 				t.Fatalf("report:\n%s", out.String())
 			}
 		})
+	}
+}
+
+// Only a ready answer checks the Codex access token; a rate-limited one has
+// not reached the account.
+func TestCodexCheckNeedsAReadyAnswer(t *testing.T) {
+	retry := time.Now().Add(time.Minute)
+	if err := codexCheckProblem(map[string]any{"capabilities": beewire.Capabilities{Status: "ready"}}); err != nil {
+		t.Fatal(err)
+	}
+	for name, checked := range map[string]map[string]any{
+		"rate limited": {"capabilities": beewire.Capabilities{Status: "rate_limited", RetryAt: &retry}},
+		"unknown":      {"capabilities": beewire.Capabilities{Status: "unknown"}, "capabilities_unknown_reason": "HTTP 500"},
+		"no answer":    {},
+	} {
+		if err := codexCheckProblem(checked); err == nil {
+			t.Errorf("%s counted as a check", name)
+		} else if name == "rate limited" && !strings.Contains(err.Error(), "try again after") {
+			t.Errorf("rate limited: %v", err)
+		}
 	}
 }

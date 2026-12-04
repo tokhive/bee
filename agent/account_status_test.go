@@ -222,3 +222,26 @@ func TestAccountStatusReportsABrokenEgressConfiguration(t *testing.T) {
 		t.Fatalf("JSON report hides the broken egress.json:\n%s", out.String())
 	}
 }
+
+// Without a readable egress.json the proxy bee run uses is unknown, so no
+// check sends the access token upstream.
+func TestAccountStatusSendsNothingUpstreamWithoutEgress(t *testing.T) {
+	config := accountStatusFixture(t, beewire.PlatformAccount{Platform: "openai", Status: "ready", AccountFingerprint: syntheticCodexFingerprint()}, true, time.Now().Add(time.Hour))
+	if err := writePrivateFixture(filepath.Join(filepath.Dir(config), "egress.json"), []byte(`{"targets": [`)); err != nil {
+		t.Fatal(err)
+	}
+	codexHome := t.TempDir()
+	raw, _ := json.Marshal(codexSample(time.Now().Add(time.Hour)))
+	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", codexHome)
+	var out bytes.Buffer
+	err := bee.Run(context.Background(), []string{"account-status", "--platform", "openai", "--verify", "--config", config}, &out)
+	if err == nil || !strings.Contains(err.Error(), "not sent") {
+		t.Fatalf("err = %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), syntheticCodexFingerprint()) || !strings.Contains(out.String(), "Check failed:") {
+		t.Fatalf("report:\n%s", out.String())
+	}
+}

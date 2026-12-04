@@ -194,8 +194,29 @@ func removeEgressSource(ctx context.Context, path, platform string) error {
 			delete(fields, "antigravity")
 		}
 		upstreams := platformUpstreams(platform)
+		// A Claude API key reaches the same host as a Claude subscription.
+		upstreams = slices.DeleteFunc(upstreams, func(t string) bool { return slices.Contains(keyUpstreamsOf(fields), t) })
 		return slices.DeleteFunc(targets, func(t string) bool { return slices.Contains(upstreams, t) })
 	})
+}
+
+// keyUpstreamsOf is keyUpstreams for an egress file still in raw fields.
+func keyUpstreamsOf(fields map[string]json.RawMessage) []string {
+	var targets []string
+	for field, platform := range map[string]*officialAPIPlatform{"openai_api": &openaiAPI, "claude_api": &claudeAPI, "gemini_api": &geminiAPI, "vertex_api": &vertexAPI} {
+		if _, ok := fields[field]; ok {
+			targets = append(targets, platform.target)
+		}
+	}
+	if raw, ok := fields["reseller"]; ok {
+		var reseller struct {
+			Reseller string `json:"reseller"`
+		}
+		if json.Unmarshal(raw, &reseller) == nil {
+			targets = append(targets, resellerEndpoints[reseller.Reseller].target)
+		}
+	}
+	return targets
 }
 
 // maskEmail keeps the first character and the domain, for log lines.

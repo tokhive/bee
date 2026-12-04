@@ -170,6 +170,19 @@ func (cfg *egressConfig) officialAPIs() []*officialAPISource {
 	return sources
 }
 
+// keyUpstreams is the targets the official API keys and the reseller supply
+// need, which outlive any subscription account sharing one of them.
+func (cfg *egressConfig) keyUpstreams() []string {
+	var targets []string
+	for _, source := range cfg.officialAPIs() {
+		targets = append(targets, source.spec().target)
+	}
+	if cfg.Reseller != nil {
+		targets = append(targets, resellerEndpoints[cfg.Reseller.Reseller].target)
+	}
+	return targets
+}
+
 func readEgress(ctx context.Context, path string) (*egressConfig, error) {
 	info, err := os.Lstat(path)
 	switch {

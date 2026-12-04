@@ -73,7 +73,7 @@ func TestAccountStatusShowsTheLocalAccountBesideHives(t *testing.T) {
 		{"confirmed", beewire.PlatformAccount{Platform: "openai", Status: "ready", AccountFingerprint: fingerprint, Generation: 2},
 			[]string{"authorization synchronized", "✓ The account signed in here is the one Hive has confirmed."}},
 		{"pending", beewire.PlatformAccount{Platform: "openai", Status: "confirmation_required", AccountFingerprint: other, PendingFingerprint: fingerprint, ConfirmationID: "confirmation-id-secret", Generation: 2},
-			[]string{"awaiting explicit confirmation", "bee confirm-account --platform openai --account-fingerprint " + fingerprint}},
+			[]string{"awaiting explicit confirmation", "bee confirm-account --platform openai --config CONFIG --account-fingerprint " + fingerprint}},
 		{"other", beewire.PlatformAccount{Platform: "openai", Status: "ready", AccountFingerprint: other, Generation: 2},
 			[]string{"an account Hive has not seen"}},
 		{"unregistered", beewire.PlatformAccount{Platform: "openai", Status: "not_configured"},
@@ -88,9 +88,16 @@ func TestAccountStatusShowsTheLocalAccountBesideHives(t *testing.T) {
 				t.Fatal(err, out.String())
 			}
 			for _, want := range append([]string{"openai", "Codex sign-in in", "plus", fingerprint}, tc.want...) {
+				// A suggested command repeats a non-default --config.
+				want = strings.ReplaceAll(want, "CONFIG", config)
 				if !strings.Contains(out.String(), want) {
 					t.Fatalf("missing %q:\n%s", want, out.String())
 				}
+			}
+			// Hive accepts the pending account only while it waits for
+			// confirmation; an account another Provider holds can't be.
+			if tc.name == "in use" && strings.Contains(out.String(), "bee confirm-account") {
+				t.Fatalf("suggested confirming an account in use:\n%s", out.String())
 			}
 			if strings.Contains(out.String(), "synthetic-") || strings.Contains(out.String(), "confirmation-id-secret") {
 				t.Fatalf("report exposed raw identity or the confirmation id:\n%s", out.String())
@@ -172,5 +179,46 @@ func TestAccountStatusNeedsAPlatformWithoutEgress(t *testing.T) {
 	err := bee.Run(context.Background(), []string{"account-status", "--config", filepath.Join(t.TempDir(), "bee.json")}, &out)
 	if err == nil || !strings.Contains(err.Error(), "--platform") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A check that fails leaves what was read locally in the report.
+func TestAccountStatusKeepsTheLocalSignInWhenACheckFails(t *testing.T) {
+	config := accountStatusFixture(t, beewire.PlatformAccount{Platform: "openai", Status: "ready", AccountFingerprint: syntheticCodexFingerprint()}, true, time.Now().Add(-time.Minute))
+	var out bytes.Buffer
+	// An expired token fails the OpenAI check before anything is sent.
+	if err := bee.Run(context.Background(), []string{"account-status", "--verify", "--config", config}, &out); err == nil {
+		t.Fatal("a failed check reported success")
+	}
+	for _, want := range []string{"access token expired", syntheticCodexFingerprint(), "Check failed:", "✓ The account signed in here is the one Hive has confirmed."} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q:\n%s", want, out.String())
+		}
+	}
+}
+
+// A broken egress.json is reported, not mistaken for one with no account.
+func TestAccountStatusReportsABrokenEgressConfiguration(t *testing.T) {
+	config := accountStatusFixture(t, beewire.PlatformAccount{Platform: "openai", Status: "ready", AccountFingerprint: syntheticCodexFingerprint()}, true, time.Now().Add(time.Hour))
+	if err := writePrivateFixture(filepath.Join(filepath.Dir(config), "egress.json"), []byte(`{"targets": [`)); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	err := bee.Run(context.Background(), []string{"account-status", "--config", config}, &out)
+	if err == nil || !strings.Contains(err.Error(), "egress.json could not be read") || !strings.Contains(err.Error(), "BEE-CONFIG-SYNTAX") {
+		t.Fatalf("err = %v", err)
+	}
+	out.Reset()
+	t.Setenv("CODEX_HOME", t.TempDir())
+	if err := bee.Run(context.Background(), []string{"account-status", "--platform", "openai", "--json", "--config", config}, &out); err != nil {
+		t.Fatal(err, out.String())
+	}
+	var report struct {
+		EgressError *struct {
+			Code string `json:"code"`
+		} `json:"egress_error"`
+	}
+	if json.Unmarshal(out.Bytes(), &report) != nil || report.EgressError == nil || report.EgressError.Code != "BEE-CONFIG-SYNTAX" {
+		t.Fatalf("JSON report hides the broken egress.json:\n%s", out.String())
 	}
 }

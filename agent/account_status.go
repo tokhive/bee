@@ -39,9 +39,15 @@ type accountReport struct {
 	// Match compares the two: confirmed, pending, other, unregistered or
 	// unknown (no local fingerprint to compare).
 	Match string `json:"match,omitempty"`
+	// EgressError is why egress.json could not be read, in which case the
+	// sign-in was looked for where Bee would look by default and may not be
+	// the one bee run uses.
+	EgressError *reportError `json:"egress_error,omitempty"`
 	// onlineFailed is an online check the provider asked for that did not
 	// complete.
 	onlineFailed bool
+	// configArg is the --config option to repeat in a suggested command.
+	configArg string
 }
 
 type hiveAccountView struct {
@@ -112,15 +118,33 @@ func accountStatusCommand(ctx context.Context, args []string, out io.Writer) err
 		platforms = []string{*platform}
 	case egress != nil && len(configuredPlatforms(egress)) > 0:
 		platforms = configuredPlatforms(egress)
+	case egressProblem != nil:
+		return fmt.Errorf("egress.json could not be read, so Bee does not know which accounts you supply: %v; fix it, or name one with --platform openai, claude or google", egressProblem)
 	default:
 		return errors.New("no account is configured in egress.json; name one with --platform openai, claude or google")
+	}
+	// Bee's requests to OpenAI and Anthropic leave through the configured
+	// proxy, as they do while bee run supplies the account, so a check shows
+	// the upstream the same address.
+	var proxy http.RoundTripper
+	if egress != nil && egress.ConnectProxy != "" {
+		if address, err := localConnectProxy(egress.ConnectProxy); err == nil {
+			proxy = officialTransport(address)
+		}
+	}
+	configArg := ""
+	if *configPath != defaultConfigPath() {
+		configArg = " --config " + shellWord(*configPath)
 	}
 
 	state, pairingErr := pairedState(*configPath)
 	reports := make([]accountReport, 0, len(platforms))
 	for _, p := range platforms {
-		report := accountReport{Platform: p}
-		readLocalAccount(ctx, &report, *configPath, egress, sources, *verify, *capabilities)
+		report := accountReport{Platform: p, configArg: configArg}
+		if egressProblem != nil {
+			report.EgressError = newReportError(egressProblem)
+		}
+		readLocalAccount(ctx, &report, *configPath, egress, sources, *verify, *capabilities, proxy)
 		if pairingErr != nil {
 			report.HiveError = newReportError(pairingErr)
 		} else if account, err := readPlatformAccount(ctx, state, p); err != nil {
@@ -202,42 +226,73 @@ func pairedState(configPath string) (localState, error) {
 
 // readLocalAccount fills in the sign-in on this machine for report.Platform,
 // read from where bee run would read it: the egress configuration's source,
-// unless a flag names another.
-func readLocalAccount(ctx context.Context, report *accountReport, configPath string, egress *egressConfig, flags accountSourceFlags, verify, capabilities bool) {
-	var local map[string]any
-	var err error
+// unless a flag names another. What can be read here stays in the report when
+// an online check then fails, which is when a provider most needs it.
+func readLocalAccount(ctx context.Context, report *accountReport, configPath string, egress *egressConfig, flags accountSourceFlags, verify, capabilities bool, proxy http.RoundTripper) {
 	online := verify || capabilities
+	checkFailed := func(err error) {
+		report.LocalError = newReportError(err)
+		report.onlineFailed = true
+	}
 	switch report.Platform {
 	case "openai":
 		source := codexAccountSource(egress, flags)
+		source.transport = proxy
 		report.Where = fmt.Sprintf("Codex sign-in in %s (%s)", source.Home, source.Store)
+		local, err := readCodexStatus(ctx, source, false)
+		if err != nil {
+			report.LocalError = newReportError(err)
+			return
+		}
+		report.Local = local
+		if !online {
+			return
+		}
 		// Codex has no identity query of its own: the account is in the
 		// sign-in, and reading its models and limits is how its access
 		// token is checked with OpenAI.
-		local, err = readCodexStatus(ctx, source, online)
-		if err == nil && online {
-			if reason, ok := local["capabilities_unknown_reason"].(string); ok {
-				err = fmt.Errorf("OpenAI did not answer the check: %s", reason)
-			} else {
-				local["validation"] = "openai_capabilities_read"
-				if !capabilities {
-					delete(local, "capabilities")
-				}
-			}
+		checked, err := readCodexStatus(ctx, source, true)
+		if err != nil {
+			checkFailed(err)
+			return
+		}
+		if reason, ok := checked["capabilities_unknown_reason"].(string); ok {
+			checkFailed(fmt.Errorf("OpenAI did not answer the check: %s", reason))
+			return
+		}
+		local["validation"] = "openai_capabilities_read"
+		if capabilities {
+			local["capabilities"] = checked["capabilities"]
 		}
 	case "claude":
-		var store claudeStore
-		store, err = claudeAccountStore(egress, flags)
+		store, err := claudeAccountStore(egress, flags)
 		if err != nil {
-			break
+			report.LocalError = newReportError(err)
+			return
 		}
 		report.Where = "Claude Code sign-in in " + store.where
-		local, err = readClaudeStatus(ctx, store.kind, store.read, online, nil)
-		if err == nil && capabilities {
-			var snapshot beewire.Capabilities
-			if snapshot, err = readClaudeCapabilities(ctx, store.read, nil); err == nil {
-				local["capabilities"] = snapshot
+		local, err := readClaudeStatus(ctx, store.kind, store.read, false, proxy)
+		if err != nil {
+			report.LocalError = newReportError(err)
+			return
+		}
+		report.Local = local
+		if !online {
+			return
+		}
+		verified, err := readClaudeStatus(ctx, store.kind, store.read, true, proxy)
+		if err != nil {
+			checkFailed(err)
+			return
+		}
+		report.Local = verified
+		if capabilities {
+			snapshot, err := readClaudeCapabilities(ctx, store.read, proxy)
+			if err != nil {
+				checkFailed(err)
+				return
 			}
+			verified["capabilities"] = snapshot
 		}
 	case beewire.GooglePlatform:
 		directory := filepath.Dir(configPath)
@@ -246,24 +301,32 @@ func readLocalAccount(ctx context.Context, report *accountReport, configPath str
 		}
 		store := antigravityStoreIn(directory)
 		report.Where = "Antigravity sign-in kept by Bee in " + store.path
-		var transport http.RoundTripper
-		if online {
-			transport = antigravityTransport(ctx, directory)
+		local, err := readAntigravityStatus(ctx, store, false, nil)
+		if err != nil {
+			report.LocalError = newReportError(err)
+			return
 		}
-		local, err = readAntigravityStatus(ctx, store, online, transport)
-		if err == nil && capabilities {
-			var snapshot beewire.Capabilities
-			if snapshot, err = readAntigravityCapabilities(ctx, store, transport); err == nil {
-				local["capabilities"] = snapshot
+		report.Local = local
+		if !online {
+			return
+		}
+		// Through the egress configuration's proxy, as for the others.
+		transport := antigravityTransport(ctx, directory)
+		verified, err := readAntigravityStatus(ctx, store, true, transport)
+		if err != nil {
+			checkFailed(err)
+			return
+		}
+		report.Local = verified
+		if capabilities {
+			snapshot, err := readAntigravityCapabilities(ctx, store, transport)
+			if err != nil {
+				checkFailed(err)
+				return
 			}
+			verified["capabilities"] = snapshot
 		}
 	}
-	if err != nil {
-		report.LocalError = newReportError(err)
-		report.onlineFailed = online
-		return
-	}
-	report.Local = local
 }
 
 // codexAccountSource is the Codex sign-in bee run reads: the egress
@@ -365,10 +428,7 @@ func printAccountReport(out io.Writer, report accountReport) {
 	}
 	fmt.Fprintln(out, " This machine")
 	row("Sign-in", report.Where)
-	switch {
-	case report.LocalError != nil:
-		row("Problem", formatReportError(report.LocalError))
-	case report.Local != nil:
+	if report.Local != nil {
 		value := func(key string) string {
 			if v, ok := report.Local[key]; ok && v != nil {
 				return fmt.Sprint(v)
@@ -395,6 +455,12 @@ func printAccountReport(out io.Writer, report accountReport) {
 		if snapshot, ok := report.Local["capabilities"].(beewire.Capabilities); ok {
 			printCapabilities(row, out, snapshot)
 		}
+	}
+	switch {
+	case report.LocalError != nil && report.onlineFailed:
+		row("Check failed", formatReportError(report.LocalError))
+	case report.LocalError != nil:
+		row("Problem", formatReportError(report.LocalError))
 	}
 	fmt.Fprintln(out, " Hive")
 	switch {
@@ -455,21 +521,39 @@ func accountNextStep(report accountReport) string {
 	if report.Hive == nil {
 		return ""
 	}
-	confirm := "bee confirm-account --platform " + report.Platform + " --account-fingerprint " + report.Hive.PendingFingerprint
+	if report.Hive.Status == "account_in_use" {
+		return "! Another Provider supplies this account. Sign in to the official client with an account no other Provider supplies."
+	}
+	// Hive accepts the pending account only while it waits for confirmation.
+	waiting := report.Hive.Status == "confirmation_required" && report.Hive.PendingFingerprint != ""
+	confirm := "bee confirm-account --platform " + report.Platform + report.configArg + " --account-fingerprint " + report.Hive.PendingFingerprint
 	switch report.Match {
 	case "confirmed":
 		return "✓ The account signed in here is the one Hive has confirmed."
 	case "pending":
-		return "! This machine is signed in to the account waiting for confirmation. To supply it, run:\n     " + confirm
+		if waiting {
+			return "! This machine is signed in to the account waiting for confirmation. To supply it, run:\n     " + confirm
+		}
 	case "other":
 		return "! This machine is signed in to an account Hive has not seen. A running Bee reports it on its next synchronization, and Hive then asks you to confirm the switch."
 	case "unregistered":
 		return "Hive holds no account for " + report.Platform + " yet; a running Bee registers this one (check with bee status)."
 	case "unknown":
-		if report.Hive.PendingFingerprint != "" {
+		if waiting {
 			return "! Hive is waiting for you to confirm another account. Add --verify to check it is the one signed in here, then run:\n     " + confirm
 		}
 		return "Add --verify to check that the account signed in here is the one Hive has confirmed."
 	}
 	return ""
+}
+
+// shellWord quotes value for a POSIX shell when it needs it, so a printed
+// command can be pasted as it is.
+func shellWord(value string) string {
+	if value != "" && strings.IndexFunc(value, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-+:@%", r))
+	}) < 0 {
+		return value
+	}
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }

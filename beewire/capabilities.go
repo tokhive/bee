@@ -52,6 +52,12 @@ type Capabilities struct {
 	// so a level Hive has no name for is still found. A report without it is
 	// read by the level names Hive knows.
 	ThinkingLevels map[string][]string `json:"thinking_levels,omitempty"`
+
+	// ModelEnums, for a Google account, is the upstream's enum for each
+	// model it lists (MODEL_PLACEHOLDER_M532 for gemini-4-neon-high), which
+	// the Antigravity CLI names in its request labels and Hive names the same
+	// way. A model without one is sent without it.
+	ModelEnums map[string]string `json:"model_enums,omitempty"`
 }
 
 // Credits is what the usage report says about an account's paid balance.
@@ -112,6 +118,29 @@ func validThinkingLevels(platform, status string, levels map[string][]string, li
 				return false
 			}
 			seen[suffix] = true
+		}
+	}
+	return true
+}
+
+// modelEnum is a model enum as Antigravity's listing names it.
+var modelEnum = regexp.MustCompile(`^MODEL_[A-Z0-9_]{1,64}$`)
+
+// ValidModelEnum reports whether enum is a model enum fit to send in a label.
+func ValidModelEnum(enum string) bool { return modelEnum.MatchString(enum) }
+
+// validModelEnums checks a report's model enums: a ready Google report only,
+// each for a listed model and well formed.
+func validModelEnums(platform, status string, enums map[string]string, listed map[string]bool) bool {
+	if len(enums) == 0 {
+		return true
+	}
+	if platform != GooglePlatform || status != "ready" || len(enums) > maxCapabilityModels(platform) {
+		return false
+	}
+	for model, enum := range enums {
+		if !listed[model] || !ValidModelEnum(enum) {
+			return false
 		}
 	}
 	return true
@@ -203,7 +232,7 @@ func (c Capabilities) ValidFor(platform string, now time.Time) bool {
 		}
 		seen[model] = true
 	}
-	if !validThinkingLevels(platform, c.Status, c.ThinkingLevels, seen) {
+	if !validThinkingLevels(platform, c.Status, c.ThinkingLevels, seen) || !validModelEnums(platform, c.Status, c.ModelEnums, seen) {
 		return false
 	}
 	if c.Status == "unknown" {

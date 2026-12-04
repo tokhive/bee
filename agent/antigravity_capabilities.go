@@ -29,6 +29,9 @@ type antigravityCapabilitySource struct {
 	// when it resets (fetchAvailableModels' quotaInfo).
 	metadataLevels map[string][]string
 	metadataSpent  map[string]time.Time
+	// metadataEnums are the listing's model enum for each model supplied
+	// (each listing entry's own "model" field).
+	metadataEnums map[string]string
 	// metadataStored is the stored plan the metadata was read for. The plan
 	// reported is the one Google names, which a sign-in stored before a
 	// change of subscription does not show until its next refresh.
@@ -151,7 +154,7 @@ func (s *antigravityCapabilitySource) observe(ctx context.Context, credential an
 	// from the one that serves this account's requests and from no other. The
 	// plan decides which; it is asked for where the stored plan is served,
 	// which is the same endpoint unless the subscription has just changed.
-	plan, models, levels, spent, body := s.metadataPlan, s.metadataModels, s.metadataLevels, s.metadataSpent, map[string]string{"project": credential.ProjectID}
+	plan, models, levels, spent, enums, body := s.metadataPlan, s.metadataModels, s.metadataLevels, s.metadataSpent, s.metadataEnums, map[string]string{"project": credential.ProjectID}
 	metadataFresh := s.metadataAt.IsZero() || s.metadataStored != credential.Plan || !now.Before(s.metadataAt.Add(capabilityMetadataTTL))
 	if metadataFresh {
 		account, err := antigravityLoad(credential.AccessToken, antigravityOn(ctx, transport, credential.base(), credential.AccessToken))
@@ -172,6 +175,7 @@ func (s *antigravityCapabilitySource) observe(ctx context.Context, credential an
 		models = antigravityModels(listing.Models)
 		levels = antigravityThinkingLevels(listing.GroupedModels, models)
 		spent = antigravitySpent(listing.Models, now)
+		enums = antigravityModelEnums(listing.Models, models)
 	}
 	var summary antigravityQuota
 	if err := antigravityQuotaSummary.post(ctx, transport, antigravityBase(beewire.AntigravityHostFor(plan)), credential.AccessToken, body, &summary); err != nil {
@@ -185,6 +189,7 @@ func (s *antigravityCapabilitySource) observe(ctx context.Context, credential an
 	result := unknown
 	result.Status, result.Plan, result.Windows = "ready", plan, windows
 	result.Models, result.ThinkingLevels = antigravityAvailable(models, levels, spent, now)
+	result.ModelEnums = antigravityEnumsOf(enums, result.Models)
 	result.MetadataObservedAt = s.metadataAt
 	if metadataFresh {
 		result.MetadataObservedAt = now
@@ -194,7 +199,7 @@ func (s *antigravityCapabilitySource) observe(ctx context.Context, credential an
 	}
 	if metadataFresh {
 		s.metadataModels, s.metadataPlan, s.metadataStored, s.metadataAt = models, plan, credential.Plan, now
-		s.metadataLevels, s.metadataSpent = levels, spent
+		s.metadataLevels, s.metadataSpent, s.metadataEnums = levels, spent, enums
 	}
 	s.cached, s.cachedAt = result, now
 	return result
@@ -245,6 +250,41 @@ func antigravityThinkingLevels(grouped map[string]json.RawMessage, models []stri
 		return nil
 	}
 	return levels
+}
+
+// antigravityModelEnums are the model enums a listing names for the models
+// supplied: each entry's "model" field, such as MODEL_PLACEHOLDER_M532 for
+// gemini-4-neon-high. The Antigravity CLI sends the enum of the model it calls
+// in its request labels (model_enum), and Hive sends it the same way. An entry
+// without a well-formed enum is left out; Hive then sends none for it.
+func antigravityModelEnums(listed map[string]json.RawMessage, models []string) map[string]string {
+	enums := map[string]string{}
+	for _, id := range models {
+		var model struct {
+			Enum string `json:"model"`
+		}
+		if json.Unmarshal(listed[id], &model) == nil && beewire.ValidModelEnum(model.Enum) {
+			enums[id] = model.Enum
+		}
+	}
+	if len(enums) == 0 {
+		return nil
+	}
+	return enums
+}
+
+// antigravityEnumsOf are the enums of the models reported.
+func antigravityEnumsOf(enums map[string]string, models []string) map[string]string {
+	var kept map[string]string
+	for _, id := range models {
+		if enum, ok := enums[id]; ok {
+			if kept == nil {
+				kept = map[string]string{}
+			}
+			kept[id] = enum
+		}
+	}
+	return kept
 }
 
 // antigravitySpent are the listed models whose own quota is spent, with when

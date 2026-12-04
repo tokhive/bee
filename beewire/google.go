@@ -17,19 +17,36 @@ const (
 	AntigravityDailyHost = "daily-cloudcode-pa.googleapis.com:443"
 )
 
-// AntigravityClientVersion is the Antigravity release requests are sent as
-// when nothing configures another. The upstream lists newer models only to a
-// recent enough client, so this follows the releases rather than staying put.
-const AntigravityClientVersion = "2.32.1"
+// AntigravityClientVersion is the Antigravity CLI (agy) release requests are
+// sent as when nothing configures another. The upstream lists newer models
+// only to a recent enough client, so this follows the releases rather than
+// staying put. agy 1.5.24 was listed the Gemini 4 and Claude 5.5 models.
+const AntigravityClientVersion = "1.5.24"
 
-// AntigravityUserAgent is the User-Agent of the Antigravity client at version.
-// A Bee's account calls and Hive's generation requests both send it, so the
-// upstream sees one client for an account.
+// antigravityChangelists are the builds of agy releases: its User-Agent names
+// the build (cl=...) beside the release. The build is not the Go toolchain's
+// cl/ in the binary; it is read off a capture of the release's own requests.
+// agy 1.5.24 sent, on 2026-12-04,
+//
+//	antigravity/cli/1.5.24 (aidev_client; os_type=darwin; arch=arm64; cl=1035940972; auth_method=consumer)
+//
+// Add the release's entry when AntigravityClientVersion moves.
+var antigravityChangelists = map[string]string{
+	"1.5.24": "1035940972",
+}
+
+// AntigravityUserAgent is the User-Agent of the Antigravity CLI at version,
+// signed in with a personal Google account as a Bee's accounts are. A Bee's
+// account calls and Hive's generation requests both send it, so the upstream
+// sees one client for an account. A release whose build is not known is sent
+// as AntigravityClientVersion, so the User-Agent never pairs a release with
+// another release's build.
 func AntigravityUserAgent(version string) string {
-	if !ValidClientVersion(version) {
-		version = AntigravityClientVersion
+	changelist, known := antigravityChangelists[version]
+	if !known || !ValidClientVersion(version) {
+		version, changelist = AntigravityClientVersion, antigravityChangelists[AntigravityClientVersion]
 	}
-	return "antigravity/hub/" + version + " (aidev_client; os_type=darwin; arch=arm64)"
+	return "antigravity/cli/" + version + " (aidev_client; os_type=darwin; arch=arm64; cl=" + changelist + "; auth_method=consumer)"
 }
 
 // AntigravityHostFor is the host that serves an account on plan.

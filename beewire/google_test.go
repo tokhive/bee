@@ -32,6 +32,24 @@ func TestAntigravityModelFollowsTheThinkingLevelAnAccountLists(t *testing.T) {
 	}
 }
 
+func TestAntigravityUserAgentNamesTheReleaseBuild(t *testing.T) {
+	for _, test := range []struct{ version, want string }{
+		// The User-Agent agy 1.5.24 sent, byte for byte.
+		{"1.5.24", "antigravity/cli/1.5.24 (aidev_client; os_type=darwin; arch=arm64; cl=1035940972; auth_method=consumer)"},
+		// A release whose build is not known, or no release at all, is
+		// sent as the default one rather than with a build it is not.
+		{"1.9.0", "antigravity/cli/1.5.24 (aidev_client; os_type=darwin; arch=arm64; cl=1035940972; auth_method=consumer)"},
+		{"", "antigravity/cli/1.5.24 (aidev_client; os_type=darwin; arch=arm64; cl=1035940972; auth_method=consumer)"},
+	} {
+		if got := AntigravityUserAgent(test.version); got != test.want {
+			t.Errorf("%q: got %q, want %q", test.version, got, test.want)
+		}
+	}
+	if _, known := antigravityChangelists[AntigravityClientVersion]; !known {
+		t.Fatalf("AntigravityClientVersion %s has no build in antigravityChangelists", AntigravityClientVersion)
+	}
+}
+
 func TestGoogleCapabilities(t *testing.T) {
 	now := time.Now()
 	used, exhausted := 20, 100

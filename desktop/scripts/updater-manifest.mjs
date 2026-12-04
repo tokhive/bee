@@ -6,7 +6,7 @@
 //     out/macos-aarch64/darwin-aarch64.json out/macos-x64/darwin-x86_64.json > latest.json
 //
 // The base URL is where the update archives are published, e.g.
-// https://github.com/tokhive/bee/releases/download/desktop-v1.2.3. An entry's
+// https://github.com/tokhive/bee/releases/download/v1.2.3. An entry's
 // file name is its platform key.
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";

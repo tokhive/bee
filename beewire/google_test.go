@@ -114,6 +114,22 @@ func TestGoogleCapabilities(t *testing.T) {
 	if c.ValidFor(GooglePlatform, now) {
 		t.Fatal("129 models accepted")
 	}
+	c.Models = []string{"gemini-4-carbon", "gemini-4-neon-high"}
+	c.ModelEnums = map[string]string{"gemini-4-neon-high": "MODEL_PLACEHOLDER_M532"}
+	if !c.ValidFor(GooglePlatform, now) {
+		t.Fatal("a model enum for a listed model was rejected")
+	}
+	for _, enums := range []map[string]string{{"gemini-4-argon-low": "MODEL_PLACEHOLDER_M438"}, {"gemini-4-carbon": "M532"}, {"gemini-4-carbon": "MODEL_X\n"}} {
+		c.ModelEnums = enums
+		if c.ValidFor(GooglePlatform, now) {
+			t.Fatalf("model enums accepted: %v", enums)
+		}
+	}
+	enums, listed := map[string]string{"gemini-4-carbon": "MODEL_PLACEHOLDER_M427"}, map[string]bool{"gemini-4-carbon": true}
+	if validModelEnums("openai", "ready", enums, listed) || validModelEnums(GooglePlatform, "unknown", enums, listed) || !validModelEnums(GooglePlatform, "ready", enums, listed) {
+		t.Fatal("model enums were checked against the wrong platform or status")
+	}
+	c.ModelEnums = nil
 	c.Models, c.ClientVersion = []string{"gemini-4-carbon"}, "2.23.0"
 	if c.ValidFor(GooglePlatform, now) {
 		t.Fatal("a Google report named a client release")

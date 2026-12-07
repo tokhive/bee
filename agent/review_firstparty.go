@@ -1,6 +1,7 @@
 package bee
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -178,16 +179,18 @@ func (w *reviewWorker) refuse(executor, reason string) {
 
 // reviewReadiness is one executor as bee review status and bee doctor show
 // it: whether its CLI is installed, whether third-party settings stop it,
-// and the settings that only bring a warning.
+// the settings that only bring a warning and, for agy, whether it is signed
+// in with a sandbox that runs (agyReadiness).
 type reviewReadiness struct {
 	Executor  string
 	Path      string
 	Blocked   string
 	Warnings  []string
 	Installed bool
+	NotReady  agyProblem
 }
 
-func reviewReadinessOf() []reviewReadiness {
+func reviewReadinessOf(ctx context.Context) []reviewReadiness {
 	home, _ := os.UserHomeDir()
 	var out []reviewReadiness
 	for _, executor := range []string{beewire.AgentReviewClaude, beewire.AgentReviewAgy} {
@@ -204,6 +207,9 @@ func reviewReadinessOf() []reviewReadiness {
 			} else if !setting.Blocking {
 				r.Warnings = append(r.Warnings, setting.Where)
 			}
+		}
+		if executor == beewire.AgentReviewAgy && r.Installed && r.Blocked == "" {
+			r.NotReady = agyReadiness(ctx, r.Path)
 		}
 		out = append(out, r)
 	}

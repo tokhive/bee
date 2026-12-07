@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -49,14 +50,17 @@ func agyPrompt(task beewire.AgentReviewTask) ([]byte, error) {
 }
 
 // runAgy runs agy in the checkout and follows its stream like runClaude: the
-// usage of each model response against the cap, and the result.
+// usage of each model response against the cap, and the result. agy's log
+// goes beside the checkout, where a failed review reads whether the
+// terminal sandbox ran.
 func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.AgentReviewTask, repo string) beewire.AgentReviewResult {
 	meter := run.meter
 	input, err := agyPrompt(task)
 	if err != nil {
 		return reviewFailure(nil, err.Error())
 	}
-	command := exec.CommandContext(run.ctx, w.agy, agyArguments(task)...)
+	logFile := filepath.Join(filepath.Dir(repo), "agy.log")
+	command := exec.CommandContext(run.ctx, w.agy, append(agyArguments(task), "--log-file", logFile)...)
 	command.Dir = repo
 	command.Env = reviewEnv(beewire.AgentReviewAgy, os.Environ())
 	command.Stdin = strings.NewReader(string(input))
@@ -71,6 +75,9 @@ func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.
 		return reviewFailure(nil, "could not start agy: "+err.Error())
 	}
 	var final *agyResult
+	// toolError is the last tool call agy reported failing: when a review
+	// ends without findings, it is usually why.
+	var toolError string
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 64<<10), 16<<20)
 	for scanner.Scan() {
@@ -81,6 +88,9 @@ func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.
 		switch event.Event {
 		case "step_update":
 			step := event.Step
+			if step != nil && step.Type == "tool" && step.State == "ERROR" && step.Tool != nil && step.Tool.Error != nil {
+				toolError = strings.TrimSpace(step.Tool.Error.Message)
+			}
 			if step == nil || step.State != "DONE" || step.Type != "agent_response" || step.Usage == nil {
 				continue
 			}
@@ -107,6 +117,11 @@ func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.
 	if final == nil {
 		_, usage := meter.snapshot()
 		message := "agy ended without a result"
+		if reason := agySandboxUnavailable(logFile); reason != "" {
+			problem := agyNoSandbox(reason)
+			w.agyBroke(problem)
+			return reviewFailure(usage, message+": "+problem.Why)
+		}
 		if waitErr != nil {
 			message += ": " + waitErr.Error()
 		}
@@ -124,11 +139,28 @@ func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.
 	}
 	if final.Status != "SUCCESS" || len(final.Structured) == 0 || json.Unmarshal(final.Structured, &findings) != nil {
 		message := "agy did not finish the review"
+		text := strings.TrimSpace(final.Error)
+		switch reason := agySandboxUnavailable(logFile); {
+		case final.Status == "ERROR" && strings.Contains(strings.ToLower(text), "authenticat"):
+			// The sign-in failed: the next review would fail the same way.
+			problem := agyNotSignedIn(text)
+			w.agyBroke(problem)
+			return reviewFailure(usage, message+": "+problem.Why)
+		case reason != "":
+			// Without its sandbox agy asks before each command, nobody can
+			// answer, and the turn ends at the first one.
+			problem := agyNoSandbox(reason)
+			w.agyBroke(problem)
+			return reviewFailure(usage, message+": "+problem.Why)
+		}
 		if final.Status != "" && final.Status != "SUCCESS" {
 			message += ": " + strings.ToLower(final.Status)
 		}
-		if text := strings.TrimSpace(final.Error); text != "" {
+		if text != "" {
 			message += ": " + text
+		}
+		if toolError != "" {
+			message += ": the last tool call failed: " + toolError
 		}
 		return reviewFailure(usage, message)
 	}
@@ -149,6 +181,14 @@ type agyStep struct {
 	State        string    `json:"state"`
 	Type         string    `json:"step_type"`
 	Usage        *agyUsage `json:"usage"`
+	Tool         *agyTool  `json:"tool_info"`
+}
+
+// agyTool is a tool call in a step, as far as a failure goes.
+type agyTool struct {
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error"`
 }
 
 type agyResult struct {

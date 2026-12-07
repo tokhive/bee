@@ -24,13 +24,13 @@ import (
 // per process; tests replace it.
 var codexUserAgentSuffix = sync.OnceValue(func() string {
 	osType, osVersion, arch := machinePlatform()
-	return codexUserAgentSuffixFor(osType, osVersion, arch, os.Getenv)
+	return codexUserAgentSuffixFor(osType, osVersion, arch, os.LookupEnv)
 })
 
 // codexUserAgentSuffixFor builds the suffix from the platform and the
 // environment the way Codex does. A character a header cannot carry becomes
 // an underscore, as Codex's sanitize_user_agent does.
-func codexUserAgentSuffixFor(osType, osVersion, arch string, getenv func(string) string) string {
+func codexUserAgentSuffixFor(osType, osVersion, arch string, lookup func(string) (string, bool)) string {
 	if osType == "" {
 		osType = "Unknown"
 	}
@@ -40,7 +40,7 @@ func codexUserAgentSuffixFor(osType, osVersion, arch string, getenv func(string)
 	if arch == "" {
 		arch = "unknown"
 	}
-	suffix := " (" + osType + " " + osVersion + "; " + arch + ") " + codexTerminalToken(getenv)
+	suffix := " (" + osType + " " + osVersion + "; " + arch + ") " + codexTerminalToken(lookup)
 	return strings.Map(func(r rune) rune {
 		if r < ' ' || r > '~' {
 			return '_'
@@ -49,21 +49,71 @@ func codexUserAgentSuffixFor(osType, osVersion, arch string, getenv func(string)
 	}, suffix)
 }
 
-// codexTerminalToken is the terminal part Codex writes: TERM_PROGRAM, with
-// TERM_PROGRAM_VERSION after a slash when set (tmux is skipped, as Codex
-// skips it, so the terminal underneath is named), else TERM, else
-// "unknown", which is what a Bee started as a service has.
-func codexTerminalToken(getenv func(string) string) string {
-	if program := strings.TrimSpace(getenv("TERM_PROGRAM")); program != "" && !strings.EqualFold(program, "tmux") {
-		if version := strings.TrimSpace(getenv("TERM_PROGRAM_VERSION")); version != "" {
-			return program + "/" + version
+// codexTerminalToken is the terminal part Codex writes, ported from codex-rs
+// terminal-detection (unchanged from 0.174.0 to main as of 2026-12-07):
+// TERM_PROGRAM with TERM_PROGRAM_VERSION unless it names tmux, then the
+// terminal-specific variables in Codex's order, then TERM, then "unknown",
+// which is what a Bee started as a service has. Codex skips a tmux
+// TERM_PROGRAM and goes on probing; it does not ask tmux for the client's
+// terminal. lookup reports whether a variable is set, as os.LookupEnv does:
+// several probes count a variable that is set but empty.
+func codexTerminalToken(lookup func(string) (string, bool)) string {
+	has := func(name string) bool {
+		_, ok := lookup(name)
+		return ok
+	}
+	// A value that is only whitespace counts as unset; any other is kept as
+	// it is, spaces included, and sanitized at the end.
+	nonEmpty := func(name string) string {
+		value, _ := lookup(name)
+		if strings.TrimSpace(value) == "" {
+			return ""
 		}
-		return program
+		return value
 	}
-	if term := strings.TrimSpace(getenv("TERM")); term != "" {
-		return term
+	named := func(name, version string) string {
+		if version == "" {
+			return name
+		}
+		return name + "/" + version
 	}
-	return "unknown"
+	term, _ := lookup("TERM")
+
+	var token string
+	switch program := nonEmpty("TERM_PROGRAM"); {
+	case program != "" && !strings.EqualFold(program, "tmux"):
+		token = named(program, nonEmpty("TERM_PROGRAM_VERSION"))
+	case nonEmpty("GHOSTTY_RESOURCES_DIR") != "":
+		token = "Ghostty"
+	case has("WEZTERM_VERSION"):
+		token = named("WezTerm", nonEmpty("WEZTERM_VERSION"))
+	case has("ITERM_SESSION_ID") || has("ITERM_PROFILE") || has("ITERM_PROFILE_NAME"):
+		token = "iTerm.app"
+	case has("KITTY_WINDOW_ID") || strings.Contains(term, "kitty"):
+		token = "kitty"
+	case has("ALACRITTY_SOCKET") || term == "alacritty":
+		token = "Alacritty"
+	case has("KONSOLE_VERSION"):
+		token = named("Konsole", nonEmpty("KONSOLE_VERSION"))
+	case has("GNOME_TERMINAL_SCREEN"):
+		token = "gnome-terminal"
+	case has("VTE_VERSION"):
+		token = named("VTE", nonEmpty("VTE_VERSION"))
+	case has("WT_SESSION"):
+		token = "WindowsTerminal"
+	case nonEmpty("TERM") != "":
+		token = term
+	default:
+		token = "unknown"
+	}
+	// Codex's sanitize_header_value: anything but letters, digits and -_./
+	// becomes an underscore, one per character.
+	return strings.Map(func(r rune) rune {
+		if r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_./", r)) {
+			return r
+		}
+		return '_'
+	}, token)
 }
 
 // osInfoVersion formats a version string the way os_info's

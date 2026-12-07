@@ -103,7 +103,7 @@ func (s capabilitySource) valid() bool {
 // defaultCodexClientVersion is the Codex release Bee speaks as when neither
 // the installed Codex nor its directory says which one runs. Keep it equal to
 // Hive's.
-const defaultCodexClientVersion = "0.161.0"
+const defaultCodexClientVersion = "0.174.0"
 
 // codexFallbackUserAgentSuffix is the OS, architecture and terminal segment a
 // Codex client's User-Agent always carries after its release. Every request

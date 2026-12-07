@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -206,19 +207,27 @@ func agyConversation(out []byte) string {
 	scanner := bufio.NewScanner(bytes.NewReader(out))
 	scanner.Buffer(make([]byte, 64<<10), 16<<20)
 	for scanner.Scan() {
-		var event struct {
-			Conversation string `json:"conversation_id"`
-		}
-		if json.Unmarshal(scanner.Bytes(), &event) == nil && event.Conversation != "" {
-			return event.Conversation
+		var event agyEvent
+		if json.Unmarshal(scanner.Bytes(), &event) == nil {
+			if id := event.conversation(); id != "" {
+				return id
+			}
 		}
 	}
 	return ""
 }
 
-// forgetAgyConversation deletes a conversation agy saved.
+// agyConversationID is the form of agy's conversation ids. The id becomes a
+// path, so Bee deletes no conversation whose id has another form.
+var agyConversationID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// forgetAgyConversation deletes a conversation agy saved. `agy conversations
+// clean` deletes the conversation but, as of agy 1.5.25, not its brain
+// directory, which keeps the transcript and every tool's output, so Bee
+// removes that as well. agy's conversation indexes still keep its title:
+// for a review, the pull request's repository, number and title.
 func forgetAgyConversation(ctx context.Context, agy, id string) {
-	if id == "" {
+	if !agyConversationID.MatchString(id) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -228,6 +237,13 @@ func forgetAgyConversation(ctx context.Context, agy, id string) {
 	command.WaitDelay = 5 * time.Second
 	if err := command.Run(); err != nil {
 		slog.Debug("agy conversation not deleted", "module", "review", "conversation", id, "error", err.Error())
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	if err := os.RemoveAll(filepath.Join(home, ".gemini", "antigravity-cli", "brain", id)); err != nil {
+		slog.Debug("agy conversation files not deleted", "module", "review", "conversation", id, "error", err.Error())
 	}
 }
 

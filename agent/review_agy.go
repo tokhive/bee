@@ -52,7 +52,8 @@ func agyPrompt(task beewire.AgentReviewTask) ([]byte, error) {
 // runAgy runs agy in the checkout and follows its stream like runClaude: the
 // usage of each model response against the cap, and the result. agy's log
 // goes beside the checkout, where a failed review reads whether the
-// terminal sandbox ran.
+// terminal sandbox ran. The conversation agy saves holds the pull request's
+// code, so it is deleted once agy has ended.
 func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.AgentReviewTask, repo string) beewire.AgentReviewResult {
 	meter := run.meter
 	input, err := agyPrompt(task)
@@ -78,12 +79,16 @@ func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.
 	// toolError is the last tool call agy reported failing: when a review
 	// ends without findings, it is usually why.
 	var toolError string
+	var conversation string
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 64<<10), 16<<20)
 	for scanner.Scan() {
 		var event agyEvent
 		if json.Unmarshal(scanner.Bytes(), &event) != nil {
 			continue
+		}
+		if conversation == "" {
+			conversation = event.conversation()
 		}
 		switch event.Event {
 		case "step_update":
@@ -103,6 +108,7 @@ func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.
 		}
 	}
 	waitErr := command.Wait()
+	defer forgetAgyConversation(context.WithoutCancel(ctx), w.agy, conversation)
 	if run.outcome() != "" {
 		_, usage := meter.snapshot()
 		if final != nil && final.Usage != nil {
@@ -170,9 +176,26 @@ func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.
 // agyEvent is a line of agy's stream-json output, as far as the Bee reads
 // it.
 type agyEvent struct {
-	Event  string     `json:"event"`
-	Step   *agyStep   `json:"step_update"`
-	Result *agyResult `json:"result"`
+	Event string `json:"event"`
+	// Conversation is set on the init event; steps and the result carry
+	// their own.
+	Conversation string     `json:"conversation_id"`
+	Step         *agyStep   `json:"step_update"`
+	Result       *agyResult `json:"result"`
+}
+
+// conversation is the conversation an event belongs to, empty when it does
+// not say.
+func (e agyEvent) conversation() string {
+	switch {
+	case e.Conversation != "":
+		return e.Conversation
+	case e.Step != nil:
+		return e.Step.Conversation
+	case e.Result != nil:
+		return e.Result.Conversation
+	}
+	return ""
 }
 
 type agyStep struct {
@@ -192,10 +215,11 @@ type agyTool struct {
 }
 
 type agyResult struct {
-	Status     string          `json:"status"`
-	Error      string          `json:"error"`
-	Usage      *agyUsage       `json:"usage"`
-	Structured json.RawMessage `json:"structured_output"`
+	Conversation string          `json:"conversation_id"`
+	Status       string          `json:"status"`
+	Error        string          `json:"error"`
+	Usage        *agyUsage       `json:"usage"`
+	Structured   json.RawMessage `json:"structured_output"`
 }
 
 // agyUsage is agy's token count. input_tokens excludes cache reads, and

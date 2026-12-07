@@ -60,6 +60,12 @@ type reviewWorker struct {
 	blockedNoted map[string]string
 	// pausedUntil holds claims back while claude's usage limit is reached.
 	pausedUntil time.Time
+	// agyUnready is why agy is not ready for review tasks, as the last check
+	// or review found it, and agyChecked when (refreshAgy).
+	agyUnready agyProblem
+	agyChecked time.Time
+	// checkAgy checks agy's readiness; tests replace it.
+	checkAgy func(context.Context) agyProblem
 }
 
 // newReviewWorker returns nil when neither Claude Code nor the Antigravity
@@ -94,15 +100,20 @@ func reviewCLI(name, override string) string {
 	return path
 }
 
-// executors are the CLIs this Bee can run tasks with now: installed, and
-// not refused for a third-party setting (reviewBlocked).
+// executors are the CLIs this Bee can run tasks with now: installed, not
+// refused for a third-party setting (reviewBlocked) and, for agy, signed in
+// with a sandbox that runs (refreshAgy).
 func (w *reviewWorker) executors() []string {
 	var out []string
 	for executor, path := range map[string]string{beewire.AgentReviewClaude: w.claude, beewire.AgentReviewAgy: w.agy} {
 		if path == "" {
 			continue
 		}
-		if why := w.reviewBlocked(executor); why != "" {
+		why := w.reviewBlocked(executor)
+		if why == "" && executor == beewire.AgentReviewAgy {
+			why = w.agyNotReady()
+		}
+		if why != "" {
 			w.noteBlocked(executor, why)
 			continue
 		}
@@ -150,6 +161,7 @@ func (w *reviewWorker) run(ctx context.Context) {
 			checked = time.Now()
 		}
 		if enabled {
+			w.refreshAgy(ctx)
 			w.claim(ctx)
 		}
 		select {

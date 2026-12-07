@@ -171,7 +171,7 @@ func diagnose(ctx context.Context, configPath, egressPath string) doctorReport {
 		checkPlatform(ctx, &report, state, platform, egress != nil)
 	}
 
-	checkReview(&report)
+	checkReview(ctx, &report)
 
 	report.OK = true
 	for _, c := range report.Checks {
@@ -426,13 +426,15 @@ func printReport(out io.Writer, report doctorReport) {
 // checkReview reports whether this machine can take Agent mode PR review
 // tasks with each CLI. Review tasks are optional, so a refusal is a warning,
 // not a failure.
-func checkReview(report *doctorReport) {
-	for _, r := range reviewReadinessOf() {
+func checkReview(ctx context.Context, report *doctorReport) {
+	for _, r := range reviewReadinessOf(ctx) {
 		name := "review (" + r.Executor + ")"
 		switch {
 		case !r.Installed:
 		case r.Blocked != "":
 			report.add(check{Name: name, Status: "warn", Detail: "review tasks refused: " + r.Blocked, Fix: "remove the third-party setting; a third-party API cannot vouch for the model a review uses"})
+		case r.NotReady.Why != "":
+			report.add(check{Name: name, Status: "warn", Detail: "review tasks not taken: " + r.NotReady.Why, Fix: r.NotReady.Fix})
 		case len(r.Warnings) > 0:
 			report.add(check{Name: name, Status: "pass", Detail: "ready; reviews ignore " + strings.Join(r.Warnings, "; ") + " and check that claude answers from Anthropic"})
 		default:

@@ -232,11 +232,37 @@ func TestReviewWithTheRealAgy(t *testing.T) {
 	task := beewire.AgentReviewTask{ID: "live", Executor: beewire.AgentReviewAgy, ArchiveURL: archive.URL, Model: model, Prompt: "Review main.go for bugs and return the findings.", SystemPrompt: "Report only problems you are confident about.", Schema: json.RawMessage(schema), CapUSD: "1.00",
 		Prices:   map[string]beewire.AgentReviewPrice{model: {Input: "1", Output: "5", CacheRead: "0.1"}},
 		Deadline: time.Now().Add(5 * time.Minute)}
+	before := savedAgyConversations(t)
 	result := w.review(context.Background(), task)
 	t.Logf("result: outcome=%s error=%q usage=%+v comments=%d", result.Outcome, result.Error, result.Usage, len(result.Comments))
 	if result.Outcome != beewire.AgentReviewCompleted || len(result.Comments) == 0 || result.Usage[model].Input == 0 {
 		t.Fatalf("review: %+v", result)
 	}
+	for id := range savedAgyConversations(t) {
+		if !before[id] {
+			t.Errorf("the review left agy's conversation %s behind", id)
+		}
+	}
+}
+
+// savedAgyConversations are the conversations agy keeps for this user, by
+// their conversation files and brain directories.
+func savedAgyConversations(t *testing.T) map[string]bool {
+	t.Helper()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := map[string]bool{}
+	for _, dir := range []string{"conversations", "brain"} {
+		entries, _ := os.ReadDir(filepath.Join(home, ".gemini", "antigravity-cli", dir))
+		for _, entry := range entries {
+			if id := strings.TrimSuffix(entry.Name(), ".db"); agyConversationID.MatchString(id) {
+				saved[id] = true
+			}
+		}
+	}
+	return saved
 }
 
 func TestReviewEnvDropsThirdPartySettings(t *testing.T) {

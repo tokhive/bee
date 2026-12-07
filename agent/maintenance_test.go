@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,6 +24,10 @@ import (
 	"github.com/tokhive/tee/tee"
 	"github.com/tokhive/tee/tunnel"
 )
+
+// codexMachineUserAgent is the platform part a Codex User-Agent carries after
+// its release; Bee names the machine it runs on.
+var codexMachineUserAgent = regexp.MustCompile(`^ \([^;()]+ [^;()]+; [^;()]+\) \S+$`)
 
 type maintenanceTransport struct {
 	local http.RoundTripper
@@ -74,7 +79,7 @@ func testCodexMaintenance(t *testing.T, scenario string) {
 		if r.TLS == nil || r.URL.Path != "/oauth/token" || json.NewDecoder(r.Body).Decode(&body) != nil || body["refresh_token"] != "synthetic-refresh-secret" || body["grant_type"] != "refresh_token" || body["client_id"] != "app_EMoamEEZ73f0CkXaXp7hrann" {
 			t.Error("invalid OAuth refresh request")
 		}
-		if version := r.Header.Get("Version"); r.Header.Get("Originator") != "codex_cli_rs" || version == "" || r.Header.Get("User-Agent") != "codex_cli_rs/"+version+" (Ubuntu 22.4.0; x86_64) xterm-256color" {
+		if version := r.Header.Get("Version"); r.Header.Get("Originator") != "codex_cli_rs" || version == "" || !codexMachineUserAgent.MatchString(strings.TrimPrefix(r.Header.Get("User-Agent"), "codex_cli_rs/"+version)) {
 			t.Error("OAuth refresh sent without the complete Codex client identity", r.Header.Get("Originator"), version, r.Header.Get("User-Agent"))
 		}
 		if scenario == "response_lost" {

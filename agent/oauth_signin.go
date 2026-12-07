@@ -323,7 +323,7 @@ func (s oauthSignIn) finishCodex(ctx context.Context, reply oauthReply, verifier
 	version := defaultCodexClientVersion
 	raw, err := s.exchange(ctx, []byte(form.Encode()), map[string]string{
 		"Content-Type": "application/x-www-form-urlencoded",
-		"Originator":   "codex_cli_rs", "Version": version, "User-Agent": "codex_cli_rs/" + version + codexFallbackUserAgentSuffix})
+		"Originator":   "codex_cli_rs", "Version": version, "User-Agent": "codex_cli_rs/" + version + codexUserAgentSuffix()})
 	defer clear(raw)
 	if err != nil {
 		return oauthResult{}, err

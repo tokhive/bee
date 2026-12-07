@@ -411,10 +411,10 @@ func TestOpenAIReportsTheLocalCodexVersion(t *testing.T) {
 		if result.Status != "ready" || result.ClientVersion != want {
 			t.Fatalf("observation %d = %s with version %q, want ready with %q (%s)", sequence, result.Status, result.ClientVersion, want, s.failure)
 		}
-		if last := f.versions[len(f.versions)-1]; last != [2]string{want, "codex_cli_rs/" + want + codexFallbackUserAgentSuffix} {
+		if last := f.versions[len(f.versions)-1]; last != [2]string{want, "codex_cli_rs/" + want + codexUserAgentSuffix()} {
 			t.Fatalf("models were listed as %v, want %s", last, want)
 		}
-		if identity := f.identities[len(f.identities)-1]; identity != [3]string{"codex_cli_rs", want, "codex_cli_rs/" + want + codexFallbackUserAgentSuffix} {
+		if identity := f.identities[len(f.identities)-1]; identity != [3]string{"codex_cli_rs", want, "codex_cli_rs/" + want + codexUserAgentSuffix()} {
 			t.Fatalf("models were listed speaking %v, want the full codex_cli_rs identity of %s", identity, want)
 		}
 	}

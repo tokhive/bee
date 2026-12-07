@@ -58,7 +58,7 @@ func TestClaudeExpandedQuotaResponse(t *testing.T) {
 	for _, scenario := range []string{
 		"ready", "exhausted_inactive_session", "exhausted_week", "scoped_exhaustion", "scoped_expiry",
 		"conflicting_percent", "conflicting_fraction", "conflicting_reset", "wrong_group", "unknown_kind", "unknown_scope", "missing_active", "unknown_severity", "warning_severity", "early_critical", "duplicate_limit", "partial_limits", "extra_limit", "unknown_limit_field", "malformed_limits",
-		"locked_window", "monetary_window", "unknown_window_field", "activated_extension", "unknown_null_bucket", "unknown_populated_bucket", "dormant_used", "dormant_reset", "dormant_lock", "dormant_missing_usage", "enabled_spend", "missing_spend_state", "unknown_spend_field", "unknown_spend_amount_field", "invalid_spend_percent", "invalid_spend_amount", "invalid_spend_severity", "spend_auto_reload", "spend_balance", "invalid_dashboard", "idle_session", "idle_session_used", "idle_session_limit_reset",
+		"locked_window", "monetary_window", "unknown_window_field", "activated_extension", "unknown_null_bucket", "unknown_populated_bucket", "dormant_used", "dormant_reset", "dormant_lock", "dormant_missing_usage", "enabled_spend", "missing_spend_state", "unknown_spend_field", "unknown_spend_amount_field", "spend_spent_null", "invalid_spend_percent", "invalid_spend_amount", "invalid_spend_severity", "spend_auto_reload", "spend_balance", "invalid_dashboard", "idle_session", "idle_session_used", "idle_session_limit_reset",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			usage := claudeExpandedQuotaFixture()
@@ -171,9 +171,18 @@ func TestClaudeExpandedQuotaResponse(t *testing.T) {
 			case "missing_spend_state":
 				delete(usage["spend"].(map[string]any), "enabled")
 			case "unknown_spend_field":
+				// Fields spend gains are ignored, as in the usage windows:
+				// enabled still decides, and a payload that turns it on is
+				// still refused.
 				usage["spend"].(map[string]any)["future_lock"] = true
+				wantReady = true
 			case "unknown_spend_amount_field":
 				usage["spend"].(map[string]any)["limit"].(map[string]any)["future_lock"] = true
+				wantReady = true
+			case "spend_spent_null":
+				// The field spend gained on 2026-12-07.
+				usage["spend"].(map[string]any)["spent"] = nil
+				wantReady = true
 			case "invalid_spend_percent":
 				usage["spend"].(map[string]any)["percent"] = "synthetic-invalid"
 			case "invalid_spend_amount":

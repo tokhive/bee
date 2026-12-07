@@ -167,7 +167,7 @@ func refreshCodex(ctx context.Context, current codexCredential, transport http.R
 	}
 	req.Header.Set("Originator", "codex_cli_rs")
 	req.Header.Set("Version", version)
-	req.Header.Set("User-Agent", "codex_cli_rs/"+version+codexFallbackUserAgentSuffix)
+	req.Header.Set("User-Agent", "codex_cli_rs/"+version+codexUserAgentSuffix())
 	client := httpClient()
 	client.Transport = transport
 	response, err := client.Do(req)

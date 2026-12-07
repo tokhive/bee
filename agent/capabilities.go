@@ -105,14 +105,6 @@ func (s capabilitySource) valid() bool {
 // Hive's.
 const defaultCodexClientVersion = "0.161.0"
 
-// codexFallbackUserAgentSuffix is the OS, architecture and terminal segment a
-// Codex client's User-Agent always carries after its release. Every request
-// Bee itself sends — capability queries and OAuth refreshes, not only the
-// responses Hive relays — speaks the same fixed tail, so the upstream never
-// sees a shape no real Codex produces. Keep it equal to Hive's
-// (codexFallbackUserAgentSuffix in hive/internal/service/codex_responses.go).
-const codexFallbackUserAgentSuffix = " (Ubuntu 22.4.0; x86_64) xterm-256color"
-
 // installedCodexVersion reads the release of the codex on PATH; tests
 // replace it.
 var installedCodexVersion = codexOnPath
@@ -241,7 +233,7 @@ func (s capabilitySource) query(ctx context.Context, credential codexCredential,
 	// codex_cli_rs/<release> with no originator is a shape it never sends.
 	req.Header.Set("Originator", "codex_cli_rs")
 	req.Header.Set("Version", s.version)
-	req.Header.Set("User-Agent", "codex_cli_rs/"+s.version+codexFallbackUserAgentSuffix)
+	req.Header.Set("User-Agent", "codex_cli_rs/"+s.version+codexUserAgentSuffix())
 	// The models catalog is hundreds of kilobytes. A slow link needs more than a
 	// minute; 5 seconds returns a truncated body that cannot be decoded.
 	client := &http.Client{Transport: observed, Timeout: officialCapabilityQueryTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

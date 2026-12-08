@@ -53,9 +53,9 @@ type accountsHive struct {
 	// removal answers Bee's request to forget an account: 0 is success.
 	removal int
 	account beewire.PlatformAccount
-	// resumeGate, when set, holds every resume until it is closed: the
-	// resume is recorded only then, as Hive would apply it, and not at all
-	// if the caller gives up first. resumeArrived hears of each one held.
+	// resumeGate, when set, holds every resume until it is closed and
+	// records it only then, as a slow Hive would apply it: whether or not
+	// the caller is still waiting. resumeArrived hears of each one held.
 	resumeGate    chan struct{}
 	resumeArrived chan struct{}
 }
@@ -95,11 +95,7 @@ func newAccountsHive(t *testing.T) *accountsHive {
 			json.NewDecoder(r.Body).Decode(&input)
 			if !input.Paused && h.resumeGate != nil {
 				h.resumeArrived <- struct{}{}
-				select {
-				case <-h.resumeGate:
-				case <-r.Context().Done():
-					return
-				}
+				<-h.resumeGate
 			}
 			h.record("PUT " + platform + " paused=" + map[bool]string{true: "true", false: "false"}[input.Paused])
 			if h.pauseFail {
@@ -631,8 +627,8 @@ func TestRemoveAccountStopsTheResumeFromAddingIt(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("adding the account sent no resume")
 	}
-	// The held resume is let through while the removal runs, as a slow one
-	// would arrive; the removal must have stopped it first.
+	// The held resume is let through while the removal runs, as a slow
+	// Hive would apply it; the removal must wait for it before pausing.
 	time.AfterFunc(300*time.Millisecond, func() { close(hive.resumeGate) })
 	if err := r.removeAccount(context.Background(), record.ID); err != nil {
 		t.Fatal(err)
@@ -659,15 +655,13 @@ func TestFailedRemovalResumesAgain(t *testing.T) {
 	hive.mu.Lock()
 	hive.removal = http.StatusServiceUnavailable
 	hive.mu.Unlock()
+	time.AfterFunc(100*time.Millisecond, func() { close(hive.resumeGate) })
 	if err := r.removeAccount(context.Background(), record.ID); refusalCode(err) != "removal_unconfirmed" {
 		t.Fatalf("err = %v, want removal_unconfirmed", err)
 	}
-	select {
-	case <-hive.resumeArrived:
-	case <-time.After(5 * time.Second):
-		t.Fatal("no resume after the failed removal")
+	if calls := hive.recorded(); len(calls) < 3 || !slices.Equal(calls[len(calls)-3:], []string{"PUT claude paused=false", "PUT claude paused=true", "DELETE claude"}) {
+		t.Fatalf("removal did not wait for the resume before pausing: %v", calls)
 	}
-	close(hive.resumeGate)
 	deadline := time.Now().Add(5 * time.Second)
 	for !slices.Equal(lastCalls(hive.recorded(), 1), []string{"PUT claude paused=false"}) {
 		if time.Now().After(deadline) {

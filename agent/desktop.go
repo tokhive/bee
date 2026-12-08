@@ -247,11 +247,20 @@ func (r *desktopRunner) cancelPairing() {
 }
 
 // shareHandedOver shares the accounts released for a pairing that ended
-// again; the caller holds r.mu.
+// again; the caller holds r.mu. The sharing takes accountsMu, so it cannot
+// interleave with a removal, and skips accounts removed meanwhile.
 func (r *desktopRunner) shareHandedOver() {
 	records := r.handedOver
 	r.handedOver = nil
-	go r.share(records)
+	go func() {
+		r.accountsMu.Lock()
+		defer r.accountsMu.Unlock()
+		records = slices.DeleteFunc(records, func(record accountRecord) bool {
+			_, ok := r.account(record.ID)
+			return !ok
+		})
+		r.share(records)
+	}()
 }
 
 // startPairing asks Hive for a pairing code for a new device credential and

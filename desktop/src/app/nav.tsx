@@ -13,13 +13,14 @@ export type Screen =
   | { name: "done" }
   | { name: "dashboard" }
   | { name: "accounts" }
+  | { name: "review" }
   | { name: "logs" }
   | { name: "settings" }
   /** replacing is removed once the new account is added; again is signed in again in the browser. */
   | { name: "add"; step: AddStep; platform?: PlatformId; replacing?: Account; again?: Account };
 
 /** The pages the sidebar lists, in order. */
-export const PAGES = ["dashboard", "accounts", "logs", "settings"] as const;
+export const PAGES = ["dashboard", "accounts", "review", "logs", "settings"] as const;
 export type Page = (typeof PAGES)[number];
 
 /** behind is the page the add-account dialog opened over. */

@@ -102,6 +102,48 @@ export type Snapshot = {
   summary: string;
   /** Set while no Bee answers but another process holds the device configuration. */
   occupied?: { pid: number | null } | null;
+  /** GET /v1/review; absent from a Bee that predates PR review in the app. */
+  review?: Review | null;
+};
+
+/** A CLI Bee runs PR reviews with. */
+export type ReviewExecutorId = "claude" | "agy";
+
+export type ReviewExecutor = {
+  executor: ReviewExecutorId;
+  /** missing: not found; blocked: a third-party API setting refused it; not_ready: agy not signed in or no sandbox; unchecked: agy is checked once reviews are on. */
+  state: "ready" | "missing" | "blocked" | "not_ready" | "unchecked";
+  path?: string;
+  version?: string;
+  reason?: string;
+  fix?: string;
+  /** Third-party settings reviews ignore. */
+  warnings?: string[];
+};
+
+export type ReviewTask = {
+  id: string;
+  executor: ReviewExecutorId;
+  repository: string;
+  pull_request: number;
+  model: string;
+  started_at: string;
+  /** The buyer's cost so far, in US dollars. */
+  cost_usd?: string;
+};
+
+/** Agent mode PR review tasks, as GET /v1/review answers. */
+export type Review = {
+  /** The switch in Hive, for every Bee of the account; absent when Hive could not be asked. */
+  enabled?: boolean;
+  problem?: Problem;
+  /** False for a Bee that cannot take review tasks at all. */
+  available: boolean;
+  executors: ReviewExecutor[];
+  running: ReviewTask[];
+  concurrency: number;
+  /** While Claude's usage limit holds new tasks back. */
+  paused_until?: string;
 };
 
 export type Detection = {
@@ -158,13 +200,20 @@ export type Settings = {
   prevent_sleep: boolean;
   /** The sidebar shows icons only. */
   sidebar_collapsed: boolean;
+  /** The Claude Code and Antigravity CLI chosen for PR reviews; null lets Bee look for them. */
+  review_claude_path?: string | null;
+  review_agy_path?: string | null;
   resolved_language: Language;
   tray_available: boolean;
 };
 
 export type Theme = "system" | "light" | "dark";
 
-export type SettingsChange = Partial<Pick<Settings, "autostart" | "keep_in_tray" | "notify" | "language" | "theme" | "prevent_sleep" | "sidebar_collapsed">>;
+export type SettingsChange = Partial<Pick<Settings, "autostart" | "keep_in_tray" | "notify" | "language" | "theme" | "prevent_sleep" | "sidebar_collapsed">> & {
+  /** A path, or an empty string to let Bee look again. */
+  review_claude_path?: string;
+  review_agy_path?: string;
+};
 
 /** The end of the log of the Bee the app started. */
 export type LogTail = {
@@ -177,7 +226,7 @@ export type LogTail = {
 };
 
 /** What the app menu or the tray menu asks of the window. */
-export type MenuAction = "dashboard" | "accounts" | "logs" | "settings" | "refresh" | "add";
+export type MenuAction = "dashboard" | "accounts" | "review" | "logs" | "settings" | "refresh" | "add";
 
 export type AppInfo = { version: string; config: string; logs: string };
 

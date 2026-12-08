@@ -154,6 +154,38 @@ type world struct {
 	state  map[string][2]string
 	paused map[string]bool
 	quota  map[string][]window
+	// review is GET /v1/review for a paired Bee.
+	review review
+}
+
+// review is Agent mode PR review as GET /v1/review answers it.
+type review struct {
+	Enabled     bool             `json:"enabled"`
+	Available   bool             `json:"available"`
+	Executors   []reviewExecutor `json:"executors"`
+	Running     []reviewTask     `json:"running"`
+	Concurrency int              `json:"concurrency"`
+	PausedUntil *time.Time       `json:"paused_until,omitempty"`
+}
+
+type reviewExecutor struct {
+	Executor string   `json:"executor"`
+	State    string   `json:"state"`
+	Path     string   `json:"path,omitempty"`
+	Version  string   `json:"version,omitempty"`
+	Reason   string   `json:"reason,omitempty"`
+	Fix      string   `json:"fix,omitempty"`
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+type reviewTask struct {
+	ID          string    `json:"id"`
+	Executor    string    `json:"executor"`
+	Repository  string    `json:"repository"`
+	PullRequest int       `json:"pull_request"`
+	Model       string    `json:"model"`
+	StartedAt   time.Time `json:"started_at"`
+	CostUSD     string    `json:"cost_usd,omitempty"`
 }
 
 type hiveAccount struct {
@@ -185,6 +217,15 @@ func baseWorld() world {
 			"claude": {{Seconds: 18000, UsedPercent: percent(42), ResetAt: now.Add(2 * time.Hour)}, {Seconds: 604800, UsedPercent: percent(18), ResetAt: now.Add(72 * time.Hour)}, {Scope: "opus", Seconds: 604800, UsedPercent: percent(33), ResetAt: now.Add(72 * time.Hour)}},
 			"openai": {{Seconds: 18000, UsedPercent: percent(10), ResetAt: now.Add(3 * time.Hour)}, {Seconds: 604800, UsedPercent: percent(64), ResetAt: now.Add(96 * time.Hour)}},
 			"google": {{Seconds: 18000, UsedPercent: percent(28), ResetAt: now.Add(4 * time.Hour)}, {Scope: "claude", Seconds: 18000, UsedPercent: percent(71), ResetAt: now.Add(90 * time.Minute)}},
+		},
+		review: review{
+			Available:   true,
+			Concurrency: 2,
+			Executors: []reviewExecutor{
+				{Executor: "claude", State: "ready", Path: "/Users/a/.local/bin/claude", Version: "2.1.3"},
+				{Executor: "agy", State: "missing", Fix: "Install the Antigravity CLI: curl -fsSL https://antigravity.google/cli/install.sh | sh"},
+			},
+			Running: []reviewTask{},
 		},
 	}
 }
@@ -242,6 +283,22 @@ var scenarios = map[string]func(*world){
 	"orphan": func(w *world) {
 		w.accounts = w.accounts[:1]
 		w.hiveOnly = []hiveAccount{{Platform: "openai", AccountFingerprint: "e57087c41b01" + strings.Repeat("0", 52), Status: "source_unavailable"}}
+	},
+	// PR review on, with one review in progress.
+	"review": func(w *world) {
+		w.review.Enabled = true
+		w.review.Running = []reviewTask{{ID: "rt_1", Executor: "claude", Repository: "acme/web", PullRequest: 42, Model: "claude-sonnet-5-5", StartedAt: time.Now().Add(-6 * time.Minute).UTC(), CostUSD: "0.84"}}
+	},
+	// PR review on, but a setting in Claude Code's configuration refuses it.
+	"reviewblocked": func(w *world) {
+		w.review.Enabled = true
+		w.review.Executors[0] = reviewExecutor{Executor: "claude", State: "blocked", Path: "/Users/a/.local/bin/claude", Version: "2.1.3",
+			Reason: "ANTHROPIC_BASE_URL in ~/.claude/settings.json sends Claude Code to another API.", Fix: "Remove ANTHROPIC_BASE_URL from ~/.claude/settings.json."}
+	},
+	// PR review on and held back by Claude's usage limit.
+	"reviewpaused": func(w *world) {
+		until := time.Now().Add(90 * time.Minute).UTC()
+		w.review.Enabled, w.review.PausedUntil = true, &until
 	},
 	"pairexpired": func(w *world) {
 		w.binding, w.connection, w.accounts, w.pairWith = "unpaired", "disconnected", nil, "expire"
@@ -925,6 +982,40 @@ func (m *mock) handler() http.Handler {
 			result["hive"] = hive
 		}
 		writeJSON(w, 200, result)
+	})
+	mux.HandleFunc("GET /v1/review", func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.w.binding != "paired" {
+			writeJSON(w, 200, map[string]any{"problem": problem{"not_paired", "this Bee is not paired"}, "available": false, "executors": []any{}, "running": []any{}, "concurrency": 0})
+			return
+		}
+		writeJSON(w, 200, m.w.review)
+	})
+	mux.HandleFunc("PUT /v1/review", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Enabled == nil {
+			refuse(w, 400, "invalid_request", `body must be {"enabled": true} or {"enabled": false}`)
+			return
+		}
+		m.mu.Lock()
+		if m.w.binding != "paired" {
+			m.mu.Unlock()
+			refuse(w, 409, "not_paired", "this Bee is not paired")
+			return
+		}
+		if m.w.failOps {
+			m.mu.Unlock()
+			refuse(w, 502, "review_unconfirmed", "Hive did not confirm the change")
+			return
+		}
+		m.w.review.Enabled = *in.Enabled
+		answer := m.w.review
+		m.mu.Unlock()
+		m.publish("review")
+		writeJSON(w, 200, answer)
 	})
 	mux.HandleFunc("GET /v1/stats/{kind}", m.stats)
 	mux.HandleFunc("GET /v1/explanations", func(w http.ResponseWriter, r *http.Request) {

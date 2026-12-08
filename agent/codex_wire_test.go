@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -378,5 +379,92 @@ func TestEveryCodexTransportSpeaksAsTheCLI(t *testing.T) {
 	http.DefaultTransport = failingTransport{}
 	if codexTransport(nil) != nil {
 		t.Error("a default transport a test put in place would not receive the requests")
+	}
+}
+
+// Opening a connection has a limit of its own, well inside a request's
+// deadline, which is sized for a slow body: a proxy that accepts and never
+// answers, or a host that never shakes hands, fails the request then.
+func TestCodexConnectionSetupHasItsOwnLimit(t *testing.T) {
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	go func() {
+		for {
+			conn, err := silent.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				io.Copy(io.Discard, conn)
+			}()
+		}
+	}()
+	toSilent := func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, silent.Addr().String())
+	}
+	for name, transport := range map[string]*codexWireTransport{
+		"a proxy that never answers CONNECT": {setup: 200 * time.Millisecond, proxy: func(*url.URL) (*url.URL, error) {
+			return &url.URL{Scheme: "http", Host: silent.Addr().String()}, nil
+		}},
+		"a host that never shakes hands": {setup: 200 * time.Millisecond, dial: toSilent},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		req, _ := http.NewRequestWithContext(ctx, "GET", "https://chatgpt.com/backend-api/wham/usage", nil)
+		started := time.Now()
+		res, err := transport.RoundTrip(req)
+		if err == nil {
+			res.Body.Close()
+		}
+		elapsed := time.Since(started)
+		cancel()
+		if err == nil || elapsed > 5*time.Second || !strings.Contains(err.Error(), "connecting to chatgpt.com:443 took longer than 200ms") {
+			t.Errorf("%s: ended with %v after %s, want the setup limit", name, err, elapsed)
+		}
+	}
+}
+
+// Closing a body gives up the connection at once, whatever the upstream
+// still owes: an answer in zstd whose sender stalls does not hold Close until
+// the request's deadline.
+func TestCodexBodyClosesWithoutWaitingForTheRest(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		reader := bufio.NewReader(conn)
+		if _, err := http.ReadRequest(reader); err != nil {
+			return
+		}
+		// One complete frame, and no end to the body.
+		frame := zstded(t, "hello")
+		fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nContent-Encoding: zstd\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n", len(frame), frame)
+		io.Copy(io.Discard, conn)
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", "http://"+listener.Addr().String()+"/", nil)
+	res, err := (&codexWireTransport{}).RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := make([]byte, 5)
+	if _, err := io.ReadFull(res.Body, read); err != nil || string(read) != "hello" {
+		t.Fatalf("read %q, %v", read, err)
+	}
+	started := time.Now()
+	res.Body.Close()
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("closing the body took %s", elapsed)
 	}
 }

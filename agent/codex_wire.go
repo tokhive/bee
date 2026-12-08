@@ -66,7 +66,16 @@ type codexWireTransport struct {
 	// connection; both nil outside tests.
 	tls  *tls.Config
 	dial codexDialer
+	// setup is how long opening a connection may take; zero outside tests,
+	// which stands for codexConnectTimeout.
+	setup time.Duration
 }
+
+// codexConnectTimeout bounds opening a connection: the dial, a proxy's
+// CONNECT or SOCKS5 exchange, and each TLS handshake. A request's own
+// deadline is sized for a slow response body, minutes for the models
+// catalog, so a proxy or a handshake that stalls has to fail long before it.
+const codexConnectTimeout = 30 * time.Second
 
 // codexDialer opens a TCP connection.
 type codexDialer func(ctx context.Context, network, address string) (net.Conn, error)
@@ -256,12 +265,13 @@ func (b *codexWireBody) Read(p []byte) (int, error) {
 }
 
 func (b *codexWireBody) Close() error {
+	// The connection goes first: on a live one, closing the decoder would
+	// wait for its reader, and closing the body would read whatever of the
+	// response is left.
+	b.release()
 	if b.zstd != nil {
 		b.zstd.Close()
 	}
-	// The connection goes first: closing the body of a live one would read
-	// whatever of the response is left.
-	b.release()
 	b.raw.Close()
 	return nil
 }
@@ -287,26 +297,39 @@ func (t *codexWireTransport) connect(ctx context.Context, target *url.URL) (net.
 	}
 	dial := t.dial
 	if dial == nil {
-		dial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+		dial = (&net.Dialer{KeepAlive: 30 * time.Second}).DialContext
 	}
-	conn, err := codexDial(ctx, dial, via, address)
-	if err != nil || target.Scheme == "http" {
-		return conn, err
+	limit := t.setup
+	if limit == 0 {
+		limit = codexConnectTimeout
 	}
-	config := &tls.Config{}
-	if t.tls != nil {
-		config = t.tls.Clone()
+	// Ending this context once the connection stands does not touch it: every
+	// step below watches the context only while it runs.
+	setup, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	conn, err := codexDial(setup, dial, via, address)
+	if err == nil && target.Scheme == "https" {
+		config := &tls.Config{}
+		if t.tls != nil {
+			config = t.tls.Clone()
+		}
+		if config.ServerName == "" {
+			config.ServerName = target.Hostname()
+		}
+		config.NextProtos = nil
+		secure := tls.Client(conn, config)
+		if err = secure.HandshakeContext(setup); err != nil {
+			conn.Close()
+		}
+		conn = secure
 	}
-	if config.ServerName == "" {
-		config.ServerName = target.Hostname()
-	}
-	config.NextProtos = nil
-	secure := tls.Client(conn, config)
-	if err := secure.HandshakeContext(ctx); err != nil {
-		conn.Close()
+	if err != nil {
+		if setup.Err() != nil && ctx.Err() == nil {
+			return nil, fmt.Errorf("connecting to %s took longer than %s: %w", address, limit, err)
+		}
 		return nil, err
 	}
-	return secure, nil
+	return conn, nil
 }
 
 // codexDial connects to address, directly or through via: an HTTP or HTTPS

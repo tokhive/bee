@@ -330,7 +330,7 @@ func (r *desktopRunner) addAccount(ctx context.Context, request addAccountReques
 	r.startSources(request.Platform, sub)
 	slog.Info("account added", "module", "accounts", "platform", record.Platform, "source", record.Source, "email", maskEmail(record.Email))
 	r.status.publish(controlEvent{Name: "accounts", Data: map[string]string{"added": record.ID}})
-	go r.startSharing(record)
+	r.goShare(record)
 	return record, nil
 }
 
@@ -396,20 +396,81 @@ func (r *desktopRunner) keepSignIn(id, platform string, signedIn oauthResult) (a
 	return found, nil
 }
 
+// resumeTimeout bounds the resume a startSharing sends, which a removal
+// waits for rather than abandoning.
+const resumeTimeout = 30 * time.Second
+
+// sharingRun is a startSharing in progress: cancel stops it, and done is
+// closed once it has returned.
+type sharingRun struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// goShare runs startSharing for record in the background, after stopping
+// any run still going for the same platform. The caller holds accountsMu,
+// which keeps goShare and stopSharing from interleaving.
+func (r *desktopRunner) goShare(record accountRecord) {
+	r.stopSharing(record.Platform)
+	ctx, cancel := context.WithTimeout(context.Background(), r.confirmWindow)
+	run := &sharingRun{cancel: cancel, done: make(chan struct{})}
+	r.sharingMu.Lock()
+	if r.sharing == nil {
+		r.sharing = map[string]*sharingRun{}
+	}
+	r.sharing[record.Platform] = run
+	r.sharingMu.Unlock()
+	go func() {
+		defer close(run.done)
+		defer cancel()
+		r.startSharing(ctx, record)
+		r.sharingMu.Lock()
+		if r.sharing[record.Platform] == run {
+			delete(r.sharing, record.Platform)
+		}
+		r.sharingMu.Unlock()
+	}()
+}
+
+// stopSharing cancels platform's startSharing, if one is running, and waits
+// for it to return: a resume already sent has then had Hive's answer, and
+// nothing else of the run reaches Hive afterwards. It reports whether one
+// was running. The caller holds accountsMu.
+func (r *desktopRunner) stopSharing(platform string) bool {
+	r.sharingMu.Lock()
+	run := r.sharing[platform]
+	delete(r.sharing, platform)
+	r.sharingMu.Unlock()
+	if run == nil {
+		return false
+	}
+	run.cancel()
+	<-run.done
+	return true
+}
+
 // startSharing resumes the platform in Hive, which a removed account left
 // paused, and confirms the switch Hive asks for when the new account differs
 // from the one it last knew: adding it was the person's explicit choice.
-func (r *desktopRunner) startSharing(record accountRecord) {
-	ctx, cancel := context.WithTimeout(context.Background(), r.confirmWindow)
-	defer cancel()
+func (r *desktopRunner) startSharing(ctx context.Context, record accountRecord) {
 	state, binding := r.status.device()
 	if binding != bindingPaired {
 		return
 	}
-	if _, err := updatePlatformSupply(ctx, r.client, state, record.Platform, false); err != nil {
+	if ctx.Err() != nil {
+		return
+	}
+	// The resume runs to Hive's answer even when the run is stopped: giving
+	// up on a request already sent would not stop Hive applying it, perhaps
+	// after the pause of a removal waiting in stopSharing. Only what follows
+	// is cancelled.
+	resumeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), resumeTimeout)
+	_, err := updatePlatformSupply(resumeCtx, r.client, state, record.Platform, false)
+	cancel()
+	if err != nil {
 		slog.Warn("resuming the platform after adding an account failed", "module", "accounts", "platform", record.Platform, "error", err.Error())
 	}
-	if record.Fingerprint == "" {
+	if record.Fingerprint == "" || ctx.Err() != nil {
 		return
 	}
 	for ctx.Err() == nil {
@@ -540,7 +601,17 @@ func (r *desktopRunner) account(id string) (accountRecord, bool) {
 // Provider's pages no longer show it and anyone may register it again. If
 // Hive does not confirm that, the account is shared again and nothing
 // changed. The caller holds accountsMu.
-func (r *desktopRunner) release(ctx context.Context, record accountRecord) error {
+func (r *desktopRunner) release(ctx context.Context, record accountRecord) (err error) {
+	// A resume still on its way from adding the account must not land after
+	// the pause below. If the removal then fails, the account stays, so it
+	// gets the resume and confirmation it was waiting for.
+	if r.stopSharing(record.Platform) {
+		defer func() {
+			if err != nil {
+				r.goShare(record)
+			}
+		}()
+	}
 	state, binding := r.status.device()
 	if binding == bindingPaired && r.status.currentConnection() == connectionConnected {
 		if _, err := updatePlatformSupply(ctx, r.client, state, record.Platform, true); err != nil {
@@ -603,11 +674,12 @@ func (r *desktopRunner) forget(ctx context.Context, record accountRecord) error 
 
 // share runs released accounts again and resumes their platforms in Hive,
 // confirming the switch Hive asks for, as adding them did. They register
-// with whichever TokHive account the device belongs to now.
+// with whichever TokHive account the device belongs to now. The caller
+// holds accountsMu.
 func (r *desktopRunner) share(records []accountRecord) {
 	for _, record := range records {
 		r.restartSource(context.Background(), record.Platform)
-		go r.startSharing(record)
+		r.goShare(record)
 	}
 	if len(records) > 0 {
 		r.status.publish(controlEvent{Name: "accounts", Data: map[string]string{"shared": "again"}})

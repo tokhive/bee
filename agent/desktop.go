@@ -80,6 +80,13 @@ type desktopRunner struct {
 	confirmPoll   time.Duration
 	accountsMu    sync.Mutex
 
+	// sharing is the startSharing run in progress per platform, so removing
+	// the account can stop it before pausing the platform: otherwise its
+	// resume could reach Hive after the pause and reopen dispatch while the
+	// account's streams drain.
+	sharingMu sync.Mutex
+	sharing   map[string]*sharingRun
+
 	mu      sync.Mutex
 	pairing pairingStatus
 	cancel  context.CancelFunc
@@ -244,7 +251,20 @@ func (r *desktopRunner) cancelPairing() {
 func (r *desktopRunner) shareHandedOver() {
 	records := r.handedOver
 	r.handedOver = nil
-	go r.share(records)
+	go r.shareAgain(records)
+}
+
+// shareAgain shares released accounts again from outside accountsMu: it
+// takes the lock, so the sharing cannot interleave with a removal, and skips
+// accounts removed since they were released.
+func (r *desktopRunner) shareAgain(records []accountRecord) {
+	r.accountsMu.Lock()
+	defer r.accountsMu.Unlock()
+	records = slices.DeleteFunc(records, func(record accountRecord) bool {
+		_, ok := r.account(record.ID)
+		return !ok
+	})
+	r.share(records)
 }
 
 // startPairing asks Hive for a pairing code for a new device credential and
@@ -278,7 +298,7 @@ func (r *desktopRunner) startPairing(ctx context.Context, hive, name string, acc
 	defer cancelRequest()
 	var pair beewire.Pairing
 	if err := call(request, r.client, origin, "/api/bee/pairings", "POST", "", beewire.StartPairing{Name: next.Name, CredentialHash: hex.EncodeToString(hash[:])}, &pair); err != nil {
-		r.share(handedOver)
+		r.shareAgain(handedOver)
 		return pairingStatus{}, err
 	}
 	link := pair.VerificationURI + "?code=" + url.QueryEscape(pair.UserCode)

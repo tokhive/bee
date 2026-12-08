@@ -4,13 +4,16 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 
 	"golang.org/x/net/http/httpproxy"
@@ -29,6 +32,49 @@ func officialTransport(connectProxy string) http.RoundTripper {
 		return proxy(req.URL)
 	}
 	return transport
+}
+
+// antigravityCLITransport carries Bee's own requests to Google — account
+// calls, the token endpoint and userinfo — the way the Antigravity CLI's
+// client carries them: over HTTP/1.1, offering nothing else in its TLS
+// handshake. Bee sends these with the CLI's User-Agent, and the CLI never
+// speaks HTTP/2 to those hosts. agy 1.5.26 offered, on 2026-12-08, the ALPN
+// protocol http/1.1 alone to cloudcode-pa, daily-cloudcode-pa and
+// www.googleapis.com, and wrote every request to them as HTTP/1.1. The proxy
+// is officialTransport's.
+//
+// net/http writes an HTTP/1.1 head as the CLI does (Host, User-Agent,
+// Content-Length, the other headers by name, Accept-Encoding: gzip), and names
+// itself Go-http-client/1.1 where a request sets no User-Agent, as the CLI's
+// userinfo request does.
+func antigravityCLITransport(connectProxy string) http.RoundTripper {
+	transport := officialTransport(connectProxy).(*http.Transport)
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	transport.Protocols = protocols
+	// The clone took the default transport's TLS configuration, which offers
+	// h2 first; what is offered has to change with the protocols spoken.
+	if transport.TLSClientConfig == nil {
+		transport.TLSClientConfig = &tls.Config{}
+	}
+	transport.TLSClientConfig.NextProtos = []string{"http/1.1"}
+	return transport
+}
+
+// antigravityDirectTransport is antigravityCLITransport for a Bee with no
+// connect_proxy, made once so its connections are kept between calls.
+var antigravityDirectTransport = sync.OnceValue(func() http.RoundTripper { return antigravityCLITransport("") })
+
+// deviceConnectProxy is the connect_proxy address the egress configuration
+// beside a device configuration names, or "" when it names none. A command
+// that is not bee run reads it to leave through the same proxy as bee run.
+func deviceConnectProxy(ctx context.Context, directory string) string {
+	if cfg, err := readEgress(ctx, filepath.Join(directory, "egress.json")); err == nil && cfg.ConnectProxy != "" {
+		if address, err := localConnectProxy(cfg.ConnectProxy); err == nil {
+			return address
+		}
+	}
+	return ""
 }
 
 func officialProxyPolicy(connectProxy string) (func(*url.URL) (*url.URL, error), bool) {

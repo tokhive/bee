@@ -98,9 +98,15 @@ func newOAuthFixture(t *testing.T) *oauthFixture {
 		}
 		return claudeIdentity{account: "11111111-1111-1111-1111-11111111111" + f.upstream.user[len(f.upstream.user)-1:], organization: "22222222-2222-2222-2222-222222222222", email: f.upstream.email, organizationType: "claude_max", rateLimitTier: "default_claude_max_5x"}, nil
 	}
-	previous := antigravityTransport
-	antigravityTransport = func(context.Context, string) http.RoundTripper { return f.upstream }
-	t.Cleanup(func() { antigravityTransport = previous })
+	previous, google := oauthSignInTransport, antigravityTransport
+	oauthSignInTransport = func(context.Context, string) http.RoundTripper { return f.upstream }
+	// Google's transport speaks as the Antigravity CLI does, which is not how
+	// OpenAI's or Anthropic's own clients reach them.
+	antigravityTransport = func(context.Context, string) http.RoundTripper {
+		t.Error("an OpenAI or Claude sign-in asked for the transport of Bee's requests to Google")
+		return f.upstream
+	}
+	t.Cleanup(func() { oauthSignInTransport, antigravityTransport = previous, google })
 	return f
 }
 

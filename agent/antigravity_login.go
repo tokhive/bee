@@ -287,12 +287,13 @@ func antigravityDirectory(configPath string) (string, error) {
 
 // antigravityTransport is how Bee's own requests to Google leave for a device
 // configuration: through the connect_proxy of its egress configuration, as
-// they do while Bee runs. HTTPS_PROXY applies either way. Tests replace it.
+// they do while Bee runs. HTTPS_PROXY applies either way. With no
+// connect_proxy it is nil, which antigravityHTTP reads as the direct transport
+// of the same kind. It is for requests to Google alone: another platform's
+// sign-in has oauthSignInTransport. Tests replace it.
 var antigravityTransport = func(ctx context.Context, directory string) http.RoundTripper {
-	if cfg, err := readEgress(ctx, filepath.Join(directory, "egress.json")); err == nil && cfg.ConnectProxy != "" {
-		if address, err := localConnectProxy(cfg.ConnectProxy); err == nil {
-			return officialTransport(address)
-		}
+	if address := deviceConnectProxy(ctx, directory); address != "" {
+		return antigravityCLITransport(address)
 	}
 	return nil
 }

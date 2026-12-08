@@ -574,6 +574,8 @@ func (c *controlServer) handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(raw)
 	})
+	mux.HandleFunc("GET /v1/review", c.review)
+	mux.HandleFunc("PUT /v1/review", c.setReview)
 	mux.HandleFunc("GET /v1/stats/{kind}", c.stats)
 	mux.HandleFunc("GET /v1/events", c.events)
 	return mux

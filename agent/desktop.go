@@ -160,6 +160,7 @@ func runDesktop(ctx context.Context, configPath, egressPath string, out io.Write
 		notify(console, slog.LevelWarn, "accounts", "account records unavailable", "error", err.Error())
 	}
 	ctx = withRunStatus(ctx, status)
+	egress.review = newReviewWorker(ctx, reviewProxyOf(egress), status)
 	defer serveControl(configPath, egress, status, runner, console)()
 	go runner.completeIdentitiesEvery(ctx, 30*time.Second)
 	return runWithTelemetry(ctx, runner.run)

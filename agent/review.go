@@ -3,10 +3,9 @@ package bee
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
-	"os/exec"
 	"slices"
 	"sync"
 	"time"
@@ -44,16 +43,34 @@ var reviewHeartbeat = 20 * time.Second
 type reviewWorker struct {
 	state  localState
 	client *http.Client
-	// claude and agy are the CLIs found, empty for one that is not.
+	// claude and agy are the CLIs found, empty for one that is not. Read
+	// them with cli: locate changes them while the Bee runs.
 	claude  string
 	agy     string
 	version string
-	wakeup  chan struct{}
+	// agyRelease is the release of the agy found, as it says it.
+	agyRelease string
+	wakeup     chan struct{}
 	// execute runs one task; tests replace it.
 	execute func(context.Context, beewire.AgentReviewTask) beewire.AgentReviewResult
+	// find looks a review CLI up (reviewCLI); nil keeps claude and agy as
+	// they are, as tests set them.
+	find func(name, override string) string
+	// proxy is the local HTTP proxy the review CLIs and the repository
+	// download go through, empty for none (reviewProxyEnv).
+	proxy string
+	// status hears of what the control interface shows; nil when nothing
+	// listens.
+	status *runStatus
 
-	mu      sync.Mutex
-	running map[string]bool
+	mu sync.Mutex
+	// loop is the context the claiming loop runs in (start).
+	loop    context.Context
+	running map[string]*reviewActive
+	// enabled is the Provider's switch as this Bee last heard it, and
+	// switchChecked when it last read it from Hive.
+	enabled       bool
+	switchChecked time.Time
 	// refused holds the executors a review caught answering from somewhere
 	// other than their vendor, with why, until the Bee restarts.
 	refused      map[string]string
@@ -68,36 +85,112 @@ type reviewWorker struct {
 	checkAgy func(context.Context) agyProblem
 }
 
-// newReviewWorker returns nil when neither Claude Code nor the Antigravity
-// CLI is installed: such a Bee does not offer review tasks to Hive at all.
-// BEE_CLAUDE_BIN and BEE_AGY_BIN name the CLIs to run instead of the ones on
-// PATH.
-func newReviewWorker(ctx context.Context, state localState) *reviewWorker {
-	claude, agy := reviewCLI("claude", "BEE_CLAUDE_BIN"), reviewCLI("agy", "BEE_AGY_BIN")
-	if claude == "" && agy == "" {
-		return nil
-	}
+// reviewActive is a task the Bee is running, as the control interface lists
+// it.
+type reviewActive struct {
+	task    beewire.AgentReviewTask
+	started time.Time
+	// meter is the running cost, once the review has its prices.
+	meter *reviewMeter
+}
+
+// newReviewWorker returns a worker whether or not Claude Code or the
+// Antigravity CLI is installed: it looks for them again while it runs, so
+// one installed later takes tasks without restarting Bee. BEE_CLAUDE_BIN and
+// BEE_AGY_BIN name the CLIs to run instead of the ones Bee finds.
+func newReviewWorker(ctx context.Context, proxy string, status *runStatus) *reviewWorker {
 	client := httpClient()
 	client.Timeout = 30 * time.Second
-	w := &reviewWorker{state: state, client: client, claude: claude, agy: agy, wakeup: make(chan struct{}, 1), running: map[string]bool{}}
-	if claude != "" {
-		w.version = claudeVersion(ctx)
-	}
+	w := &reviewWorker{client: client, wakeup: make(chan struct{}, 1), running: map[string]*reviewActive{}, find: reviewCLI, proxy: proxy, status: status}
 	w.execute = w.review
+	w.locate(ctx)
 	return w
 }
 
-// reviewCLI finds a CLI by name on PATH, or as the environment variable
-// names it; empty when it is not there.
-func reviewCLI(name, override string) string {
-	if bin := os.Getenv(override); bin != "" {
-		name = bin
+// start has the worker claim for the device in state while ctx lasts: a
+// connection to Hive. The desktop app's Bee connects again with a new device
+// after it pairs anew, and the worker follows it.
+func (w *reviewWorker) start(ctx context.Context, state localState) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.state = state
+	if w.loop == nil || w.loop.Err() != nil {
+		w.loop = ctx
+		go w.run(ctx)
 	}
-	path, err := exec.LookPath(name)
-	if err != nil {
-		return ""
+}
+
+// device is the device configuration the worker claims for.
+func (w *reviewWorker) device() localState {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.state
+}
+
+// locate looks for the review CLIs again. A CLI that appeared, moved or went
+// away is noted, and a new agy is checked before it takes tasks.
+func (w *reviewWorker) locate(ctx context.Context) {
+	if w.find == nil {
+		return
 	}
-	return path
+	claude, agy := w.find("claude", "BEE_CLAUDE_BIN"), w.find("agy", "BEE_AGY_BIN")
+	w.mu.Lock()
+	claudeChanged, agyChanged := claude != w.claude, agy != w.agy
+	w.claude, w.agy = claude, agy
+	if agyChanged {
+		w.agyUnready, w.agyChecked = agyProblem{}, time.Time{}
+		delete(w.blockedNoted, beewire.AgentReviewAgy)
+	}
+	w.mu.Unlock()
+	if claudeChanged {
+		version := ""
+		if claude != "" {
+			version = claudeReleaseAt(ctx, claude)
+		}
+		w.mu.Lock()
+		w.version = version
+		w.mu.Unlock()
+	}
+	if agyChanged {
+		release := ""
+		if agy != "" {
+			check, cancel := context.WithTimeout(ctx, 5*time.Second)
+			if version, ok := agyVersion(check, agy); ok {
+				release = fmt.Sprintf("%d.%d.%d", version[0], version[1], version[2])
+			}
+			cancel()
+		}
+		w.mu.Lock()
+		w.agyRelease = release
+		w.mu.Unlock()
+	}
+	for executor, changed := range map[string]bool{beewire.AgentReviewClaude: claudeChanged, beewire.AgentReviewAgy: agyChanged} {
+		if !changed {
+			continue
+		}
+		path := w.cli(executor)
+		if path == "" {
+			slog.Info("review CLI not found", "module", "review", "executor", executor)
+		} else {
+			slog.Info("review CLI found", "module", "review", "executor", executor, "path", path)
+		}
+		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "executors"}})
+	}
+}
+
+// cli is the path of an executor's CLI, empty when it is not found.
+func (w *reviewWorker) cli(executor string) string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if executor == beewire.AgentReviewAgy {
+		return w.agy
+	}
+	return w.claude
+}
+
+// installed reports whether any review CLI was found.
+func (w *reviewWorker) installed() bool {
+	return w.cli(beewire.AgentReviewClaude) != "" || w.cli(beewire.AgentReviewAgy) != ""
 }
 
 // executors are the CLIs this Bee can run tasks with now: installed, not
@@ -105,8 +198,8 @@ func reviewCLI(name, override string) string {
 // with a sandbox that runs (refreshAgy).
 func (w *reviewWorker) executors() []string {
 	var out []string
-	for executor, path := range map[string]string{beewire.AgentReviewClaude: w.claude, beewire.AgentReviewAgy: w.agy} {
-		if path == "" {
+	for _, executor := range []string{beewire.AgentReviewAgy, beewire.AgentReviewClaude} {
+		if w.cli(executor) == "" {
 			continue
 		}
 		why := w.reviewBlocked(executor)
@@ -126,18 +219,20 @@ func (w *reviewWorker) executors() []string {
 // noteBlocked logs once per reason that an executor is not offered.
 func (w *reviewWorker) noteBlocked(executor, why string) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.blockedNoted == nil {
 		w.blockedNoted = map[string]string{}
 	}
 	if w.blockedNoted[executor] == why {
+		w.mu.Unlock()
 		return
 	}
 	w.blockedNoted[executor] = why
+	w.mu.Unlock()
 	slog.Warn("review tasks refused for an executor", "module", "review", "executor", executor, "reason", why)
+	w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "executors"}})
 }
 
-// wake asks the worker to claim now; Hive announced a waiting task.
+// wake asks the worker to look for tasks now.
 func (w *reviewWorker) wake() {
 	select {
 	case w.wakeup <- struct{}{}:
@@ -145,22 +240,58 @@ func (w *reviewWorker) wake() {
 	}
 }
 
+// announced is Hive saying a task is waiting. Hive announces only to a
+// Provider whose switch is on.
+func (w *reviewWorker) announced() {
+	w.mu.Lock()
+	w.enabled = true
+	w.mu.Unlock()
+	w.wake()
+}
+
+// setEnabled records the switch as the control interface just set it in
+// Hive, so it applies now rather than at the next read.
+func (w *reviewWorker) setEnabled(enabled bool) {
+	w.mu.Lock()
+	changed := w.enabled != enabled
+	w.enabled, w.switchChecked = enabled, time.Now()
+	w.mu.Unlock()
+	if changed {
+		slog.Info("review tasks switched", "module", "review", "enabled", enabled)
+	}
+	w.wake()
+}
+
+// switchOn is the switch as this Bee knows it, read from Hive when it is
+// due. A Bee without any review CLI does not ask.
+func (w *reviewWorker) switchOn(ctx context.Context) bool {
+	w.mu.Lock()
+	due := time.Since(w.switchChecked) >= reviewSwitchCheck
+	enabled := w.enabled
+	w.mu.Unlock()
+	if !due || !w.installed() {
+		return enabled
+	}
+	var current beewire.AgentReviewSwitch
+	err := callState(ctx, w.client, w.device(), "/api/bee/agent-review", http.MethodGet, nil, &current)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err == nil {
+		w.enabled = current.Enabled
+	}
+	w.switchChecked = time.Now()
+	return w.enabled
+}
+
 // run claims whenever Hive announces a task, and polls while the
 // Provider's switch is on. The switch is read from Hive now and then, since
-// it is kept there.
+// it is kept there. The CLIs are looked for again at every poll.
 func (w *reviewWorker) run(ctx context.Context) {
 	ticker := time.NewTicker(reviewPoll)
 	defer ticker.Stop()
-	enabled, checked := false, time.Time{}
 	for {
-		if time.Since(checked) >= reviewSwitchCheck {
-			var current beewire.AgentReviewSwitch
-			if err := callState(ctx, w.client, w.state, "/api/bee/agent-review", http.MethodGet, nil, &current); err == nil {
-				enabled = current.Enabled
-			}
-			checked = time.Now()
-		}
-		if enabled {
+		w.locate(ctx)
+		if w.switchOn(ctx) {
 			w.refreshAgy(ctx)
 			w.claim(ctx)
 		}
@@ -168,8 +299,6 @@ func (w *reviewWorker) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-w.wakeup:
-			// Hive announces only to a Provider whose switch is on.
-			enabled = true
 		case <-ticker.C:
 		}
 	}
@@ -183,8 +312,13 @@ func (w *reviewWorker) claim(ctx context.Context) {
 		for id := range w.running {
 			running = append(running, id)
 		}
+		slices.Sort(running)
 		paused := time.Now().Before(w.pausedUntil)
+		enabled, version := w.enabled, w.version
 		w.mu.Unlock()
+		if !enabled {
+			return
+		}
 		if paused || len(running) >= beewire.AgentReviewConcurrency {
 			return
 		}
@@ -193,7 +327,7 @@ func (w *reviewWorker) claim(ctx context.Context) {
 			return
 		}
 		var answer beewire.AgentReviewClaimResponse
-		err := callStateLimit(ctx, w.client, w.state, "/api/bee/agent-review/claim", http.MethodPost, reviewClaimLimit, beewire.AgentReviewClaim{Running: running, ClaudeVersion: w.version, Executors: executors}, &answer)
+		err := callStateLimit(ctx, w.client, w.device(), "/api/bee/agent-review/claim", http.MethodPost, reviewClaimLimit, beewire.AgentReviewClaim{Running: running, ClaudeVersion: version, Executors: executors}, &answer)
 		if err != nil {
 			var failure *apiFailure
 			if !errors.As(err, &failure) || failure.Status != http.StatusNotFound {
@@ -206,8 +340,9 @@ func (w *reviewWorker) claim(ctx context.Context) {
 		}
 		task := *answer.Task
 		w.mu.Lock()
-		w.running[task.ID] = true
+		w.running[task.ID] = &reviewActive{task: task, started: time.Now()}
 		w.mu.Unlock()
+		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "running"}})
 		slog.Info("review task started", "module", "review", "task", task.ID, "repository", task.Repository, "pull_request", task.PullRequest, "model", task.Model)
 		go func() {
 			result := w.execute(ctx, task)
@@ -225,6 +360,7 @@ func (w *reviewWorker) claim(ctx context.Context) {
 			w.mu.Lock()
 			delete(w.running, task.ID)
 			w.mu.Unlock()
+			w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "running"}})
 			w.wake()
 		}()
 	}
@@ -235,7 +371,7 @@ func (w *reviewWorker) claim(ctx context.Context) {
 func (w *reviewWorker) finish(ctx context.Context, task beewire.AgentReviewTask, result beewire.AgentReviewResult) {
 	slog.Info("review task finished", "module", "review", "task", task.ID, "outcome", result.Outcome, "error", result.Error)
 	for attempt := range 5 {
-		err := callState(ctx, w.client, w.state, "/api/bee/agent-review/tasks/"+task.ID+"/finish", http.MethodPost, result, nil)
+		err := callState(ctx, w.client, w.device(), "/api/bee/agent-review/tasks/"+task.ID+"/finish", http.MethodPost, result, nil)
 		if err == nil {
 			return
 		}
@@ -254,7 +390,7 @@ func (w *reviewWorker) finish(ctx context.Context, task beewire.AgentReviewTask,
 // progress reports a running review and returns what Hive answered.
 func (w *reviewWorker) progress(ctx context.Context, task beewire.AgentReviewTask, cost string, usage map[string]beewire.AgentReviewUsage) beewire.AgentReviewProgressResponse {
 	var answer beewire.AgentReviewProgressResponse
-	if err := callState(ctx, w.client, w.state, "/api/bee/agent-review/tasks/"+task.ID+"/progress", http.MethodPost, beewire.AgentReviewProgress{CostUSD: cost, Usage: usage}, &answer); err != nil {
+	if err := callState(ctx, w.client, w.device(), "/api/bee/agent-review/tasks/"+task.ID+"/progress", http.MethodPost, beewire.AgentReviewProgress{CostUSD: cost, Usage: usage}, &answer); err != nil {
 		// A missed heartbeat is not a reason to stop; Hive takes the task
 		// back itself if it hears nothing for long.
 		slog.Debug("review progress not reported", "module", "review", "task", task.ID, "error", err.Error())
@@ -266,8 +402,22 @@ func (w *reviewWorker) progress(ctx context.Context, task beewire.AgentReviewTas
 // limited holds claims back until claude's usage window resets.
 func (w *reviewWorker) limited(until time.Time) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	if until.After(w.pausedUntil) {
+	later := until.After(w.pausedUntil)
+	if later {
 		w.pausedUntil = until
+	}
+	w.mu.Unlock()
+	if later {
+		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
+	}
+}
+
+// track keeps a running task's meter, for the control interface to show its
+// cost.
+func (w *reviewWorker) track(id string, meter *reviewMeter) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if active := w.running[id]; active != nil {
+		active.meter = meter
 	}
 }

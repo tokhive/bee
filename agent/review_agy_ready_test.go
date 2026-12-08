@@ -110,7 +110,7 @@ func TestAgyReadinessChecksTheSignInThenTheSandbox(t *testing.T) {
 	cleanAgyEnvironment(t)
 	agy, dir := fakeAgyCLI(t)
 	ctx := context.Background()
-	if problem := agyReadiness(ctx, agy); problem.Why != "agy is not signed in: You are not logged into Antigravity." || problem.Fix != agySignInFix {
+	if problem := agyReadiness(ctx, agy, ""); problem.Why != "agy is not signed in: You are not logged into Antigravity." || problem.Fix != agySignInFix {
 		t.Fatalf("not signed in: %+v", problem)
 	}
 	if calls := readText(t, filepath.Join(dir, "calls")); strings.Contains(calls, "--sandbox") {
@@ -118,7 +118,7 @@ func TestAgyReadinessChecksTheSignInThenTheSandbox(t *testing.T) {
 	}
 	touch(t, filepath.Join(dir, "signed-in"))
 	touch(t, filepath.Join(dir, "no-sandbox"))
-	problem := agyReadiness(ctx, agy)
+	problem := agyReadiness(ctx, agy, "")
 	if problem.Why != "agy's terminal sandbox is unavailable: "+agyNoSandboxReason || !strings.Contains(problem.Fix, "Bee checks again within 5m0s") {
 		t.Fatalf("no sandbox: %+v", problem)
 	}
@@ -131,7 +131,7 @@ func TestAgyReadinessChecksTheSignInThenTheSandbox(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "no-sandbox")); err != nil {
 		t.Fatal(err)
 	}
-	if problem := agyReadiness(ctx, agy); problem.Why != "" {
+	if problem := agyReadiness(ctx, agy, ""); problem.Why != "" {
 		t.Fatalf("ready: %+v", problem)
 	}
 	// An agy from before `agy usage` is not asked about its sign-in.
@@ -144,7 +144,7 @@ func TestAgyReadinessChecksTheSignInThenTheSandbox(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "calls")); err != nil {
 		t.Fatal(err)
 	}
-	if problem := agyReadiness(ctx, agy); problem.Why != "" {
+	if problem := agyReadiness(ctx, agy, ""); problem.Why != "" {
 		t.Fatalf("an older agy: %+v", problem)
 	}
 	if calls := readText(t, filepath.Join(dir, "calls")); strings.Contains(calls, "usage") {

@@ -78,7 +78,7 @@ func reviewCommand(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprintln(out, "PR review tasks: off")
 	}
 	fmt.Fprintln(out, "This is separate from supplying Claude: bee pause and bee resume do not change it.")
-	for _, r := range reviewReadinessOf(ctx) {
+	for _, r := range reviewReadinessOf(ctx, "") {
 		label := reviewExecutorLabel(r.Executor)
 		switch {
 		case !r.Installed:

@@ -54,6 +54,7 @@ func (w *reviewWorker) review(ctx context.Context, task beewire.AgentReviewTask)
 	if err != nil {
 		return reviewFailure(nil, "the task's prices are invalid: "+err.Error())
 	}
+	w.track(task.ID, meter)
 	run := newReviewRun(ctx, meter)
 	heartbeat := w.heartbeat(run, task)
 	result := w.prepareAndRun(ctx, run, task)
@@ -78,7 +79,7 @@ func (w *reviewWorker) prepareAndRun(ctx context.Context, run *reviewRun, task b
 	}
 	defer os.RemoveAll(dir)
 	repo := filepath.Join(dir, "repo")
-	if err := downloadRepository(run.ctx, task.ArchiveURL, task.ArchiveLimit, repo); err != nil {
+	if err := downloadRepository(run.ctx, task.ArchiveURL, task.ArchiveLimit, repo, w.proxy); err != nil {
 		return reviewFailure(nil, "could not download the repository: "+err.Error())
 	}
 	if err := removeInstructionFiles(repo); err != nil {
@@ -86,12 +87,12 @@ func (w *reviewWorker) prepareAndRun(ctx context.Context, run *reviewRun, task b
 	}
 	switch task.Executor {
 	case "", beewire.AgentReviewClaude:
-		if w.claude != "" {
-			return w.runClaude(ctx, run, task, repo)
+		if claude := w.cli(beewire.AgentReviewClaude); claude != "" {
+			return w.runClaude(ctx, run, task, repo, claude)
 		}
 	case beewire.AgentReviewAgy:
-		if w.agy != "" {
-			return w.runAgy(ctx, run, task, repo)
+		if agy := w.cli(beewire.AgentReviewAgy); agy != "" {
+			return w.runAgy(ctx, run, task, repo, agy)
 		}
 	}
 	return reviewFailure(nil, "this Bee cannot run the "+task.Executor+" executor")
@@ -187,13 +188,14 @@ func reviewFailure(usage map[string]beewire.AgentReviewUsage, message string) be
 
 // downloadRepository unpacks GitHub's tarball of one commit into dir. The
 // archive's single top-level directory is dropped. Only directories and
-// regular files are written: a link could point outside the checkout.
-func downloadRepository(ctx context.Context, url string, limit int64, dir string) error {
+// regular files are written: a link could point outside the checkout. A
+// proxy variable in the environment is used, else proxy when it is set.
+func downloadRepository(ctx context.Context, url string, limit int64, dir, proxy string) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 5 * time.Minute, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}}
+	client := &http.Client{Timeout: 5 * time.Minute, Transport: &http.Transport{Proxy: reviewDownloadProxy(proxy)}}
 	response, err := client.Do(request)
 	if err != nil {
 		return err
@@ -338,11 +340,11 @@ func reviewArguments(task beewire.AgentReviewTask) []string {
 // cost against the cap, a usage limit, and the result. When run is halted,
 // the result it returns carries the usage so far and review reports the
 // outcome that halted it.
-func (w *reviewWorker) runClaude(ctx context.Context, run *reviewRun, task beewire.AgentReviewTask, repo string) beewire.AgentReviewResult {
+func (w *reviewWorker) runClaude(ctx context.Context, run *reviewRun, task beewire.AgentReviewTask, repo, claude string) beewire.AgentReviewResult {
 	meter := run.meter
-	command := exec.CommandContext(run.ctx, w.claude, reviewArguments(task)...)
+	command := exec.CommandContext(run.ctx, claude, reviewArguments(task)...)
 	command.Dir = repo
-	command.Env = reviewEnv(beewire.AgentReviewClaude, os.Environ())
+	command.Env = reviewProxyEnv(reviewEnv(beewire.AgentReviewClaude, os.Environ()), w.proxy)
 	command.Stdin = strings.NewReader(task.Prompt)
 	command.WaitDelay = 5 * time.Second
 	var stderr strings.Builder

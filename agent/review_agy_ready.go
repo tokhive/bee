@@ -76,17 +76,17 @@ func agyNoSandbox(reason string) agyProblem {
 }
 
 // agyReadiness checks that agy is signed in, then that its terminal sandbox
-// runs.
-func agyReadiness(ctx context.Context, agy string) agyProblem {
-	if problem := agySignIn(ctx, agy); problem.Why != "" {
+// runs. agy reaches Google through proxy when it is set (reviewProxyEnv).
+func agyReadiness(ctx context.Context, agy, proxy string) agyProblem {
+	if problem := agySignIn(ctx, agy, proxy); problem.Why != "" {
 		return problem
 	}
-	return agySandbox(ctx, agy)
+	return agySandbox(ctx, agy, proxy)
 }
 
 // agySignIn asks agy for the account's quota, which needs the sign-in and
 // no model call.
-func agySignIn(ctx context.Context, agy string) agyProblem {
+func agySignIn(ctx context.Context, agy, proxy string) agyProblem {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	version, ok := agyVersion(ctx, agy)
@@ -94,7 +94,7 @@ func agySignIn(ctx context.Context, agy string) agyProblem {
 		return agyProblem{}
 	}
 	command := exec.CommandContext(ctx, agy, "usage", "--output-format", "json")
-	command.Env = reviewEnv(beewire.AgentReviewAgy, os.Environ())
+	command.Env = reviewProxyEnv(reviewEnv(beewire.AgentReviewAgy, os.Environ()), proxy)
 	command.WaitDelay = 5 * time.Second
 	var stderr strings.Builder
 	command.Stderr = &limitedWriter{w: &stderr, left: 1024}
@@ -121,7 +121,7 @@ func agySignIn(ctx context.Context, agy string) agyProblem {
 // Whether the sandbox ran is only in agy's log, so the check reads that.
 // The empty conversation agy saves is deleted. A check that cannot run says
 // nothing: the review reports the sandbox if it is missing.
-func agySandbox(ctx context.Context, agy string) agyProblem {
+func agySandbox(ctx context.Context, agy, proxy string) agyProblem {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	dir, err := os.MkdirTemp("", "tokhive-agy-check-*")
@@ -133,7 +133,7 @@ func agySandbox(ctx context.Context, agy string) agyProblem {
 	command := exec.CommandContext(ctx, agy, "--input-format", "stream-json", "--output-format", "stream-json",
 		"--settings", agyReviewSettings, "--sandbox", "--log-file", logFile)
 	command.Dir = dir
-	command.Env = reviewEnv(beewire.AgentReviewAgy, os.Environ())
+	command.Env = reviewProxyEnv(reviewEnv(beewire.AgentReviewAgy, os.Environ()), proxy)
 	command.WaitDelay = 5 * time.Second
 	out, err := command.Output()
 	if err != nil {
@@ -258,7 +258,8 @@ func lastJSONLine(out []byte) []byte {
 // for a check whose answer would change nothing, as bee review status and
 // bee doctor do not run it (reviewReadinessOf). The check stays due.
 func (w *reviewWorker) refreshAgy(ctx context.Context) {
-	if w.agy == "" || w.reviewBlocked(beewire.AgentReviewAgy) != "" {
+	agy := w.cli(beewire.AgentReviewAgy)
+	if agy == "" || w.reviewBlocked(beewire.AgentReviewAgy) != "" {
 		return
 	}
 	w.mu.Lock()
@@ -272,7 +273,7 @@ func (w *reviewWorker) refreshAgy(ctx context.Context) {
 	if w.checkAgy != nil {
 		problem = w.checkAgy(ctx)
 	} else {
-		problem = agyReadiness(ctx, w.agy)
+		problem = agyReadiness(ctx, agy, w.proxy)
 	}
 	if ctx.Err() != nil {
 		return
@@ -285,6 +286,9 @@ func (w *reviewWorker) refreshAgy(ctx context.Context) {
 	w.mu.Unlock()
 	if problem.Why == "" && was.Why != "" {
 		slog.Info("review tasks taken again for an executor", "module", "review", "executor", beewire.AgentReviewAgy)
+	}
+	if problem != was {
+		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "executors"}})
 	}
 }
 
@@ -300,6 +304,7 @@ func (w *reviewWorker) agyNotReady() string {
 // again until a check finds it ready.
 func (w *reviewWorker) agyBroke(problem agyProblem) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	w.agyUnready, w.agyChecked = problem, time.Now()
+	w.mu.Unlock()
+	w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "executors"}})
 }

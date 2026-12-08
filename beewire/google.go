@@ -21,7 +21,7 @@ const (
 // sent as when nothing configures another. The upstream lists newer models
 // only to a recent enough client, so this follows the releases rather than
 // staying put. agy 1.5.24 was listed the Gemini 4 and Claude 5.5 models.
-const AntigravityClientVersion = "1.5.24"
+const AntigravityClientVersion = "1.5.26"
 
 // antigravityChangelists are the builds of agy releases: its User-Agent names
 // the build (cl=...) beside the release. The build is not the Go toolchain's
@@ -30,9 +30,11 @@ const AntigravityClientVersion = "1.5.24"
 //
 //	antigravity/cli/1.5.24 (aidev_client; os_type=darwin; arch=arm64; cl=1035940972; auth_method=consumer)
 //
-// Add the release's entry when AntigravityClientVersion moves.
+// and agy 1.5.26, on 2026-12-08, the same with its own release and build
+// 1038183979. Add the release's entry when AntigravityClientVersion moves.
 var antigravityChangelists = map[string]string{
 	"1.5.24": "1035940972",
+	"1.5.26": "1038183979",
 }
 
 // AntigravityUserAgent is the User-Agent of the Antigravity CLI at version,

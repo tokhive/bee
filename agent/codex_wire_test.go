@@ -291,6 +291,111 @@ func TestCodexRequestsLeaveThroughConnectProxy(t *testing.T) {
 	}
 }
 
+// A proxy named without a port is reached on its scheme's own, as net/http
+// reaches it: 1080 for SOCKS5, 80 and 443 for HTTP and HTTPS.
+func TestCodexProxyWithoutPortTakesItsSchemesOwn(t *testing.T) {
+	refused := errors.New("refused")
+	for proxy, want := range map[string]string{
+		"socks5://proxy.test":      "proxy.test:1080",
+		"socks5h://proxy.test":     "proxy.test:1080",
+		"socks5://[::1]":           "[::1]:1080",
+		"socks5://proxy.test:9050": "proxy.test:9050",
+		"http://proxy.test":        "proxy.test:80",
+		"https://proxy.test":       "proxy.test:443",
+		"http://proxy.test:3128":   "proxy.test:3128",
+	} {
+		via, err := url.Parse(proxy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dialed []string
+		_, err = codexDial(context.Background(), func(_ context.Context, _, address string) (net.Conn, error) {
+			dialed = append(dialed, address)
+			return nil, refused
+		}, via, "chatgpt.com:443")
+		if !errors.Is(err, refused) || !slices.Equal(dialed, []string{want}) {
+			t.Errorf("%s: dialed %q and ended with %v, want %s", proxy, dialed, err, want)
+		}
+	}
+}
+
+// A SOCKS5 proxy named without a port carries the request: the proxy is
+// asked for the upstream by name, and the request inside is Codex's.
+func TestCodexRequestsLeaveThroughSOCKS5ProxyWithoutPort(t *testing.T) {
+	upstream := newCodexUpstream(t, map[string]string{
+		"/backend-api/wham/usage": "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 20\r\n\r\n" + `{"plan_type":"plus"}`,
+	})
+	proxy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxy.Close()
+	asked := make(chan string, 1)
+	go func() {
+		conn, err := proxy.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		// Version 5 offering one method, no authentication.
+		greeting := make([]byte, 3)
+		if _, err := io.ReadFull(conn, greeting); err != nil || !bytes.Equal(greeting, []byte{5, 1, 0}) {
+			return
+		}
+		conn.Write([]byte{5, 0})
+		// Version 5, connect, reserved, a domain name, its length.
+		request := make([]byte, 5)
+		if _, err := io.ReadFull(conn, request); err != nil || !bytes.Equal(request[:4], []byte{5, 1, 0, 3}) {
+			return
+		}
+		name := make([]byte, int(request[4])+2)
+		if _, err := io.ReadFull(conn, name); err != nil {
+			return
+		}
+		port := name[len(name)-2:]
+		asked <- fmt.Sprintf("%s:%d", name[:len(name)-2], int(port[0])<<8|int(port[1]))
+		target, err := net.Dial("tcp", upstream.listener.Addr().String())
+		if err != nil {
+			return
+		}
+		defer target.Close()
+		conn.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
+		go io.Copy(target, conn)
+		io.Copy(conn, target)
+	}()
+
+	var dialed []string
+	transport := &codexWireTransport{
+		tls:   &tls.Config{RootCAs: upstream.roots, ServerName: "example.com"},
+		proxy: func(*url.URL) (*url.URL, error) { return url.Parse("socks5://proxy.test") },
+		dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			dialed = append(dialed, address)
+			return (&net.Dialer{}).DialContext(ctx, network, proxy.Addr().String())
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var credential codexCredential
+	credential.Secret.Token, credential.AccountID = "synthetic-access", "account-1"
+	var used struct {
+		Plan string `json:"plan_type"`
+	}
+	if failure, _, _ := (capabilitySource{transport: transport, version: "0.174.0"}).query(ctx, credential, "/backend-api/wham/usage", &used); failure != "" || used.Plan != "plus" {
+		t.Fatalf("usage: %+v, %q", used, failure)
+	}
+	if !slices.Equal(dialed, []string{"proxy.test:1080"}) {
+		t.Fatalf("dialed %q, want the proxy on 1080", dialed)
+	}
+	if got := <-asked; got != "chatgpt.com:443" {
+		t.Fatalf("the proxy was asked for %q", got)
+	}
+	upstream.mu.Lock()
+	defer upstream.mu.Unlock()
+	if len(upstream.heads) != 1 || !strings.HasPrefix(upstream.heads[0], "GET /backend-api/wham/usage HTTP/1.1\r\nuser-agent: ") || !strings.HasSuffix(upstream.heads[0], "host: chatgpt.com\r\n\r\n") {
+		t.Fatalf("inside the tunnel: %q", upstream.heads)
+	}
+}
+
 // A request ends with its context, while it waits for an answer and while
 // its body is still arriving, and reports the context's own error.
 func TestCodexRequestEndsWithItsContext(t *testing.T) {

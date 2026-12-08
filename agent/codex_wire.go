@@ -339,14 +339,22 @@ func codexDial(ctx context.Context, dial codexDialer, via *url.URL, address stri
 	if via == nil {
 		return dial(ctx, "tcp", address)
 	}
-	switch via.Scheme {
-	case "socks5", "socks5h":
+	// A proxy URL without a port means its scheme's own, as it does to net/http.
+	port := map[string]string{"http": "80", "https": "443", "socks5": "1080", "socks5h": "1080"}[via.Scheme]
+	if port == "" {
+		return nil, proxyError{fmt.Sprintf("unsupported proxy scheme %q", via.Scheme), nil}
+	}
+	proxyAddress := via.Host
+	if via.Port() == "" {
+		proxyAddress = net.JoinHostPort(via.Hostname(), port)
+	}
+	if via.Scheme == "socks5" || via.Scheme == "socks5h" {
 		var auth *netproxy.Auth
 		if via.User != nil {
 			password, _ := via.User.Password()
 			auth = &netproxy.Auth{User: via.User.Username(), Password: password}
 		}
-		socks, err := netproxy.SOCKS5("tcp", via.Host, auth, dial)
+		socks, err := netproxy.SOCKS5("tcp", proxyAddress, auth, dial)
 		if err != nil {
 			return nil, proxyError{"failed to set up the proxy", err}
 		}
@@ -355,13 +363,6 @@ func codexDial(ctx context.Context, dial codexDialer, via *url.URL, address stri
 			return nil, proxyError{"proxy did not connect", err}
 		}
 		return conn, nil
-	case "http", "https":
-	default:
-		return nil, proxyError{fmt.Sprintf("unsupported proxy scheme %q", via.Scheme), nil}
-	}
-	proxyAddress := via.Host
-	if via.Port() == "" {
-		proxyAddress = net.JoinHostPort(via.Hostname(), map[string]string{"https": "443", "http": "80"}[via.Scheme])
 	}
 	conn, err := dial(ctx, "tcp", proxyAddress)
 	if err != nil {

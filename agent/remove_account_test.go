@@ -354,3 +354,20 @@ func TestRemoveAccountCommandChecksEgressBeforeHive(t *testing.T) {
 		t.Fatalf("Hive removals = %d, want none before egress.json is valid", deletes.Load())
 	}
 }
+
+// When the inspected egress file does not supply the platform, the command
+// says so and points at --egress-config instead of promising the account
+// stays away.
+func TestRemoveAccountCommandWarnsWhenEgressLacksThePlatform(t *testing.T) {
+	configPath, deletes := removeAccountFixture(t, confirmedAccount, 200)
+	if err := os.Remove(defaultEgressPath(configPath)); err != nil {
+		t.Fatal(err)
+	}
+	out, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes")
+	if err != nil || deletes.Load() != 1 {
+		t.Fatalf("remove-account: %v, %d removals\n%s", err, deletes.Load(), out)
+	}
+	if !strings.Contains(out, "--egress-config") || strings.Contains(out, "only after bee setup") {
+		t.Errorf("output does not warn about another egress file:\n%s", out)
+	}
+}

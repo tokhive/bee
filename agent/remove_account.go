@@ -117,7 +117,11 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 		released = fmt.Sprintf("Hive forgot this device's %s account; it stays registered to the other Provider.", *platform)
 	case held:
 		fmt.Fprintf(out, "Hive holds this device's %s account %s for you.\n", *platform, heldFingerprint(account.AccountFingerprint, account.PendingFingerprint))
-		fmt.Fprintln(out, "Removing it stops supplying it from this machine and releases it: any Provider may then register it, and this Bee supplies it again only after bee setup.")
+		if inEgress {
+			fmt.Fprintln(out, "Removing it stops supplying it from this machine and releases it: any Provider may then register it, and this Bee supplies it again only after bee setup.")
+		} else {
+			fmt.Fprintln(out, "Removing it releases it: any Provider may then register it.")
+		}
 		released = fmt.Sprintf("Hive released the %s account.", *platform)
 	default:
 		fmt.Fprintf(out, "Hive holds no %s account for this device.\n", *platform)
@@ -129,6 +133,10 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 	}
 	if inEgress {
 		fmt.Fprintf(out, "%s is removed from %s.\n", *platform, *egressPath)
+	} else if held {
+		// The Bee that registered it may run with another egress file; left
+		// there, the account is registered again at its next start.
+		fmt.Fprintf(out, "%s has no %s entry. If Bee runs with another egress file, pass it with --egress-config, or Bee registers the account again when it starts.\n", *egressPath, *platform)
 	}
 	if len(records) > 0 {
 		fmt.Fprintln(out, "The account is removed from the desktop app's list.")

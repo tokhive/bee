@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -63,6 +64,18 @@ func antigravityCLITransport(connectProxy string) http.RoundTripper {
 // antigravityDirectTransport is antigravityCLITransport for a Bee with no
 // connect_proxy, made once so its connections are kept between calls.
 var antigravityDirectTransport = sync.OnceValue(func() http.RoundTripper { return antigravityCLITransport("") })
+
+// deviceConnectProxy is the connect_proxy address the egress configuration
+// beside a device configuration names, or "" when it names none. A command
+// that is not bee run reads it to leave through the same proxy as bee run.
+func deviceConnectProxy(ctx context.Context, directory string) string {
+	if cfg, err := readEgress(ctx, filepath.Join(directory, "egress.json")); err == nil && cfg.ConnectProxy != "" {
+		if address, err := localConnectProxy(cfg.ConnectProxy); err == nil {
+			return address
+		}
+	}
+	return ""
+}
 
 func officialProxyPolicy(connectProxy string) (func(*url.URL) (*url.URL, error), bool) {
 	// Capture this revision's environment instead of ProxyFromEnvironment's

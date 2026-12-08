@@ -166,7 +166,8 @@ func TestAntigravityRequestsLeaveAsTheCLISendsThem(t *testing.T) {
 // A Bee leaves for Google as the CLI does whether or not it names a
 // connect_proxy: with one, while it runs and for its account commands alike,
 // through that proxy; without one, on one direct transport that keeps its
-// connections. Bee's other official requests stay on HTTP/2.
+// connections. Bee's other official requests, the desktop app's OpenAI and
+// Claude sign-ins among them, stay on the official transport.
 func TestEveryAntigravityTransportSpeaksAsTheCLI(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", "")
 	t.Setenv("https_proxy", "")
@@ -191,6 +192,19 @@ func TestEveryAntigravityTransportSpeaksAsTheCLI(t *testing.T) {
 	}
 	if cfg.Codex.transport == nil || cfg.Claude.transport == nil || speaksAsAntigravityCLI(cfg.Codex.transport) || speaksAsAntigravityCLI(cfg.Claude.transport) {
 		t.Error("the other official requests no longer leave on the official transport")
+	}
+	// Nor is an OpenAI or Claude sign-in Google's: it leaves through the same
+	// proxy on the official transport.
+	openai, _ := http.NewRequest("POST", "https://auth.openai.com/oauth/token", nil)
+	if signIn, ok := oauthSignInTransport(context.Background(), filepath.Dir(path)).(*http.Transport); !ok || speaksAsAntigravityCLI(signIn) {
+		t.Error("an OpenAI or Claude sign-in would not leave on the official transport")
+	} else if proxy, err := signIn.Proxy(openai); err != nil || proxy == nil || proxy.Host != "127.0.0.1:8080" {
+		t.Errorf("an OpenAI or Claude sign-in leaves through %v, %v, want connect_proxy", proxy, err)
+	}
+	// Without connect_proxy neither names a transport of its own.
+	bare := filepath.Dir(writeEgress(t, `{`+targets+`, "codex": {"home": "/x", "store": "file"}, "claude": {"store": "keychain"}, "antigravity": {}}`, 0600))
+	if antigravityTransport(context.Background(), bare) != nil || oauthSignInTransport(context.Background(), bare) != nil {
+		t.Error("a configuration without connect_proxy named a transport")
 	}
 
 	direct := antigravityHTTP(nil, time.Second).Transport

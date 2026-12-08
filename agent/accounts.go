@@ -21,7 +21,7 @@ var accountStateLabels = map[string]string{
 	"ready":                  "authorization synchronized",
 	"source_unavailable":     "waiting for official authorization recovery or synchronization",
 	"confirmation_required":  "account changed; awaiting explicit confirmation",
-	"account_in_use":         "account registered to another Provider; use a different account or ask the original Provider to confirm an account switch",
+	"account_in_use":         "account registered to another Provider; use a different account or ask the original Provider to release it (bee remove-account) or confirm an account switch",
 	"authorization_rejected": "authorization rejected by upstream; waiting for an official client update",
 }
 

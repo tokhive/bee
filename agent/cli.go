@@ -87,6 +87,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if command == "account-status" {
 		return accountStatusCommand(ctx, args[1:], out)
 	}
+	if command == "remove-account" {
+		return removeAccountCommand(ctx, args[1:], out)
+	}
 	control := command == "pause" || command == "resume" || command == "supply-status"
 	accountCommand := command == "confirm-account"
 	if command != "login" && command != "run" && command != "status" && !control && !accountCommand {

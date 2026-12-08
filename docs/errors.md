@@ -384,7 +384,7 @@ The Codex login switched to a different account, and the change must be confirme
 
 ### `codex_account_in_use`
 
-This OpenAI subscription account is registered to another Provider. New work is paused. Use a different account, or ask the original Provider to confirm a switch to a different account. Disconnecting or pausing Bee does not release ownership; once it is released, a running Bee retries automatically. An existing account switch still needs explicit confirmation.
+This OpenAI subscription account is registered to another Provider. New work is paused. Use a different account, or ask the original Provider to release it: with `bee remove-account --platform P` on their Bee, or by confirming a switch to a different account. Disconnecting or pausing Bee does not release ownership; once it is released, a running Bee retries automatically. An existing account switch still needs explicit confirmation.
 
 ### `codex_authorization_rejected`
 
@@ -400,7 +400,7 @@ The Claude Code login switched to a different account, and the change must be co
 
 ### `claude_account_in_use`
 
-This Claude subscription account is registered to another Provider. New work is paused. Use a different account, or ask the original Provider to confirm a switch to a different account. Disconnecting or pausing Bee does not release ownership; once it is released, a running Bee retries automatically. An existing account switch still needs explicit confirmation.
+This Claude subscription account is registered to another Provider. New work is paused. Use a different account, or ask the original Provider to release it: with `bee remove-account --platform P` on their Bee, or by confirming a switch to a different account. Disconnecting or pausing Bee does not release ownership; once it is released, a running Bee retries automatically. An existing account switch still needs explicit confirmation.
 
 ### `claude_authorization_rejected`
 

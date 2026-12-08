@@ -32,6 +32,8 @@ pub struct Snapshot {
     /// Set while no Bee answers but another process holds the device
     /// configuration, which keeps the app's own Bee from starting.
     pub occupied: Option<crate::occupied::Occupied>,
+    /// GET /v1/review, the PR review tasks, when Bee answered.
+    pub review: Option<Value>,
 }
 
 impl Snapshot {
@@ -43,7 +45,7 @@ impl Snapshot {
     /// A snapshot with the tray's words in language, "zh" or "en".
     pub fn in_language(service: ServiceState, overview: Option<Value>, platforms: BTreeMap<String, Value>, language: &str) -> Self {
         let (tray, summary) = summarise(service, overview.as_ref(), &platforms, language);
-        Self { service, overview, platforms, tray, summary, occupied: None }
+        Self { service, overview, platforms, tray, summary, occupied: None, review: None }
     }
 }
 

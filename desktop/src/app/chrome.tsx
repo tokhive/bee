@@ -41,6 +41,18 @@ export function useAccountCounts(): { on: number; all: number; need: number } {
 
 export const dotTone = { good: "bg-good", warn: "bg-warn", bad: "bg-bad" } as const;
 
+/** Whether PR review tasks are on, how many run and whether a review CLI needs the person. */
+export function useReviewCounts(): { on: boolean; running: number; need: boolean } {
+  const { snapshot } = useApp();
+  const review = snapshot?.review;
+  const on = review?.enabled === true;
+  return {
+    on,
+    running: review?.running.length ?? 0,
+    need: on && Boolean(review?.executors.some((e) => e.state === "blocked" || e.state === "not_ready")),
+  };
+}
+
 const navIcons: Record<Page, React.ReactNode> = {
   dashboard: (
     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
@@ -54,6 +66,14 @@ const navIcons: Record<Page, React.ReactNode> = {
     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
       <circle cx="9" cy="8" r="3.5" />
       <path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.8c1.9.7 3.1 2.6 3.5 5.2" />
+    </svg>
+  ),
+  review: (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="6" cy="6" r="2.5" />
+      <circle cx="6" cy="18" r="2.5" />
+      <circle cx="18" cy="18" r="2.5" />
+      <path d="M6 8.5v7M18 15.5V10a3 3 0 0 0-3-3h-4M13 4.5 10.5 7 13 9.5" />
     </svg>
   ),
   logs: (
@@ -86,6 +106,7 @@ export function Sidebar() {
   const updateReady = useUpdate(shell).state === "available";
   const connection = useConnection();
   const counts = useAccountCounts();
+  const reviews = useReviewCounts();
   const owner = maskEmail(snapshot?.overview?.device?.owner_email);
   const current = screen.name === "add" ? behind.name : screen.name;
   const mac = isMacOS();
@@ -99,6 +120,13 @@ export function Sidebar() {
           {counts.on}/{counts.all}
         </span>
       );
+    if (page === "review" && reviews.need) return <i className="ml-auto size-[7px] flex-none rounded-full bg-bad" aria-hidden="true" />;
+    if (page === "review" && reviews.running && !collapsed)
+      return (
+        <span className="ml-auto text-[11.5px] font-medium text-muted tabular-nums" aria-hidden="true">
+          {reviews.running}
+        </span>
+      );
     if (page === "settings" && updateReady) return <i className="ml-auto size-[7px] flex-none rounded-full bg-info" aria-hidden="true" />;
     return null;
   };
@@ -106,6 +134,8 @@ export function Sidebar() {
   const described = (page: Page): string | undefined => {
     if (page === "accounts" && counts.need) return t.nav.needsAttention;
     if (page === "accounts" && counts.all) return t.nav.sharingCount(counts.on, counts.all);
+    if (page === "review" && reviews.need) return t.nav.reviewNeedsAttention;
+    if (page === "review" && reviews.running) return t.nav.reviewRunning(reviews.running);
     if (page === "settings" && updateReady) return t.update.badge;
     return undefined;
   };

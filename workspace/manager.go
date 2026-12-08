@@ -343,6 +343,11 @@ func (m *Manager) Serve(ctx context.Context, rw io.ReadWriteCloser, spec beewire
 	switch spec.Action {
 	case beewire.WorkspaceStop:
 		m.Stop(spec.ID)
+		// Hive ends its side of the workspace on its own clock, but an
+		// acknowledgement tells it whether this Bee actually destroyed the
+		// sandbox instead of only believing it did.
+		state, code := m.status(spec.ID)
+		_ = writeFrame(rw, beewire.FrameStatus, beewire.WorkspaceStatusReport{ID: spec.ID, State: state, Code: code})
 		return
 	case beewire.WorkspaceStatus:
 		state, code := m.status(spec.ID)

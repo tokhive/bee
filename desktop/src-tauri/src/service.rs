@@ -50,6 +50,18 @@ pub struct Service {
     changed: Notify,
     /// Cuts a restart's backoff short when the person asks to try again.
     retry: Notify,
+    /// The login shell's PATH, read once before the first Bee starts: None
+    /// until then, Some("") when there is none to add.
+    shell_path: Mutex<Option<String>>,
+    /// The review CLIs the person chose (BEE_CLAUDE_BIN, BEE_AGY_BIN).
+    review_cli: Mutex<ReviewCli>,
+}
+
+/// The review CLIs the person chose in the app, given to the Bee it starts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReviewCli {
+    pub claude: Option<String>,
+    pub agy: Option<String>,
 }
 
 /// How long a stopping Bee may take before it is killed.
@@ -71,6 +83,8 @@ impl Service {
             state: Mutex::new(ServiceState::Starting),
             changed: Notify::new(),
             retry: Notify::new(),
+            shell_path: Mutex::new(None),
+            review_cli: Mutex::new(ReviewCli::default()),
         }
     }
 
@@ -78,6 +92,14 @@ impl Service {
     pub fn with_log_dir(mut self, dir: PathBuf) -> Self {
         self.log_dir = Some(dir);
         self
+    }
+
+    /// Sets the review CLIs the next Bee started gets; true when they changed.
+    pub fn set_review_cli(&self, cli: ReviewCli) -> bool {
+        let mut current = self.review_cli.lock().unwrap();
+        let changed = *current != cli;
+        *current = cli;
+        changed
     }
 
     pub fn state(&self) -> ServiceState {
@@ -161,6 +183,10 @@ impl Service {
                 continue;
             }
             self.set_state(ServiceState::Starting);
+            if self.shell_path.lock().unwrap().is_none() {
+                let path = crate::shellpath::login_shell_path().await.unwrap_or_default();
+                *self.shell_path.lock().unwrap() = Some(path);
+            }
             let mut child = match self.spawn() {
                 Ok(child) => child,
                 Err(err) => {
@@ -198,6 +224,19 @@ impl Service {
         // pipe and Bee stops itself rather than running on with no app.
         let mut command = Command::new(&self.bee);
         command.args(["run", "--desktop", "--stop-with-parent", "--config"]).arg(&self.config).stdin(Stdio::piped());
+        // Bee looks for claude and agy on PATH: add the login shell's to the
+        // app's short one, and name the ones the person chose.
+        if let Some(extra) = self.shell_path.lock().unwrap().as_deref().filter(|p| !p.is_empty()) {
+            let current = std::env::var("PATH").unwrap_or_default();
+            command.env("PATH", crate::shellpath::merge(&current, extra));
+        }
+        let cli = self.review_cli.lock().unwrap().clone();
+        if let Some(path) = cli.claude {
+            command.env("BEE_CLAUDE_BIN", path);
+        }
+        if let Some(path) = cli.agy {
+            command.env("BEE_AGY_BIN", path);
+        }
         if let Some(dir) = &self.log_dir {
             match crate::logs::open(dir).and_then(|file| Ok((file.try_clone()?, file))) {
                 Ok((out, err)) => {

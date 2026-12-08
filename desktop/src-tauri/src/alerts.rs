@@ -40,6 +40,16 @@ pub fn alerts(snapshot: &Snapshot, stopped_for: Option<Duration>) -> Vec<Alert> 
         Some("invalid") => found.push(Alert { key: "binding:invalid".into(), code: "BEE-HIVE-CREDENTIAL".into(), platform: None, browser: false }),
         _ => {}
     }
+    // PR review tasks are on, yet a review CLI was refused or agy is not
+    // ready: the person must fix it before that CLI takes tasks again.
+    if let Some(review) = snapshot.review.as_ref().filter(|r| r["enabled"] == true) {
+        for executor in review["executors"].as_array().into_iter().flatten() {
+            let (Some(name), Some(state)) = (executor["executor"].as_str(), executor["state"].as_str()) else { continue };
+            if matches!(state, "blocked" | "not_ready") {
+                found.push(Alert { key: format!("review:{name}:{state}"), code: format!("review_{state}"), platform: Some(format!("review:{name}")), browser: false });
+            }
+        }
+    }
     for (platform, state) in &snapshot.platforms {
         let sharing = &state["sharing"];
         if matches!(sharing["state"].as_str(), Some("action" | "restricted")) {
@@ -94,6 +104,16 @@ impl History {
 /// The notification's title and body for an alert, from Bee's explanation of
 /// its code in the person's language, with words of our own when Bee has none.
 pub fn message(alert: &Alert, explanations: &BTreeMap<String, Value>, language: &str) -> (String, String) {
+    let zh = language == "zh";
+    if let Some(executor) = alert.platform.as_deref().and_then(|p| p.strip_prefix("review:")) {
+        let cli = if executor == "agy" { "Antigravity CLI" } else { "Claude Code" };
+        return match (alert.code.as_str(), zh) {
+            ("review_blocked", true) => (format!("PR 审查 · {cli} 被拒绝"), "检测到第三方 API 设置，这台电脑不再用它接审查任务。打开 Bee 查看原因。".into()),
+            ("review_blocked", false) => (format!("PR review · {cli} refused"), "A third-party API setting was found, so this computer no longer takes reviews with it. Open Bee to see why.".into()),
+            (_, true) => (format!("PR 审查 · {cli} 未就绪"), "它暂时不能接审查任务。打开 Bee 查看原因和处理办法。".into()),
+            (_, false) => (format!("PR review · {cli} not ready"), "It can't take review tasks for now. Open Bee to see what to do.".into()),
+        };
+    }
     let platform = alert.platform.as_deref().map(crate::tray::platform_name);
     if let Some(e) = explanations.get(&alert.code) {
         let title = e["title"][language].as_str().unwrap_or_default();
@@ -113,7 +133,6 @@ pub fn message(alert: &Alert, explanations: &BTreeMap<String, Value>, language: 
             return (title, body.to_string());
         }
     }
-    let zh = language == "zh";
     match alert.code.as_str() {
         "service_stopped" if zh => ("Bee 后台服务没有运行".into(), "暂时无法共享。打开 Bee 查看原因。".into()),
         "service_stopped" => ("Bee's background service is not running".into(), "Sharing has stopped. Open Bee to see why.".into()),
@@ -143,6 +162,21 @@ mod tests {
         let stopped = Snapshot::new(ServiceState::Stopped, None, BTreeMap::new());
         assert!(alerts(&stopped, Some(Duration::from_secs(5))).is_empty(), "a short stop is a restart, not a problem");
         assert_eq!(alerts(&stopped, Some(STOPPED_GRACE))[0].key, "service:stopped");
+    }
+
+    #[test]
+    fn review_cli_refused_while_reviews_are_on() {
+        let paired = json!({"binding": "paired", "connection": "connected"});
+        let mut s = snapshot(ServiceState::Running, paired, &[]);
+        let executors = json!([{"executor": "claude", "state": "blocked"}, {"executor": "agy", "state": "missing"}]);
+        s.review = Some(json!({"enabled": false, "executors": executors}));
+        assert!(alerts(&s, None).is_empty(), "reviews are off");
+        s.review = Some(json!({"enabled": true, "executors": executors}));
+        let found = alerts(&s, None);
+        assert_eq!(found.len(), 1, "a CLI that is not installed needs no notification: {found:?}");
+        assert_eq!(found[0].key, "review:claude:blocked");
+        let (title, _) = message(&found[0], &BTreeMap::new(), "zh");
+        assert_eq!(title, "PR 审查 · Claude Code 被拒绝");
     }
 
     #[test]

@@ -4,7 +4,7 @@
 // changes: curl --unix-socket <dir>/control/bee.sock http://bee/v1/explanations).
 import { vi } from "vitest";
 import type { Earnings, StatsAnswer, Tokens } from "../lib/stats";
-import { BeeError, type Account, type LogTail, type MenuAction, type Network, type Overview, type PlatformState, type Settings, type Shell, type SharingState, type Snapshot, type UpdateState } from "../lib/bee";
+import { BeeError, type Account, type LogTail, type MenuAction, type Network, type Overview, type PlatformState, type Review, type Settings, type Shell, type SharingState, type Snapshot, type UpdateState } from "../lib/bee";
 import catalog from "./explanations.json";
 
 export const claude: Account = {
@@ -81,6 +81,21 @@ export function snapshot(change: Partial<Snapshot> = {}): Snapshot {
     platforms: { claude: platform("sharing"), openai: platform("sharing") },
     tray: "good",
     summary: "",
+    ...change,
+  };
+}
+
+/** GET /v1/review: on, Claude Code ready, agy not found, nothing running. */
+export function review(change: Partial<Review> = {}): Review {
+  return {
+    enabled: true,
+    available: true,
+    executors: [
+      { executor: "claude", state: "ready", path: "/Users/a/.local/bin/claude", version: "2.1.3" },
+      { executor: "agy", state: "missing", fix: "Install the Antigravity CLI." },
+    ],
+    running: [],
+    concurrency: 2,
     ...change,
   };
 }
@@ -185,7 +200,7 @@ export function fakeShell(first: Snapshot, settings: Partial<Settings> = {}): Fa
   const drops = new Set<(p: string) => void>();
   const menus = new Set<(action: MenuAction) => void>();
   let handler: Handler = () => ({});
-  let current: Settings = { autostart: true, keep_in_tray: true, notify: true, language: "zh", theme: "system", prevent_sleep: false, sidebar_collapsed: false, resolved_language: "zh", tray_available: true, ...settings };
+  let current: Settings = { autostart: true, keep_in_tray: true, notify: true, language: "zh", theme: "system", prevent_sleep: false, sidebar_collapsed: false, review_claude_path: null, review_agy_path: null, resolved_language: "zh", tray_available: true, ...settings };
   const calls: FakeShell["calls"] = [];
   const shell: FakeShell = {
     calls,

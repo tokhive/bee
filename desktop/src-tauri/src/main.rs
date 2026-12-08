@@ -10,6 +10,7 @@ mod occupied;
 mod power;
 mod service;
 mod settings;
+mod shellpath;
 mod state;
 mod tray;
 mod updates;
@@ -18,7 +19,7 @@ mod win;
 
 use hyper::Method;
 use serde_json::Value;
-use service::{Service, ServiceState};
+use service::{ReviewCli, Service, ServiceState};
 use state::{Snapshot, TrayState};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -150,9 +151,14 @@ async fn refresh(app: &AppHandle, shared: &Shared) {
     let service = shared.service.state();
     let mut overview = None;
     let mut platforms = BTreeMap::new();
+    let mut review = None;
     if matches!(service, ServiceState::Running | ServiceState::External) {
         if let Ok(value) = shared.service.control.get("/v1/overview").await {
             let paired = value["binding"] == "paired" && value["connection"] == "connected";
+            // A Bee from before PR review in the app answers 404.
+            if value["binding"] == "paired" {
+                review = shared.service.control.get("/v1/review").await.ok();
+            }
             let names: Vec<String> = value["sources"].as_array().into_iter().flatten().filter_map(|s| s["platform"].as_str().map(String::from)).collect();
             if paired {
                 for name in names {
@@ -181,6 +187,7 @@ async fn refresh(app: &AppHandle, shared: &Shared) {
     };
     shared.awake.set(prevent_sleep && power::sharing(&platforms));
     let mut snapshot = Snapshot::in_language(service, overview, platforms, language);
+    snapshot.review = review;
     // No Bee answers, yet something holds the device configuration: an older
     // Bee that serves no control interface. The app's own Bee cannot start.
     if service == ServiceState::Stopped {
@@ -440,6 +447,10 @@ struct SettingsView {
     tray_available: bool,
 }
 
+fn review_cli(settings: &Settings) -> ReviewCli {
+    ReviewCli { claude: settings.review_claude_path.clone(), agy: settings.review_agy_path.clone() }
+}
+
 fn settings_view(shared: &Shared) -> SettingsView {
     let settings = shared.settings.lock().unwrap().clone();
     SettingsView { resolved_language: settings.resolved_language(), settings, tray_available: shared.tray_available }
@@ -472,6 +483,12 @@ fn set_settings(app: AppHandle, shared: tauri::State<'_, Arc<Shared>>, change: S
         result.map_err(|err| format!("autostart: {err}"))?;
     }
     save_settings(&shared, &updated);
+    // A chosen review CLI reaches Bee when it starts: start the app's own
+    // Bee again with it.
+    if shared.service.set_review_cli(review_cli(&updated)) {
+        shared.service.restart();
+        shared.refresh.notify_one();
+    }
     if change.prevent_sleep.is_some() {
         shared.refresh.notify_one();
     }
@@ -488,23 +505,23 @@ struct AppMenuWords {
     edit: &'static str,
     view: &'static str,
     window: &'static str,
-    pages: [&'static str; 4],
+    pages: [&'static str; 5],
     refresh: &'static str,
 }
 
 fn app_menu_words(language: &str) -> AppMenuWords {
     if language == "en" {
-        AppMenuWords { settings: "Settings…", edit: "Edit", view: "View", window: "Window", pages: ["Dashboard", "Shared accounts", "Logs", "Settings"], refresh: "Refresh" }
+        AppMenuWords { settings: "Settings…", edit: "Edit", view: "View", window: "Window", pages: ["Dashboard", "Shared accounts", "PR review", "Logs", "Settings"], refresh: "Refresh" }
     } else {
-        AppMenuWords { settings: "设置…", edit: "编辑", view: "显示", window: "窗口", pages: ["仪表盘", "共享账号", "日志", "设置"], refresh: "刷新" }
+        AppMenuWords { settings: "设置…", edit: "编辑", view: "显示", window: "窗口", pages: ["仪表盘", "共享账号", "PR 审查", "日志", "设置"], refresh: "刷新" }
     }
 }
 
-/// The window's pages, in the order of the sidebar and of ⌘1–⌘4.
-const PAGES: [&str; 4] = ["dashboard", "accounts", "logs", "settings"];
+/// The window's pages, in the order of the sidebar and of ⌘1–⌘5.
+const PAGES: [&str; 5] = ["dashboard", "accounts", "review", "logs", "settings"];
 
 /// macOS's menu bar for the app: the usual Bee, Edit and Window menus, and a
-/// View menu with the window's pages (⌘1–⌘4) and Refresh (⌘R). Settings is
+/// View menu with the window's pages (⌘1–⌘5) and Refresh (⌘R). Settings is
 /// also ⌘, in the Bee menu. Quit (⌘Q) quits as the Dock does, stopping the
 /// app's own Bee. Elsewhere there is no menu bar.
 fn build_app_menu(app: &AppHandle, language: &str) -> tauri::Result<Menu<tauri::Wry>> {
@@ -722,6 +739,7 @@ fn main() {
                 }
             }
             eprintln!("[bee-desktop] settings {} (first run: {first_run}, tray: {})", dir.display(), shared.tray_available);
+            shared.service.set_review_cli(review_cli(&settings));
             *shared.settings.lock().unwrap() = settings;
             *shared.store.lock().unwrap() = Some(store);
             *shared.history.lock().unwrap() = Some(alerts::History::load(&dir));

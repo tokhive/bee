@@ -10,6 +10,7 @@ import { Home } from "../screens/Home";
 import { Logs } from "../screens/Logs";
 import { AddAccount, AddDialog } from "../screens/AddAccount";
 import { SettingsPage } from "../screens/Settings";
+import { ReviewPage } from "../screens/Review";
 import { BeeGlyph } from "../components/ui/bits";
 import { applyTheme } from "../lib/theme";
 
@@ -50,7 +51,7 @@ function Window() {
     }
   }, [binding, onboarding]);
 
-  // The app menu's page items (⌘1–⌘4, ⌘,) and the tray's open a page, outside the setup.
+  // The app menu's page items (⌘1–⌘5, ⌘,) and the tray's open a page, outside the setup.
   React.useEffect(
     () =>
       shell.onMenu((action) => {
@@ -135,6 +136,8 @@ function renderScreen(screen: Screen) {
       return <Logs />;
     case "accounts":
       return <Home />;
+    case "review":
+      return <ReviewPage />;
     case "add":
       return <AddAccount key={screen.again?.id ?? screen.replacing?.id ?? "add"} initialStep={screen.step} platform={screen.platform} replacing={screen.replacing} again={screen.again} />;
     default:

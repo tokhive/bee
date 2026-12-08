@@ -167,7 +167,12 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 		if err := removeEgressSource(ctx, *egressPath, *platform); err != nil {
 			return fmt.Errorf("could not remove %s from %s; remove it by hand before the next bee run, or Bee registers the account again: %w", *platform, *egressPath, err)
 		}
-		fmt.Fprintf(out, "Removed %s from %s. Start Bee again to keep supplying the other accounts.\n", *platform, *egressPath)
+		if _, err := os.Lstat(*egressPath); errors.Is(err, os.ErrNotExist) {
+			// It was the last thing the file supplied, so the file went.
+			fmt.Fprintf(out, "Removed %s; it was the last thing %s supplied, so the file was removed and Bee has nothing left to supply. Run bee setup to choose accounts again.\n", *platform, *egressPath)
+		} else {
+			fmt.Fprintf(out, "Removed %s from %s. Start Bee again to keep supplying the other accounts.\n", *platform, *egressPath)
+		}
 	}
 	// The desktop app keeps its accounts beside the default egress.json.
 	if len(records) > 0 {

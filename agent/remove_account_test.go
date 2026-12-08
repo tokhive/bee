@@ -371,3 +371,26 @@ func TestRemoveAccountCommandWarnsWhenEgressLacksThePlatform(t *testing.T) {
 		t.Errorf("output does not warn about another egress file:\n%s", out)
 	}
 }
+
+// Removing the only source deletes the egress file, and the command says so
+// instead of telling the user to start Bee for accounts that are not there.
+func TestRemoveAccountCommandRemovingTheLastSource(t *testing.T) {
+	configPath, _ := removeAccountFixture(t, confirmedAccount, 200)
+	only, _ := json.Marshal(map[string]any{
+		"targets":     []string{"cloudcode-pa.googleapis.com:443", "daily-cloudcode-pa.googleapis.com:443"},
+		"antigravity": map[string]bool{"capabilities": true},
+	})
+	if err := writePrivateFile(defaultEgressPath(configPath), only, ".fixture-*"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes")
+	if err != nil {
+		t.Fatalf("remove-account: %v\n%s", err, out)
+	}
+	if _, err := os.Lstat(defaultEgressPath(configPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("egress.json left: %v", err)
+	}
+	if !strings.Contains(out, "bee setup") || strings.Contains(out, "other accounts") {
+		t.Errorf("output does not say nothing is left to supply:\n%s", out)
+	}
+}

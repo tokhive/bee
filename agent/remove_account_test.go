@@ -19,15 +19,15 @@ import (
 
 // removeAccountFixture is a paired device whose egress configuration supplies
 // a Codex sign-in, a Google account and two official keys, beside a Hive
-// that holds fingerprint for google (none when empty) and answers a removal
-// with removal.
-func removeAccountFixture(t *testing.T, fingerprint string, removal int) (configPath string, deletes *atomic.Int32) {
+// that answers held for google and a removal with removal.
+func removeAccountFixture(t *testing.T, held beewire.PlatformAccount, removal int) (configPath string, deletes *atomic.Int32) {
 	t.Helper()
 	deletes = &atomic.Int32{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/api/bee/platforms/google/account":
-			json.NewEncoder(w).Encode(beewire.PlatformAccount{Platform: "google", AccountFingerprint: fingerprint})
+			held.Platform = "google"
+			json.NewEncoder(w).Encode(held)
 		case r.Method == "DELETE" && r.URL.Path == "/api/bee/platforms/google/account":
 			deletes.Add(1)
 			w.WriteHeader(removal)
@@ -46,7 +46,7 @@ func removeAccountFixture(t *testing.T, fingerprint string, removal int) (config
 	keys := map[string]string{}
 	for _, name := range []string{"vertex", "claude"} {
 		keys[name] = filepath.Join(directory, name+".key")
-		if err := os.WriteFile(keys[name], []byte("synthetic-"+name+"-key\n"), 0600); err != nil {
+		if err := writePrivateFile(keys[name], []byte("synthetic-"+name+"-key\n"), ".fixture-*"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -58,7 +58,7 @@ func removeAccountFixture(t *testing.T, fingerprint string, removal int) (config
 		"vertex_api":   map[string]any{"models": []string{"gemini-4-neon"}, "project": "p", "key_file": keys["vertex"]},
 		"claude_api":   map[string]any{"models": []string{"claude-opus-5-5"}, "key_file": keys["claude"]},
 	})
-	if err := os.WriteFile(defaultEgressPath(configPath), egress, 0600); err != nil {
+	if err := writePrivateFile(defaultEgressPath(configPath), egress, ".fixture-*"); err != nil {
 		t.Fatal(err)
 	}
 	return configPath, deletes
@@ -77,6 +77,8 @@ func removedEgress(t *testing.T, configPath string) (fields map[string]json.RawM
 	return fields, targets
 }
 
+var confirmedAccount = beewire.PlatformAccount{Status: "ready", AccountFingerprint: strings.Repeat("ab", 32)}
+
 func removeAccount(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	var out bytes.Buffer
@@ -85,7 +87,7 @@ func removeAccount(t *testing.T, args ...string) (string, error) {
 }
 
 func TestRemoveAccountCommandReleasesItAndDropsItFromEgress(t *testing.T) {
-	configPath, deletes := removeAccountFixture(t, strings.Repeat("ab", 32), 200)
+	configPath, deletes := removeAccountFixture(t, confirmedAccount, 200)
 	out, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes")
 	if err != nil {
 		t.Fatalf("remove-account: %v\n%s", err, out)
@@ -119,7 +121,7 @@ func TestRemoveAccountCommandReleasesItAndDropsItFromEgress(t *testing.T) {
 }
 
 func TestRemoveAccountCommandAsksFirst(t *testing.T) {
-	configPath, deletes := removeAccountFixture(t, strings.Repeat("ab", 32), 200)
+	configPath, deletes := removeAccountFixture(t, confirmedAccount, 200)
 	answer(t, "n\n")
 	if out, err := removeAccount(t, "--config", configPath, "--platform", "google"); err != nil || !strings.Contains(out, "Nothing was changed") {
 		t.Fatalf("declined removal: %v\n%s", err, out)
@@ -140,7 +142,7 @@ func TestRemoveAccountCommandAsksFirst(t *testing.T) {
 // A running Bee would register the account again as soon as Hive forgot
 // it, so nothing is done while one holds the configuration.
 func TestRemoveAccountCommandRefusesWhileBeeRuns(t *testing.T) {
-	configPath, deletes := removeAccountFixture(t, strings.Repeat("ab", 32), 200)
+	configPath, deletes := removeAccountFixture(t, confirmedAccount, 200)
 	unlock, err := lockDevice(configPath)
 	if err != nil {
 		t.Fatal(err)
@@ -157,7 +159,7 @@ func TestRemoveAccountCommandRefusesWhileBeeRuns(t *testing.T) {
 // When Hive does not confirm, the account stays in egress.json, so this Bee
 // goes on supplying what Hive still holds for it.
 func TestRemoveAccountCommandKeepsEgressWhenHiveRefuses(t *testing.T) {
-	configPath, deletes := removeAccountFixture(t, strings.Repeat("ab", 32), 500)
+	configPath, deletes := removeAccountFixture(t, confirmedAccount, 500)
 	if _, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes"); err == nil {
 		t.Fatal("removal Hive refused succeeded")
 	}
@@ -168,7 +170,7 @@ func TestRemoveAccountCommandKeepsEgressWhenHiveRefuses(t *testing.T) {
 
 // With nothing held in Hive, only the egress entry goes.
 func TestRemoveAccountCommandWithoutAnAccountInHive(t *testing.T) {
-	configPath, deletes := removeAccountFixture(t, "", 200)
+	configPath, deletes := removeAccountFixture(t, beewire.PlatformAccount{Status: "missing"}, 200)
 	out, err := removeAccount(t, "--config", configPath, "--platform", "google")
 	if err != nil {
 		t.Fatalf("remove-account: %v\n%s", err, out)
@@ -181,5 +183,47 @@ func TestRemoveAccountCommandWithoutAnAccountInHive(t *testing.T) {
 func TestRemoveAccountCommandNeedsAPlatform(t *testing.T) {
 	if _, err := removeAccount(t, "--platform", "gemini"); err == nil || !strings.Contains(err.Error(), "--platform") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// Standard input that never answers, like /dev/null, needs --yes rather
+// than reading as a no.
+func TestRemoveAccountCommandNeedsYesWithoutAnAnswer(t *testing.T) {
+	configPath, deletes := removeAccountFixture(t, confirmedAccount, 200)
+	answer(t, "")
+	if _, err := removeAccount(t, "--config", configPath, "--platform", "google"); err == nil || !strings.Contains(err.Error(), "--yes") {
+		t.Fatalf("err = %v, want one asking for --yes", err)
+	}
+	if fields, _ := removedEgress(t, configPath); deletes.Load() != 0 || fields["antigravity"] == nil {
+		t.Fatalf("unanswered removal changed something")
+	}
+}
+
+// An account another Provider registered is only forgotten for this device;
+// the command must not claim it was released.
+func TestRemoveAccountCommandOnAnAccountInUse(t *testing.T) {
+	configPath, deletes := removeAccountFixture(t, beewire.PlatformAccount{Status: "account_in_use", PendingFingerprint: strings.Repeat("cd", 32)}, 200)
+	out, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes")
+	if err != nil {
+		t.Fatalf("remove-account: %v\n%s", err, out)
+	}
+	if fields, _ := removedEgress(t, configPath); deletes.Load() != 1 || fields["antigravity"] != nil {
+		t.Fatalf("%d removals, antigravity %s; want one and gone", deletes.Load(), fields["antigravity"])
+	}
+	if strings.Contains(out, "released the") || strings.Contains(out, "waiting for confirmation") || !strings.Contains(out, "registered to another Provider") {
+		t.Errorf("output misdescribes an account in use:\n%s", out)
+	}
+}
+
+// A typo in --egress-config must not pass for "nothing to remove" while the
+// real egress.json keeps the account; it is caught before Hive forgets it.
+func TestRemoveAccountCommandFailsOnAMissingEgressConfig(t *testing.T) {
+	configPath, deletes := removeAccountFixture(t, confirmedAccount, 200)
+	missing := filepath.Join(filepath.Dir(configPath), "egres.json")
+	if _, err := removeAccount(t, "--config", configPath, "--egress-config", missing, "--platform", "google", "--yes"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want a missing file", err)
+	}
+	if fields, _ := removedEgress(t, configPath); deletes.Load() != 0 || fields["antigravity"] == nil {
+		t.Fatalf("a missing --egress-config still changed something")
 	}
 }

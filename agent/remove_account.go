@@ -46,7 +46,11 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 			return errors.New("failed to locate user configuration directory; use --config")
 		}
 	}
-	if *egressPath == "" {
+	// Only the default egress.json may be absent: a missing explicit path is
+	// a typo, and the real file would make the next bee run register the
+	// account again.
+	egressExplicit := *egressPath != ""
+	if !egressExplicit {
 		*egressPath = defaultEgressPath(*configPath)
 	}
 	unlock, err := lockDevice(*configPath)
@@ -54,6 +58,13 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 		return err
 	}
 	defer unlock()
+	// Checked before Hive forgets anything, so a typo changes nothing.
+	haveEgress := true
+	if _, err := os.Lstat(*egressPath); errors.Is(err, os.ErrNotExist) && !egressExplicit {
+		haveEgress = false
+	} else if err != nil {
+		return err
+	}
 	state, err := readState(*configPath)
 	if err != nil {
 		return err
@@ -68,34 +79,27 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 	if err != nil {
 		return err
 	}
-	held := account.AccountFingerprint != "" || account.PendingFingerprint != ""
-	if held {
+	switch {
+	case account.Status == "account_in_use":
+		// The account this device tried to register belongs to another
+		// Provider: forgetting it here leaves that ownership as it is.
+		fmt.Fprintf(out, "This device's %s account %s is registered to another Provider. Removing it here stops this Bee from trying to supply it, but does not release it: only that Provider can, with bee remove-account on its own Bee.\n", *platform, shortFingerprint(account.PendingFingerprint))
+		if done, err := forgetAccount(ctx, out, *yes, state, *platform); err != nil || !done {
+			return err
+		}
+		fmt.Fprintf(out, "Hive forgot this device's %s account; it stays registered to the other Provider.\n", *platform)
+	case account.AccountFingerprint != "" || account.PendingFingerprint != "":
 		fmt.Fprintf(out, "Hive holds this device's %s account %s for you.\n", *platform, heldFingerprint(account.AccountFingerprint, account.PendingFingerprint))
 		fmt.Fprintln(out, "Removing it stops supplying it from this machine and releases it: any Provider may then register it, and this Bee supplies it again only after bee setup.")
-		if !*yes {
-			ok, err := confirmRemoval(out)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				fmt.Fprintln(out, "Nothing was changed.")
-				return nil
-			}
-		}
-		if err := removePlatformAccount(ctx, httpClient(), state, *platform); err != nil {
-			if errors.Is(err, errAccountRemovalUnsupported) {
-				return errors.New("this Hive cannot release accounts yet; nothing was changed")
-			}
-			return fmt.Errorf("Hive did not confirm the removal, so nothing was changed: %w", err)
+		if done, err := forgetAccount(ctx, out, *yes, state, *platform); err != nil || !done {
+			return err
 		}
 		fmt.Fprintf(out, "Hive released the %s account.\n", *platform)
-	} else {
+	default:
 		fmt.Fprintf(out, "Hive holds no %s account for this device.\n", *platform)
 	}
-	if _, err := os.Stat(*egressPath); errors.Is(err, os.ErrNotExist) {
+	if !haveEgress {
 		return nil
-	} else if err != nil {
-		return err
 	}
 	if err := removeEgressSource(ctx, *egressPath, *platform); err != nil {
 		return fmt.Errorf("could not remove %s from %s; remove it by hand before the next bee run, or Bee registers the account again: %w", *platform, *egressPath, err)
@@ -104,13 +108,35 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 	return nil
 }
 
+// forgetAccount asks, unless yes, and has Hive forget the device's account
+// for platform. It reports false when the Provider declined.
+func forgetAccount(ctx context.Context, out io.Writer, yes bool, state localState, platform string) (bool, error) {
+	if !yes {
+		ok, err := confirmRemoval(out)
+		if err != nil {
+			return false, err
+		}
+		if !ok {
+			fmt.Fprintln(out, "Nothing was changed.")
+			return false, nil
+		}
+	}
+	if err := removePlatformAccount(ctx, httpClient(), state, platform); err != nil {
+		if errors.Is(err, errAccountRemovalUnsupported) {
+			return false, errors.New("this Hive cannot release accounts yet; nothing was changed")
+		}
+		return false, fmt.Errorf("Hive did not confirm the removal, so nothing was changed: %w", err)
+	}
+	return true, nil
+}
+
 // heldFingerprint names an account by the start of its fingerprint: the
 // confirmed one, else the one waiting for confirmation.
 func heldFingerprint(confirmed, pending string) string {
 	if confirmed != "" {
-		return confirmed[:min(12, len(confirmed))]
+		return shortFingerprint(confirmed)
 	}
-	return pending[:min(12, len(pending))] + " (waiting for confirmation)"
+	return shortFingerprint(pending) + " (waiting for confirmation)"
 }
 
 // confirmRemoval asks before an account is released. Without a terminal to
@@ -123,6 +149,10 @@ func confirmRemoval(out io.Writer) (bool, error) {
 	}
 	fmt.Fprint(out, "Remove it? [y/N]: ")
 	answer, err := bufio.NewReader(io.LimitReader(setupInput, 256)).ReadString('\n')
+	if errors.Is(err, io.EOF) && strings.TrimSpace(answer) == "" {
+		// /dev/null and closed pipes pass as terminals but never answer.
+		return false, errors.New("no answer to confirm with; pass --yes to remove the account")
+	}
 	if err != nil && !errors.Is(err, io.EOF) {
 		return false, err
 	}

@@ -32,6 +32,7 @@ func (m *managementMenu) commandReference() error {
 		{"status", "Status", "运行状态"}, {"supply-status", "Supply status", "接单状态"},
 		{"account-status", "Account here and in Hive", "本机与 Hive 账号"}, {"pause", "Pause supply", "暂停接单"},
 		{"resume", "Resume supply", "恢复接单"}, {"confirm-account", "Confirm account change", "确认账号变更"},
+		{"remove-account", "Remove and release an account", "解绑并释放账号"},
 		{"antigravity-login", "Sign in to Google (Antigravity)", "登录 Google (Antigravity)"},
 		{"doctor", "Diagnostics", "诊断"}, {"update", "Update Bee", "更新 Bee"},
 	}

@@ -182,7 +182,7 @@ func (m *managementMenu) reasonFix(reason string, admin bool) string {
 	}
 	switch reason {
 	case "codex_account_in_use", "claude_account_in_use", "antigravity_account_in_use":
-		return "请换用其他账号，或请原 Provider 确认换走账号；断开或暂停 Bee 不会释放归属。"
+		return "请换用其他账号，或请原 Provider 解绑（bee remove-account）或确认换走账号；断开或暂停 Bee 不会释放归属。"
 	case "manually_paused":
 		return "选择「供给账号 → 恢复接单」。"
 	case "offline":

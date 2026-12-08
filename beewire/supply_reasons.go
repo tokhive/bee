@@ -112,11 +112,11 @@ func ExplainReason(reason, platform string) (ReasonExplanation, bool) {
 var reasonExplanations = map[string]ReasonExplanation{
 	AccountReason("openai", "account_in_use"): {
 		Cause: "this OpenAI subscription account is registered to another Provider",
-		Fix:   "use a different account, or ask the original Provider to confirm a switch to a different account; disconnecting or pausing Bee does not release account ownership",
+		Fix:   "use a different account, or have the original Provider stop its Bee and run bee remove-account --platform PLATFORM to release it; disconnecting or pausing Bee does not release account ownership",
 	},
 	AccountReason("claude", "account_in_use"): {
 		Cause: "this Claude subscription account is registered to another Provider",
-		Fix:   "use a different account, or ask the original Provider to confirm a switch to a different account; disconnecting or pausing Bee does not release account ownership",
+		Fix:   "use a different account, or have the original Provider stop its Bee and run bee remove-account --platform PLATFORM to release it; disconnecting or pausing Bee does not release account ownership",
 	},
 	ReasonAccountNotRegistered: {
 		Cause: "Hive has no registered account for this platform",
@@ -222,7 +222,7 @@ var reasonExplanations = map[string]ReasonExplanation{
 	},
 	AccountReason(GooglePlatform, "account_in_use"): {
 		Cause: "this Google account is registered to another Provider",
-		Fix:   "use a different account, or ask the original Provider to confirm a switch to a different account; disconnecting or pausing Bee does not release account ownership",
+		Fix:   "use a different account, or have the original Provider stop its Bee and run bee remove-account --platform PLATFORM to release it; disconnecting or pausing Bee does not release account ownership",
 	},
 	AccountReason(GooglePlatform, "source_unavailable"): {
 		Cause: "Bee cannot currently use its Antigravity sign-in",

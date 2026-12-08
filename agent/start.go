@@ -46,6 +46,8 @@ More:
   bee account-status [--platform P]    the account signed in here beside the one Hive knows,
                                        and any change waiting (--verify, --capabilities: ask upstream)
   bee confirm-account --platform P --account-fingerprint FP
+  bee remove-account --platform P      stop supplying an account and release it in Hive,
+                                       so another Provider or Bee can register it
 
 Device commands take --config PATH to use another device configuration.
 help, version and update do not read device configuration.

@@ -143,7 +143,7 @@ var statusRules = []statusRule{
 			s.Summary = "Another Provider has registered this account, and an account supplies for one Provider only."
 			s.Steps = []string{
 				"Sign in to " + signInClients[platform] + " with an account no other Provider supplies, then confirm it with `bee account-status --platform " + platform + "` and `bee confirm-account` if Bee asks.",
-				"Or ask the Provider who registered this account to switch to a different one: Bee retries by itself once the account is free. Pausing or disconnecting a Bee does not free it.",
+				"Or have the Provider who registered this account release it: on that Provider's Bee, stop Bee and run `bee remove-account --platform " + platform + "`. This Bee retries by itself once the account is free. Pausing or disconnecting a Bee does not free it.",
 			}
 		},
 	},

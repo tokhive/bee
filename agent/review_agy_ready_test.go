@@ -193,6 +193,34 @@ func TestReviewWorkerOffersAgyOnlyOnceItIsReady(t *testing.T) {
 	}
 }
 
+// A worker does not run agy to check it while a third-party setting keeps
+// agy's tasks away, as bee review status and bee doctor do not. The check
+// stays due: with the setting gone, agy is checked before it is offered.
+func TestReviewWorkerDoesNotCheckAgyAThirdPartySettingBlocks(t *testing.T) {
+	cleanAgyEnvironment(t)
+	agy, dir := fakeAgyCLI(t)
+	touch(t, filepath.Join(dir, "signed-in"))
+	touch(t, filepath.Join(dir, "no-sandbox"))
+	t.Setenv("GOOGLE_GEMINI_BASE_URL", "https://relay.example")
+	w := &reviewWorker{agy: agy}
+	ctx := context.Background()
+	w.refreshAgy(ctx)
+	if calls := readText(t, filepath.Join(dir, "calls")); calls != "" {
+		t.Fatalf("agy was run with a third-party setting configured: %s", calls)
+	}
+	if executors := w.executors(); slices.Contains(executors, beewire.AgentReviewAgy) {
+		t.Fatalf("agy offered with a third-party setting configured: %v", executors)
+	}
+	t.Setenv("GOOGLE_GEMINI_BASE_URL", "")
+	w.refreshAgy(ctx)
+	if executors := w.executors(); slices.Contains(executors, beewire.AgentReviewAgy) {
+		t.Fatalf("agy offered without the check it had not had: %v", executors)
+	}
+	if why := w.agyNotReady(); !strings.Contains(why, agyNoSandboxReason) {
+		t.Fatalf("why agy is not offered: %q", why)
+	}
+}
+
 // reviewAgy runs one agy review with the fake agy and returns its result.
 func reviewAgy(t *testing.T, w *reviewWorker) beewire.AgentReviewResult {
 	t.Helper()

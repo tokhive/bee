@@ -555,7 +555,7 @@ func accountNextStep(report accountReport) string {
 		return ""
 	}
 	if report.Hive.Status == "account_in_use" {
-		return "! Another Provider supplies this account. Sign in to the official client with an account no other Provider supplies."
+		return "! Another Provider supplies this account. Sign in to the official client with an account no other Provider supplies, or have that Provider stop its Bee and run `bee remove-account --platform " + report.Platform + "` to release it."
 	}
 	// Hive accepts the pending account only while it waits for confirmation.
 	waiting := report.Hive.Status == "confirmation_required" && report.Hive.PendingFingerprint != ""

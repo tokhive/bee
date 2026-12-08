@@ -253,9 +253,12 @@ func lastJSONLine(out []byte) []byte {
 }
 
 // refreshAgy checks agy when it is due: before the first claim, and every
-// agyRecheckInterval while it is not ready.
+// agyRecheckInterval while it is not ready. While something else keeps agy's
+// tasks away (reviewBlocked), a third-party setting above all, agy is not run
+// for a check whose answer would change nothing, as bee review status and
+// bee doctor do not run it (reviewReadinessOf). The check stays due.
 func (w *reviewWorker) refreshAgy(ctx context.Context) {
-	if w.agy == "" {
+	if w.agy == "" || w.reviewBlocked(beewire.AgentReviewAgy) != "" {
 		return
 	}
 	w.mu.Lock()

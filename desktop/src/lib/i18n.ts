@@ -428,7 +428,7 @@ const zh = {
     none: "现在没有进行中的审查。",
     started: (when: string) => `${when} 开始`,
     cost: (usd: string) => `已产生 $${usd}`,
-    paused: (when: string) => `Claude 的用量已到上限，${when} 前不接新的审查任务。`,
+    paused: (when: string) => `Claude 的用量接近或已到上限，${when} 前不接新的 Claude 审查任务。`,
   },
   quit: {
     title: "退出后将停止共享",
@@ -978,7 +978,7 @@ const en: Messages = {
     none: "No reviews in progress.",
     started: (when: string) => `Started ${when}`,
     cost: (usd: string) => `$${usd} so far`,
-    paused: (when: string) => `Claude's usage limit is reached; no new reviews until ${when}.`,
+    paused: (when: string) => `Claude's usage limit is near or reached; no new Claude reviews until ${when}.`,
   },
   quit: {
     title: "Quitting stops sharing",

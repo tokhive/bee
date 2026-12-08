@@ -75,8 +75,9 @@ type reviewWorker struct {
 	// other than their vendor, with why, until the Bee restarts.
 	refused      map[string]string
 	blockedNoted map[string]string
-	// pausedUntil holds claims back while claude's usage limit is reached.
-	pausedUntil time.Time
+	// claudePausedUntil keeps claude out of claims while its usage limit is
+	// near or reached (limited); agy is still offered meanwhile.
+	claudePausedUntil time.Time
 	// agyUnready is why agy is not ready for review tasks, as the last check
 	// or review found it, and agyChecked when (refreshAgy).
 	agyUnready agyProblem
@@ -194,8 +195,9 @@ func (w *reviewWorker) installed() bool {
 }
 
 // executors are the CLIs this Bee can run tasks with now: installed, not
-// refused for a third-party setting (reviewBlocked) and, for agy, signed in
-// with a sandbox that runs (refreshAgy).
+// refused for a third-party setting (reviewBlocked), for claude not at its
+// usage limit (limited) and, for agy, signed in with a sandbox that runs
+// (refreshAgy).
 func (w *reviewWorker) executors() []string {
 	var out []string
 	for _, executor := range []string{beewire.AgentReviewAgy, beewire.AgentReviewClaude} {
@@ -203,6 +205,9 @@ func (w *reviewWorker) executors() []string {
 			continue
 		}
 		why := w.reviewBlocked(executor)
+		if why == "" && executor == beewire.AgentReviewClaude {
+			why = w.claudeLimited()
+		}
 		if why == "" && executor == beewire.AgentReviewAgy {
 			why = w.agyNotReady()
 		}
@@ -210,6 +215,7 @@ func (w *reviewWorker) executors() []string {
 			w.noteBlocked(executor, why)
 			continue
 		}
+		w.noteOffered(executor)
 		out = append(out, executor)
 	}
 	slices.Sort(out)
@@ -229,6 +235,20 @@ func (w *reviewWorker) noteBlocked(executor, why string) {
 	w.blockedNoted[executor] = why
 	w.mu.Unlock()
 	slog.Warn("review tasks refused for an executor", "module", "review", "executor", executor, "reason", why)
+	w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "executors"}})
+}
+
+// noteOffered logs once that an executor noteBlocked logged is offered again,
+// as claude is once its usage window resets.
+func (w *reviewWorker) noteOffered(executor string) {
+	w.mu.Lock()
+	_, was := w.blockedNoted[executor]
+	delete(w.blockedNoted, executor)
+	w.mu.Unlock()
+	if !was {
+		return
+	}
+	slog.Info("review tasks taken again for an executor", "module", "review", "executor", executor)
 	w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "executors"}})
 }
 
@@ -313,13 +333,12 @@ func (w *reviewWorker) claim(ctx context.Context) {
 			running = append(running, id)
 		}
 		slices.Sort(running)
-		paused := time.Now().Before(w.pausedUntil)
 		enabled, version := w.enabled, w.version
 		w.mu.Unlock()
 		if !enabled {
 			return
 		}
-		if paused || len(running) >= beewire.AgentReviewConcurrency {
+		if len(running) >= beewire.AgentReviewConcurrency {
 			return
 		}
 		executors := w.executors()
@@ -399,17 +418,32 @@ func (w *reviewWorker) progress(ctx context.Context, task beewire.AgentReviewTas
 	return answer
 }
 
-// limited holds claims back until claude's usage window resets.
+// limited stops offering claude until its usage window resets: claude said
+// the limit is near (allowed_warning) or reached. It holds back only claude:
+// agy runs on a separate account and quota, so this Bee goes on taking agy
+// tasks.
 func (w *reviewWorker) limited(until time.Time) {
 	w.mu.Lock()
-	later := until.After(w.pausedUntil)
+	later := until.After(w.claudePausedUntil)
 	if later {
-		w.pausedUntil = until
+		w.claudePausedUntil = until
 	}
 	w.mu.Unlock()
 	if later {
 		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
 	}
+}
+
+// claudeLimited is why claude is not offered for its usage limit, empty when
+// the limit has not been reached or its window has reset.
+func (w *reviewWorker) claudeLimited() string {
+	w.mu.Lock()
+	until := w.claudePausedUntil
+	w.mu.Unlock()
+	if !time.Now().Before(until) {
+		return ""
+	}
+	return "claude is near or at its usage limit until " + until.UTC().Format(time.RFC3339)
 }
 
 // track keeps a running task's meter, for the control interface to show its

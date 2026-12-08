@@ -5,13 +5,16 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -351,6 +354,80 @@ echo '{"type":"result","subtype":"success","is_error":false,"structured_output":
 	}
 	if executors := w.executors(); len(executors) != 0 {
 		t.Fatalf("the Bee still offers %v", executors)
+	}
+}
+
+// claude reporting its usage limit near (allowed_warning) or reached stops
+// the Bee offering claude until the window resets, and only claude: the Bee
+// goes on claiming agy tasks, and claims nothing while it has nothing else.
+func TestReviewWorkerHoldsBackOnlyClaudeAtItsUsageLimit(t *testing.T) {
+	cleanAgyEnvironment(t)
+	resets := time.Now().Add(time.Hour).Unix()
+	script := filepath.Join(t.TempDir(), "claude")
+	body := `#!/bin/sh
+cat > /dev/null
+echo '{"type":"system","subtype":"init","apiKeySource":"none","served_by_anthropic":true,"model":"claude-sonnet-5-5"}'
+echo '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":` + fmt.Sprint(resets) + `,"rateLimitType":"five_hour","utilization":0.97}}'
+echo '{"type":"result","subtype":"success","is_error":false,"structured_output":{"comments":[]},"modelUsage":{}}'
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	archive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gz := gzip.NewWriter(w)
+		tw := tar.NewWriter(gz)
+		_ = tw.WriteHeader(&tar.Header{Name: "repo-sha/main.go", Mode: 0o644, Size: 13, Typeflag: tar.TypeReg})
+		_, _ = tw.Write([]byte("package main\n"))
+		_ = tw.Close()
+		_ = gz.Close()
+	}))
+	t.Cleanup(archive.Close)
+	var mu sync.Mutex
+	var claims [][]string
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/bee/agent-review/claim" {
+			var claim beewire.AgentReviewClaim
+			_ = json.NewDecoder(r.Body).Decode(&claim)
+			mu.Lock()
+			claims = append(claims, claim.Executors)
+			mu.Unlock()
+		}
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(hive.Close)
+	w := &reviewWorker{state: localState{Hive: hive.URL, Credential: "bee_test"}, client: httpClient(), claude: script, agy: "agy-is-never-run", wakeup: make(chan struct{}, 1), running: map[string]*reviewActive{}, enabled: true}
+	both := []string{beewire.AgentReviewAgy, beewire.AgentReviewClaude}
+	if executors := w.executors(); !slices.Equal(executors, both) {
+		t.Fatalf("before the limit the Bee offers %v", executors)
+	}
+	result := w.review(context.Background(), beewire.AgentReviewTask{ID: "t", Executor: beewire.AgentReviewClaude, ArchiveURL: archive.URL, Model: "claude-sonnet-5-5", CapUSD: "1.00", Schema: json.RawMessage(`{}`), Deadline: time.Now().Add(time.Minute)})
+	if result.Outcome != beewire.AgentReviewCompleted {
+		t.Fatalf("a review under the warning still finishes: %+v", result)
+	}
+	if why := w.claudeLimited(); !strings.Contains(why, time.Unix(resets, 0).UTC().Format(time.RFC3339)) {
+		t.Fatalf("why claude is held back: %q", why)
+	}
+	if paused := w.snapshot().PausedUntil; paused == nil || paused.Unix() != resets {
+		t.Fatalf("the control interface shows the pause as %v", paused)
+	}
+	ctx := context.Background()
+	w.claim(ctx)
+	w.mu.Lock()
+	w.agy = ""
+	w.mu.Unlock()
+	w.claim(ctx)
+	mu.Lock()
+	got := slices.Clone(claims)
+	mu.Unlock()
+	if len(got) != 1 || !slices.Equal(got[0], []string{beewire.AgentReviewAgy}) {
+		t.Fatalf("claims at claude's limit: %v, want one for agy alone", got)
+	}
+	w.mu.Lock()
+	w.agy = "agy-is-never-run"
+	w.claudePausedUntil = time.Now().Add(-time.Second)
+	w.mu.Unlock()
+	if executors := w.executors(); !slices.Equal(executors, both) {
+		t.Fatalf("after the window resets the Bee offers %v", executors)
 	}
 }
 

@@ -3,7 +3,6 @@ package bee
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -89,7 +88,7 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 	// What goes on this machine, so all of it is described before asking.
 	inEgress := false
 	if haveEgress {
-		if inEgress, err = egressSupplies(*egressPath, *platform); err != nil {
+		if inEgress, err = egressSupplies(ctx, *egressPath, *platform); err != nil {
 			return err
 		}
 	}
@@ -173,19 +172,14 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 }
 
 // egressSupplies reports whether the egress file supplies platform's
-// subscription account.
-func egressSupplies(path, platform string) (bool, error) {
-	raw, err := os.ReadFile(path)
+// subscription account. It reads the file as bee run does, so a file Bee
+// would refuse fails here, before Hive is asked to forget anything.
+func egressSupplies(ctx context.Context, path, platform string) (bool, error) {
+	cfg, err := readEgress(ctx, path)
 	if err != nil {
 		return false, err
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return false, fmt.Errorf("decode %s: %w", path, err)
-	}
-	field := map[string]string{"openai": "codex", "claude": "claude", beewire.GooglePlatform: "antigravity"}[platform]
-	_, ok := fields[field]
-	return ok, nil
+	return cfg.configures(map[string]string{"openai": "codex", "claude": "claude", beewire.GooglePlatform: "antigravity"}[platform]), nil
 }
 
 // platformRecords are platform's records in the desktop app's accounts.json.

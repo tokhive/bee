@@ -328,3 +328,29 @@ func TestRemoveAccountCommandWithNothingToRemove(t *testing.T) {
 		t.Fatalf("remove-account: %v, %d removals\n%s", err, deletes.Load(), out)
 	}
 }
+
+// An egress file bee run would refuse fails before Hive forgets anything,
+// so Hive and the file cannot end up out of step.
+func TestRemoveAccountCommandChecksEgressBeforeHive(t *testing.T) {
+	configPath, deletes := removeAccountFixture(t, confirmedAccount, 200)
+	path := defaultEgressPath(configPath)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["unknown_field"] = json.RawMessage(`true`)
+	raw, _ = json.Marshal(fields)
+	if err := writePrivateFile(path, raw, ".fixture-*"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes"); err == nil {
+		t.Fatal("an invalid egress.json was accepted")
+	}
+	if deletes.Load() != 0 {
+		t.Fatalf("Hive removals = %d, want none before egress.json is valid", deletes.Load())
+	}
+}

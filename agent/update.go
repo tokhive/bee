@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/tokhive/bee/beewire"
-	"github.com/tokhive/bee/logx"
 )
 
 // UpdateReleaseURL is where Bee's own releases are published: GitHub serves
@@ -291,7 +290,13 @@ type updateCheck struct {
 	Latest    string    `json:"latest"`
 }
 
+// updateCheckPath is where the remembered check lives, empty under sudo:
+// sudo often keeps the invoking user's HOME, and a root-owned file there
+// would leave that user's menu unable to read or replace it.
 func updateCheckPath() string {
+	if os.Geteuid() == 0 && os.Getenv("SUDO_USER") != "" {
+		return ""
+	}
 	directory, err := os.UserCacheDir()
 	if err != nil {
 		return ""
@@ -396,7 +401,7 @@ func updateCommand(ctx context.Context, args []string, in io.Reader, out io.Writ
 	}
 	answers := bufio.NewReader(in)
 	terminal, ok := in.(*os.File)
-	interactive := ok && logx.Readable(terminal)
+	interactive := ok && isTerminal(terminal)
 	if !*yes {
 		if !interactive {
 			return errors.New("installing asks for confirmation in a terminal; pass --yes to install without asking")
@@ -405,7 +410,7 @@ func updateCommand(ctx context.Context, args []string, in io.Reader, out io.Writ
 		if current != "" && newerRelease(current, tag) {
 			prompt = fmt.Sprintf("%s is older than this build. Replace %s with it? [y/N]: ", tag, file)
 		}
-		if ok, err := askYesNo(answers, out, prompt); err != nil || !ok {
+		if ok, err := askYesNo(ctx, answers, out, prompt); err != nil || !ok {
 			if err == nil {
 				fmt.Fprintln(out, "Nothing was changed.")
 			}
@@ -430,7 +435,7 @@ func restartAfterUpdate(ctx context.Context, answers *bufio.Reader, out io.Write
 			if state, err := service.inspect(ctx); err == nil && state.ActiveState == "active" {
 				fmt.Fprintln(out, "The background service still runs the previous release; restarting it may interrupt current work.")
 				if ask {
-					ok, err := askYesNo(answers, out, "Restart it now? [y/N]: ")
+					ok, err := askYesNo(ctx, answers, out, "Restart it now? [y/N]: ")
 					if err != nil {
 						return err
 					}
@@ -451,10 +456,29 @@ func restartAfterUpdate(ctx context.Context, answers *bufio.Reader, out io.Write
 	return nil
 }
 
-func askYesNo(answers *bufio.Reader, out io.Writer, prompt string) (bool, error) {
+// askYesNo asks until it gets an answer, defaulting to no. Ctrl+C cancels
+// ctx rather than ending the process, so the read runs aside and a
+// cancellation ends the question at once, as the menu's reads do.
+func askYesNo(ctx context.Context, answers *bufio.Reader, out io.Writer, prompt string) (bool, error) {
+	type reply struct {
+		line string
+		err  error
+	}
 	for {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		fmt.Fprint(out, prompt)
-		answer, err := answers.ReadString('\n')
+		replies := make(chan reply, 1)
+		go func() { line, err := answers.ReadString('\n'); replies <- reply{line, err} }()
+		var r reply
+		select {
+		case <-ctx.Done():
+			fmt.Fprintln(out)
+			return false, ctx.Err()
+		case r = <-replies:
+		}
+		answer, err := r.line, r.err
 		if err != nil && (answer == "" || !errors.Is(err, io.EOF)) {
 			if errors.Is(err, io.EOF) {
 				fmt.Fprintln(out)

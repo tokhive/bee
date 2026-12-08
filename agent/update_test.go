@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -370,7 +371,7 @@ func TestUpdateNoticeComesFromTheRememberedCheck(t *testing.T) {
 func TestUpdateAskYesNoDefaultsToNo(t *testing.T) {
 	for input, want := range map[string]bool{"\n": false, "n\n": false, "": false, "maybe\ny\n": true, "YES\n": true, "y": true} {
 		var out bytes.Buffer
-		got, err := askYesNo(bufio.NewReader(strings.NewReader(input)), &out, "? ")
+		got, err := askYesNo(context.Background(), bufio.NewReader(strings.NewReader(input)), &out, "? ")
 		if err != nil || got != want {
 			t.Fatalf("%q: %v %v", input, got, err)
 		}
@@ -381,5 +382,57 @@ func TestUpdateReopenKeepsTheMenuLanguage(t *testing.T) {
 	got := withLanguage([]string{"HOME=/h", "BEE_LANG=en", "TERM=xterm"}, "zh")
 	if strings.Join(got, " ") != "HOME=/h TERM=xterm BEE_LANG=zh" {
 		t.Fatal(got)
+	}
+}
+
+func TestUpdateQuestionEndsOnCtrlC(t *testing.T) {
+	// Ctrl+C cancels the context; the read under it never returns.
+	reader, writer := io.Pipe()
+	t.Cleanup(func() { writer.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := askYesNo(ctx, bufio.NewReader(reader), io.Discard, "? ")
+		done <- err
+	}()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the question kept waiting after Ctrl+C")
+	}
+}
+
+func TestUpdateFromDevNullNeedsYes(t *testing.T) {
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devNull.Close()
+	if isTerminal(devNull) {
+		t.Fatal("/dev/null taken for a terminal")
+	}
+	t.Setenv("BEE_DEBUG", "1") // logging settings must not decide this
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	f := newReleaseFixture(t, "v1.1.0")
+	f.publish(t, "v1.1.0", fakeBee("v1.1.0"))
+	useUpdater(t, f.updater)
+	useVersion(t, "v1.0.0")
+	var out bytes.Buffer
+	err = updateCommand(context.Background(), nil, devNull, &out)
+	if err == nil || !strings.Contains(err.Error(), "pass --yes") || f.installed(t) != "old program" {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+}
+
+func TestUpdateCheckStaysOutOfTheUsersCacheUnderSudo(t *testing.T) {
+	t.Setenv("SUDO_USER", "someone")
+	if got := updateCheckPath(); (os.Geteuid() == 0) != (got == "") {
+		t.Fatalf("euid %d: path %q", os.Geteuid(), got)
 	}
 }

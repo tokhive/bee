@@ -317,7 +317,7 @@ func (cfg *egressConfig) allowed(host string) bool {
 // observe is ignored.
 func (cfg *egressConfig) control(control beewire.Control) {
 	if control.Control == beewire.ControlAgentReview && cfg.review != nil {
-		cfg.review.wake()
+		cfg.review.announced()
 		return
 	}
 	if control.Control != beewire.ControlCapabilities {

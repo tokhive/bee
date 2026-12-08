@@ -204,10 +204,11 @@ func connect(ctx context.Context, state localState, egress *egressConfig, out io
 	endpoint := strings.Replace(strings.Replace(state.Hive, "https:", "wss:", 1), "http:", "ws:", 1) + path
 	metrics := beeMetrics(ctx)
 	defer metrics.disconnect()
-	if egress != nil && egress.review == nil {
-		if egress.review = newReviewWorker(ctx, state); egress.review != nil {
-			go egress.review.run(ctx)
+	if egress != nil {
+		if egress.review == nil {
+			egress.review = newReviewWorker(ctx, reviewProxyOf(egress), runStatusFrom(ctx))
 		}
+		egress.review.start(ctx, state)
 	}
 	attempted := false
 	delay := time.Second
@@ -228,7 +229,9 @@ func connect(ctx context.Context, state localState, egress *egressConfig, out io
 		header := http.Header{"Authorization": []string{"Bearer " + state.Credential}, "User-Agent": []string{userAgent()}}
 		if egress != nil {
 			controls := beewire.ControlCapabilities
-			if egress.review != nil {
+			// A Bee with no review CLI is not told of review tasks; one
+			// installed later polls for them until the next connection.
+			if egress.review != nil && egress.review.installed() {
 				controls += "," + beewire.ControlAgentReview
 			}
 			header.Set(beewire.ControlsHeader, controls)

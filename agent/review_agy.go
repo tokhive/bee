@@ -54,16 +54,16 @@ func agyPrompt(task beewire.AgentReviewTask) ([]byte, error) {
 // goes beside the checkout, where a failed review reads whether the
 // terminal sandbox ran. The conversation agy saves holds the pull request's
 // code, so it is deleted once agy has ended.
-func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.AgentReviewTask, repo string) beewire.AgentReviewResult {
+func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.AgentReviewTask, repo, agy string) beewire.AgentReviewResult {
 	meter := run.meter
 	input, err := agyPrompt(task)
 	if err != nil {
 		return reviewFailure(nil, err.Error())
 	}
 	logFile := filepath.Join(filepath.Dir(repo), "agy.log")
-	command := exec.CommandContext(run.ctx, w.agy, append(agyArguments(task), "--log-file", logFile)...)
+	command := exec.CommandContext(run.ctx, agy, append(agyArguments(task), "--log-file", logFile)...)
 	command.Dir = repo
-	command.Env = reviewEnv(beewire.AgentReviewAgy, os.Environ())
+	command.Env = reviewProxyEnv(reviewEnv(beewire.AgentReviewAgy, os.Environ()), w.proxy)
 	command.Stdin = strings.NewReader(string(input))
 	command.WaitDelay = 5 * time.Second
 	var stderr strings.Builder
@@ -108,7 +108,7 @@ func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.
 		}
 	}
 	waitErr := command.Wait()
-	defer forgetAgyConversation(context.WithoutCancel(ctx), w.agy, conversation)
+	defer forgetAgyConversation(context.WithoutCancel(ctx), agy, conversation)
 	if run.outcome() != "" {
 		_, usage := meter.snapshot()
 		if final != nil && final.Usage != nil {

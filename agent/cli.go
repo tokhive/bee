@@ -230,6 +230,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		status := newRunStatus()
 		status.setDevice(state, bindingPaired)
 		ctx = withRunStatus(ctx, status)
+		if egress != nil {
+			egress.review = newReviewWorker(ctx, reviewProxyOf(egress), status)
+		}
 		defer serveControl(*configPath, egress, status, nil, console)()
 		return runWithTelemetry(ctx, func(live context.Context) error { return connect(live, state, egress, console) })
 	}

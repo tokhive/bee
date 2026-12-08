@@ -170,11 +170,12 @@ func (w *reviewWorker) reviewBlocked(executor string) string {
 // refuse stops the Bee taking an executor's tasks until it restarts.
 func (w *reviewWorker) refuse(executor, reason string) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.refused == nil {
 		w.refused = map[string]string{}
 	}
 	w.refused[executor] = reason
+	w.mu.Unlock()
+	w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "executors"}})
 }
 
 // reviewReadiness is one executor as bee review status and bee doctor show
@@ -190,7 +191,7 @@ type reviewReadiness struct {
 	NotReady  agyProblem
 }
 
-func reviewReadinessOf(ctx context.Context) []reviewReadiness {
+func reviewReadinessOf(ctx context.Context, proxy string) []reviewReadiness {
 	home, _ := os.UserHomeDir()
 	var out []reviewReadiness
 	for _, executor := range []string{beewire.AgentReviewClaude, beewire.AgentReviewAgy} {
@@ -209,7 +210,7 @@ func reviewReadinessOf(ctx context.Context) []reviewReadiness {
 			}
 		}
 		if executor == beewire.AgentReviewAgy && r.Installed && r.Blocked == "" {
-			r.NotReady = agyReadiness(ctx, r.Path)
+			r.NotReady = agyReadiness(ctx, r.Path, proxy)
 		}
 		out = append(out, r)
 	}

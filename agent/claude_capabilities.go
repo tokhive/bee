@@ -47,6 +47,15 @@ func localClaudeVersion(ctx context.Context) string {
 	if err != nil {
 		return defaultClaudeClientVersion
 	}
+	if version := claudeReleaseAt(ctx, path); version != "" {
+		return version
+	}
+	return defaultClaudeClientVersion
+}
+
+// claudeReleaseAt asks the claude at path for its release, empty when it
+// does not say one.
+func claudeReleaseAt(ctx context.Context, path string) string {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, path, "--version")
@@ -54,12 +63,12 @@ func localClaudeVersion(ctx context.Context) string {
 	command.WaitDelay = 100 * time.Millisecond
 	out, err := command.Output()
 	if err != nil {
-		return defaultClaudeClientVersion
+		return ""
 	}
 	// "2.1.303 (Claude Code)"
 	version, _, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
 	if !beewire.ValidClientVersion(version) {
-		return defaultClaudeClientVersion
+		return ""
 	}
 	return version
 }

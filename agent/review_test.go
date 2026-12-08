@@ -414,7 +414,7 @@ func TestReviewWorkerLeavesATaskToHiveWhenTheBeeStops(t *testing.T) {
 			}
 		}))
 		ctx, cancel := context.WithCancel(context.Background())
-		w := &reviewWorker{state: localState{Hive: hive.URL, Credential: "bee_test"}, client: httpClient(), claude: "claude-is-never-run", wakeup: make(chan struct{}, 1), running: map[string]bool{}}
+		w := &reviewWorker{state: localState{Hive: hive.URL, Credential: "bee_test"}, client: httpClient(), claude: "claude-is-never-run", wakeup: make(chan struct{}, 1), running: map[string]*reviewActive{}, enabled: true}
 		started := make(chan struct{})
 		w.execute = func(ctx context.Context, task beewire.AgentReviewTask) beewire.AgentReviewResult {
 			close(started)

@@ -427,7 +427,7 @@ func printReport(out io.Writer, report doctorReport) {
 // tasks with each CLI. Review tasks are optional, so a refusal is a warning,
 // not a failure.
 func checkReview(ctx context.Context, report *doctorReport) {
-	for _, r := range reviewReadinessOf(ctx) {
+	for _, r := range reviewReadinessOf(ctx, "") {
 		name := "review (" + r.Executor + ")"
 		switch {
 		case !r.Installed:

@@ -318,7 +318,7 @@ func TestGVisorArgs(t *testing.T) {
 		hostUDS bool
 		want    string
 	}{
-		{true, "--root=/state/runsc --network=none --rootless --host-uds=all run --bundle /state/bundle ws-1"},
+		{true, "--root=/state/runsc --network=none --rootless --host-uds=open run --bundle /state/bundle ws-1"},
 		{false, "--root=/state/runsc --network=none --rootless run --bundle /state/bundle ws-1"},
 	} {
 		got := strings.Join(gvisorArgs("/state", "ws-1", "/state/bundle", test.hostUDS), " ")

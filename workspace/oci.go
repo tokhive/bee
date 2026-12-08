@@ -382,7 +382,10 @@ func gvisorArgs(state, id, bundle string, hostUDS bool) []string {
 	// inference socket); a plain terminal has no business opening one, so it is
 	// not granted the ability.
 	if hostUDS {
-		args = append(args, "--host-uds=all")
+		// The harness only needs to connect to the per-session inference
+		// socket. Allowing it to create host sockets would hand sandbox code
+		// another way to reach the Bee's same-UID control plane.
+		args = append(args, "--host-uds=open")
 	}
 	return append(args, "run", "--bundle", bundle, id)
 }

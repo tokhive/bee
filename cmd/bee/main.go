@@ -19,6 +19,11 @@ var version string
 var defaultHive string
 
 func main() {
+	if err := bee.HardenProcess(); err != nil {
+		// A restricted host may refuse prctl. Keep serving rather than
+		// turning a defence-in-depth failure into a Bee outage.
+		slog.Warn("process hardening unavailable", "error", err.Error())
+	}
 	if version != "" {
 		bee.Version = version
 	}

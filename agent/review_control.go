@@ -99,8 +99,8 @@ type controlReview struct {
 	Executors   []controlReviewExecutor `json:"executors"`
 	Running     []controlReviewTask     `json:"running"`
 	Concurrency int                     `json:"concurrency"`
-	// PausedUntil is when claude's usage limit resets, while it holds
-	// claims back.
+	// PausedUntil is when claude's usage limit resets, while it keeps
+	// claude out of claims; agy still takes tasks meanwhile.
 	PausedUntil *time.Time `json:"paused_until,omitempty"`
 }
 
@@ -173,8 +173,8 @@ func (w *reviewWorker) snapshot() controlReview {
 		}
 		review.Running = append(review.Running, task)
 	}
-	if time.Now().Before(w.pausedUntil) {
-		until := w.pausedUntil
+	if time.Now().Before(w.claudePausedUntil) {
+		until := w.claudePausedUntil
 		review.PausedUntil = &until
 	}
 	w.mu.Unlock()

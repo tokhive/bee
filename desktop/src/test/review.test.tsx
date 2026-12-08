@@ -121,7 +121,7 @@ describe("the PR review page", () => {
     expect(within(running).getByText("#42")).toBeInTheDocument();
     expect(within(running).getByText(/claude-sonnet-5-5 · 09:05 开始/)).toBeInTheDocument();
     expect(within(running).getByText("已产生 $0.84")).toBeInTheDocument();
-    expect(within(running).getByText(/Claude 的用量已到上限/)).toBeInTheDocument();
+    expect(within(running).getByText(/Claude 的用量接近或已到上限，.* 前不接新的 Claude 审查任务/)).toBeInTheDocument();
     const nav = screen.getByRole("navigation", { name: "页面" });
     expect(within(nav).getByRole("button", { name: "PR 审查" })).toHaveAccessibleDescription("1 个审查进行中");
   });

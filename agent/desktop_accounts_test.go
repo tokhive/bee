@@ -53,6 +53,11 @@ type accountsHive struct {
 	// removal answers Bee's request to forget an account: 0 is success.
 	removal int
 	account beewire.PlatformAccount
+	// resumeGate, when set, holds every resume until it is closed: the
+	// resume is recorded only then, as Hive would apply it, and not at all
+	// if the caller gives up first. resumeArrived hears of each one held.
+	resumeGate    chan struct{}
+	resumeArrived chan struct{}
 }
 
 func (h *accountsHive) record(call string) {
@@ -88,6 +93,14 @@ func newAccountsHive(t *testing.T) *accountsHive {
 		case r.Method == "PUT" && len(parts) == 1:
 			var input struct{ Paused bool }
 			json.NewDecoder(r.Body).Decode(&input)
+			if !input.Paused && h.resumeGate != nil {
+				h.resumeArrived <- struct{}{}
+				select {
+				case <-h.resumeGate:
+				case <-r.Context().Done():
+					return
+				}
+			}
 			h.record("PUT " + platform + " paused=" + map[bool]string{true: "true", false: "false"}[input.Paused])
 			if h.pauseFail {
 				http.Error(w, `{"error":{"code":"unavailable"}}`, http.StatusServiceUnavailable)
@@ -598,4 +611,72 @@ func TestIdentityOfAnImportedAccountIsLeftAlone(t *testing.T) {
 	if got := r.accounts()[0]; got.Fingerprint != "" || got.Email != "" {
 		t.Fatalf("record = %+v", got)
 	}
+}
+
+// Removing an account just added must not let the resume that adding it
+// sent reach Hive after the pause: Hive would dispatch to the account again
+// while its streams drain.
+func TestRemoveAccountStopsTheResumeFromAddingIt(t *testing.T) {
+	hive := newAccountsHive(t)
+	hive.resumeGate, hive.resumeArrived = make(chan struct{}), make(chan struct{}, 4)
+	r := newAccountsRunner(t, hive.URL)
+	file := filepath.Join(t.TempDir(), ".credentials.json")
+	os.WriteFile(file, claudeCredentials("user:inference", "user:profile"), 0o644)
+	record, err := r.addAccount(context.Background(), addAccountRequest{Platform: "claude", Source: "import", File: file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-hive.resumeArrived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("adding the account sent no resume")
+	}
+	// The held resume is let through while the removal runs, as a slow one
+	// would arrive; the removal must have stopped it first.
+	time.AfterFunc(300*time.Millisecond, func() { close(hive.resumeGate) })
+	if err := r.removeAccount(context.Background(), record.ID); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(400 * time.Millisecond)
+	if calls := hive.recorded(); len(calls) < 2 || calls[len(calls)-2] != "PUT claude paused=true" || calls[len(calls)-1] != "DELETE claude" {
+		t.Fatalf("a resume reached Hive after the removal paused the platform: %v", calls)
+	}
+}
+
+// A removal that fails after stopping the resume from adding the account
+// sends that resume again, since the account stays.
+func TestFailedRemovalResumesAgain(t *testing.T) {
+	hive := newAccountsHive(t)
+	hive.resumeGate, hive.resumeArrived = make(chan struct{}), make(chan struct{}, 4)
+	r := newAccountsRunner(t, hive.URL)
+	file := filepath.Join(t.TempDir(), ".credentials.json")
+	os.WriteFile(file, claudeCredentials("user:inference", "user:profile"), 0o644)
+	record, err := r.addAccount(context.Background(), addAccountRequest{Platform: "claude", Source: "import", File: file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-hive.resumeArrived
+	hive.mu.Lock()
+	hive.removal = http.StatusServiceUnavailable
+	hive.mu.Unlock()
+	if err := r.removeAccount(context.Background(), record.ID); refusalCode(err) != "removal_unconfirmed" {
+		t.Fatalf("err = %v, want removal_unconfirmed", err)
+	}
+	select {
+	case <-hive.resumeArrived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no resume after the failed removal")
+	}
+	close(hive.resumeGate)
+	deadline := time.Now().Add(5 * time.Second)
+	for !slices.Equal(lastCalls(hive.recorded(), 1), []string{"PUT claude paused=false"}) {
+		if time.Now().After(deadline) {
+			t.Fatalf("platform not resumed after the failed removal: %v", hive.recorded())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func lastCalls(calls []string, n int) []string {
+	return calls[max(0, len(calls)-n):]
 }

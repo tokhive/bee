@@ -80,6 +80,13 @@ type desktopRunner struct {
 	confirmPoll   time.Duration
 	accountsMu    sync.Mutex
 
+	// sharing is the startSharing run in progress per platform, so removing
+	// the account can stop it before pausing the platform: otherwise its
+	// resume could reach Hive after the pause and reopen dispatch while the
+	// account's streams drain.
+	sharingMu sync.Mutex
+	sharing   map[string]*sharingRun
+
 	mu      sync.Mutex
 	pairing pairingStatus
 	cancel  context.CancelFunc

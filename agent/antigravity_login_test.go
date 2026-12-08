@@ -271,12 +271,15 @@ func TestAntigravityLoginRefusesAnAccountThatCannotSupply(t *testing.T) {
 }
 
 func TestAntigravityAccountCallsFallThroughToDaily(t *testing.T) {
-	for _, status := range []int{0, 404, 408, 429, 500, 503} {
+	for _, status := range []int{0, 404, 408, 500, 503} {
 		fixture := newAntigravityLogin(t)
 		fixture.google.answer[googleProd+"loadCodeAssist"] = googleAnswer(status, `{"error":{"code":503}}`)
 		fixture.google.answer[googleDaily+"loadCodeAssist"] = googleAnswer(200, antigravityTestLoad)
 		if err := fixture.login.report(context.Background()); err != nil {
 			t.Fatalf("production answering %d was not followed by daily: %v", status, err)
+		}
+		if fixture.google.count(googleProd+"loadCodeAssist") != 1 || fixture.google.count(googleDaily+"loadCodeAssist") != 1 {
+			t.Fatalf("production answering %d: each endpoint was not asked once: %v", status, fixture.google.calls)
 		}
 	}
 	// What production refuses for the account itself is not asked of daily.
@@ -284,6 +287,40 @@ func TestAntigravityAccountCallsFallThroughToDaily(t *testing.T) {
 	fixture.google.answer[googleProd+"loadCodeAssist"] = googleAnswer(401, `{"error":{"code":401,"message":"Invalid bearer token"}}`)
 	if code, _, _, _ := Coded(fixture.login.report(context.Background())); code != "BEE-ANTIGRAVITY-UPSTREAM" || fixture.google.count(googleDaily+"loadCodeAssist") != 0 {
 		t.Fatal("a refusal was retried on the other endpoint", code)
+	}
+}
+
+// A rate limit is Google asking to be left alone, so the call is not repeated
+// on its other endpoint, and the wait it named reaches the caller.
+func TestAntigravityRateLimitIsNotTakenToDaily(t *testing.T) {
+	limited := `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"39s"}]}}`
+	// Daily has no answer here: a request to it would fail the test by itself.
+	google := &googleFake{t: t, answer: map[string]func(*http.Request, string) (int, string){
+		googleProd + "loadCodeAssist": googleAnswer(429, limited),
+	}}
+	var loaded map[string]any
+	err := antigravityAnywhere(context.Background(), google, antigravityTestAccess)(antigravityLoadCodeAssist, map[string]any{}, &loaded)
+	var failure *antigravityFailure
+	if !errors.As(err, &failure) || failure.status != 429 || failure.retry != 39*time.Second || failure.elsewhere() {
+		t.Fatalf("a rate limit did not come back as the failure Google gave: %v", err)
+	}
+	if len(google.calls) != 1 || google.calls[0] != googleProd+"loadCodeAssist" {
+		t.Fatalf("a rate limit was followed by another request: %v", google.calls)
+	}
+
+	// A sign-in that meets one ends there, and stores nothing.
+	fixture := newAntigravityLogin(t)
+	fixture.google.answer[googleProd+"loadCodeAssist"] = googleAnswer(429, limited)
+	fixture.google.answer[googleDaily+"loadCodeAssist"] = googleAnswer(200, antigravityTestLoad)
+	err = fixture.login.report(context.Background())
+	if code, summary, _, _ := Coded(err); code != "BEE-ANTIGRAVITY-UPSTREAM" || !strings.Contains(summary, "HTTP 429") {
+		t.Fatalf("got %v, want BEE-ANTIGRAVITY-UPSTREAM naming HTTP 429", err)
+	}
+	if fixture.google.count(googleProd+"loadCodeAssist") != 1 || fixture.google.count(googleDaily+"loadCodeAssist") != 0 {
+		t.Fatalf("a rate-limited sign-in asked again: %v", fixture.google.calls)
+	}
+	if _, err := fixture.login.store.read(); !errors.Is(err, errAntigravityMissing) {
+		t.Fatal("a rate-limited sign-in was stored")
 	}
 }
 

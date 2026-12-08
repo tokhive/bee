@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -304,20 +305,34 @@ func TestAntigravityRefreshSavesTheNewTokenBeforeUploadingIt(t *testing.T) {
 }
 
 func TestAntigravityRefreshKeepsProjectAndPlanWhenGoogleDoesNotSay(t *testing.T) {
-	credential := antigravitySample(time.Now().Add(time.Minute))
-	directory, store := antigravityFixture(t, credential)
-	hive := newAntigravityHive(t, credential, "refresh_authorization")
-	google := &googleFake{t: t, answer: map[string]func(*http.Request, string) (int, string){
-		googleTokenURL:                 googleAnswer(200, antigravityRefreshedTokens),
-		googleProd + "loadCodeAssist":  googleAnswer(503, `{"error":{"code":503}}`),
-		googleDaily + "loadCodeAssist": googleAnswer(500, `{"error":{"code":500}}`),
-	}}
-	source := &antigravitySource{directory: directory, transport: google}
-	if err := source.synchronize(context.Background(), hive.state(), "lease", io.Discard, true); err != nil {
-		t.Fatal(err)
-	}
-	if saved, _ := store.read(); saved.AccessToken != "ya29.synthetic-renewed-access" || saved.ProjectID != credential.ProjectID || saved.Plan != "pro" || hive.uploads.Load() != 1 {
-		t.Fatalf("project or plan lost with the account query: %s %s", saved.ProjectID, saved.Plan)
+	for name, answers := range map[string]map[string]func(*http.Request, string) (int, string){
+		"unavailable": {
+			googleProd + "loadCodeAssist":  googleAnswer(503, `{"error":{"code":503}}`),
+			googleDaily + "loadCodeAssist": googleAnswer(500, `{"error":{"code":500}}`),
+		},
+		// A rate limit is not asked about again on daily, which has no answer
+		// here: a request to it would fail the test.
+		"rate limited": {
+			googleProd + "loadCodeAssist": googleAnswer(429, `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}`),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			credential := antigravitySample(time.Now().Add(time.Minute))
+			directory, store := antigravityFixture(t, credential)
+			hive := newAntigravityHive(t, credential, "refresh_authorization")
+			google := &googleFake{t: t, answer: answers}
+			google.answer[googleTokenURL] = googleAnswer(200, antigravityRefreshedTokens)
+			source := &antigravitySource{directory: directory, transport: google}
+			if err := source.synchronize(context.Background(), hive.state(), "lease", io.Discard, true); err != nil {
+				t.Fatal(err)
+			}
+			if saved, _ := store.read(); saved.AccessToken != "ya29.synthetic-renewed-access" || saved.ProjectID != credential.ProjectID || saved.Plan != "pro" || hive.uploads.Load() != 1 {
+				t.Fatalf("project or plan lost with the account query: %s %s", saved.ProjectID, saved.Plan)
+			}
+			if google.count(googleProd+"loadCodeAssist") != 1 {
+				t.Fatalf("the account was asked about more than once on one endpoint: %v", google.calls)
+			}
+		})
 	}
 }
 
@@ -396,6 +411,89 @@ func TestAntigravityRefreshFailureIsRetriedLater(t *testing.T) {
 	if err := source.synchronize(context.Background(), hive.state(), "lease", io.Discard, false); err != nil || hive.uploads.Load() != 1 || hive.sealed.Token != "ya29.synthetic-renewed-access" {
 		t.Fatal("the refresh was not repeated once Google answered", err)
 	}
+}
+
+func TestAntigravityRefreshBackoffDoublesUpToTenMinutes(t *testing.T) {
+	// Indexed by the failures in a row; none at all waits as the first does.
+	for failures, want := range []time.Duration{30 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 10 * time.Minute, 10 * time.Minute} {
+		if got := antigravityRefreshBackoff(failures); got != want {
+			t.Errorf("after %d failures Google is left alone for %s, want %s", failures, got, want)
+		}
+	}
+	// However long an outage lasts, the wait stays at its cap.
+	for _, failures := range []int{64, 1 << 20, math.MaxInt} {
+		if got := antigravityRefreshBackoff(failures); got != 10*time.Minute {
+			t.Errorf("after %d failures Google is left alone for %s, want 10m0s", failures, got)
+		}
+	}
+	if got := antigravityRefreshBackoff(-1); got != 30*time.Second {
+		t.Errorf("a count below zero waits %s, want 30s", got)
+	}
+}
+
+// Each refresh of one token that fails after another leaves Google alone for
+// longer. A refresh that succeeds ends the run, and so does another token.
+func TestAntigravityRefreshFailuresWaitLongerEachTime(t *testing.T) {
+	credential := antigravitySample(time.Now().Add(time.Minute))
+	directory, store := antigravityFixture(t, credential)
+	hive := newAntigravityHive(t, credential, "refresh_authorization")
+	status := 500
+	google := &googleFake{t: t, answer: map[string]func(*http.Request, string) (int, string){
+		googleTokenURL: func(*http.Request, string) (int, string) {
+			if status == 200 {
+				return 200, antigravityRefreshedTokens
+			}
+			return status, `{"error":"internal_failure","error_description":"synthetic outage"}`
+		},
+		googleProd + "loadCodeAssist": googleAnswer(200, antigravityTestLoad),
+	}}
+	source := &antigravitySource{directory: directory, transport: google}
+	// fails has the next refresh asked of Google and refused, and checks how
+	// long Google is then left alone.
+	fails := func(hive *antigravityHive, want time.Duration) {
+		t.Helper()
+		asked, before := google.count(googleTokenURL), time.Now()
+		if err := source.synchronize(context.Background(), hive.state(), "lease", io.Discard, false); err == nil || google.count(googleTokenURL) != asked+1 {
+			t.Fatalf("the refresh was not asked of Google and refused: %v", err)
+		}
+		if wait := source.refreshFailed.retryAt.Sub(before); wait < want || wait > want+time.Since(before) {
+			t.Fatalf("failure %d in a row leaves Google alone for %s, want %s", source.refreshFailed.failures, wait, want)
+		}
+		// Until then the task Hive repeats is not a request to Google.
+		if err := source.synchronize(context.Background(), hive.state(), "lease", io.Discard, false); err == nil || !strings.Contains(err.Error(), "trying again in") || google.count(googleTokenURL) != asked+1 {
+			t.Fatal("a failed refresh was repeated before its wait was over", err)
+		}
+	}
+	for _, want := range []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute} {
+		source.refreshFailed.retryAt = time.Now().Add(-time.Second)
+		fails(hive, want)
+	}
+	if saved, _ := store.read(); !saved.same(credential) || hive.stops.Load() != 0 || hive.uploads.Load() != 0 {
+		t.Fatal("failed refreshes changed the sign-in or suspended the source")
+	}
+
+	// Google answers: the run of failures is over.
+	status, source.refreshFailed.retryAt = 200, time.Now().Add(-time.Second)
+	if err := source.synchronize(context.Background(), hive.state(), "lease", io.Discard, false); err != nil || hive.uploads.Load() != 1 || source.refreshFailed.failures != 0 {
+		t.Fatal("a refresh that succeeded did not end the run of failures", err, source.refreshFailed.failures)
+	}
+	renewed, err := store.read()
+	if err != nil || renewed.AccessToken != "ya29.synthetic-renewed-access" {
+		t.Fatal("the renewed sign-in was not saved", err)
+	}
+	// The token it gave starts from the first wait when its own refresh fails.
+	status, hive = 503, newAntigravityHive(t, renewed, "refresh_authorization")
+	fails(hive, 30*time.Second)
+	source.refreshFailed.retryAt = time.Now().Add(-time.Second)
+	fails(hive, time.Minute)
+
+	// A new sign-in neither waits out the one before it nor inherits its count.
+	other := renewed
+	other.AccessToken = "ya29.synthetic-other-access"
+	if err := store.write(other); err != nil {
+		t.Fatal(err)
+	}
+	fails(newAntigravityHive(t, other, "refresh_authorization"), 30*time.Second)
 }
 
 func TestAntigravityRefreshRefusesATaskForAnotherSignIn(t *testing.T) {

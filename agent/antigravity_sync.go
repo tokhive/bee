@@ -46,11 +46,33 @@ type antigravitySource struct {
 	}
 	// refreshFailed is the token whose refresh did not succeed and when it may
 	// be tried again, so a task repeated every cycle is not a request to
-	// Google every cycle.
+	// Google every cycle. failures counts that token's refreshes that failed
+	// one after another, which is what lengthens the wait; a refresh that
+	// succeeds or a different token starts the count over.
 	refreshFailed struct {
 		revision string
 		retryAt  time.Time
+		failures int
 	}
+}
+
+// A token refresh that failed is not repeated for antigravityRefreshRetry, and
+// for twice as long after each further failure, up to antigravityRefreshRetryMax:
+// a Google that keeps failing is asked less and less often, not on a short
+// interval for as long as the outage lasts.
+const (
+	antigravityRefreshRetry    = 30 * time.Second
+	antigravityRefreshRetryMax = 10 * time.Minute
+)
+
+// antigravityRefreshBackoff is how long Google is left alone after that many
+// refreshes of one token failed in a row.
+func antigravityRefreshBackoff(failures int) time.Duration {
+	wait := antigravityRefreshRetry
+	for ; failures > 1 && wait < antigravityRefreshRetryMax; failures-- {
+		wait *= 2
+	}
+	return min(wait, antigravityRefreshRetryMax)
 }
 
 func (source *antigravitySource) store() antigravityStore {
@@ -192,15 +214,22 @@ func (source *antigravitySource) synchronize(ctx context.Context, state localSta
 				return err
 			}
 			if err != nil {
-				// Google is left alone for a moment whatever it said. Unless
-				// it ended the sign-in nothing was lost: the refresh token is
-				// still good, and the next task repeats the request.
-				source.refreshFailed.revision, source.refreshFailed.retryAt = auth.CredentialRevision, time.Now().Add(30*time.Second)
+				// Google is left alone for a while whatever it said, and for
+				// longer each time the same token fails again. Unless it ended
+				// the sign-in nothing was lost: the refresh token is still
+				// good, and a later task repeats the request.
+				failed := &source.refreshFailed
+				if failed.revision != auth.CredentialRevision {
+					failed.revision, failed.failures = auth.CredentialRevision, 0
+				}
+				failed.failures++
+				failed.retryAt = time.Now().Add(antigravityRefreshBackoff(failed.failures))
 				if errors.Is(err, errAntigravitySignIn) || errors.Is(err, errAntigravityExpired) {
 					return stop(err)
 				}
 				return err
 			}
+			source.refreshFailed.failures = 0
 			slog.Info("google maintenance task completed", "module", "maintenance", "task", task.ID, "kind", task.Kind)
 			auth = credential.metadata()
 		}

@@ -59,9 +59,11 @@ func (e *antigravityFailure) Error() string {
 }
 
 // elsewhere reports a failure the other endpoint may not share: no answer, or
-// an answer that says this one cannot serve the call now.
+// an answer that says this one cannot serve the call now. A 429 is not one:
+// it is Google asking to be left alone, and the same request sent at once to
+// its other endpoint would be the retry it asked not to get.
 func (e *antigravityFailure) elsewhere() bool {
-	return e.status == 0 || e.status == 404 || e.status == 408 || e.status == 429 || e.status >= 500
+	return e.status == 0 || e.status == 404 || e.status == 408 || e.status >= 500
 }
 
 // antigravityHTTP is the client every request of Bee's to Google is sent
@@ -126,7 +128,9 @@ func antigravityOn(ctx context.Context, transport http.RoundTripper, base, token
 
 // antigravityAnywhere makes calls about the account itself, which read no
 // quota and so may be answered by either endpoint: production, then daily
-// when production did not answer for it.
+// when production did not answer for it. A rate limit is not carried to the
+// other endpoint: the call ends with it, and with the wait Google named, so
+// that whoever made it backs off instead of asking again somewhere else.
 func antigravityAnywhere(ctx context.Context, transport http.RoundTripper, token string) antigravityPost {
 	return func(call antigravityCall, body, target any) error {
 		var err error

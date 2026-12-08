@@ -206,7 +206,7 @@ const officialCapabilityQueryTimeout = 10 * time.Minute
 // empty on success, the time a 429 asked to be left alone until, and whether
 // upstream rejected the token itself.
 func (s capabilitySource) query(ctx context.Context, credential codexCredential, path string, target any) (failure string, retry time.Time, rejected bool) {
-	observed := observedOfficialTransport(s.transport)
+	observed := observedOfficialTransport(codexTransport(s.transport))
 	defer func() {
 		if failure != "" {
 			failure = finishOfficialFailure(observed, errors.New(failure)).Error()
@@ -226,14 +226,18 @@ func (s capabilitySource) query(ctx context.Context, credential codexCredential,
 	if err != nil {
 		return "invalid capability query URL", time.Time{}, false
 	}
-	req.Header.Set("Authorization", "Bearer "+credential.Secret.Token)
-	req.Header.Set("ChatGPT-Account-Id", credential.AccountID)
-	// A real Codex pairs its originator with a User-Agent of the same release
-	// and terminal shape on every request to the backend API; a bare
-	// codex_cli_rs/<release> with no originator is a shape it never sends.
-	req.Header.Set("Originator", "codex_cli_rs")
-	req.Header.Set("Version", s.version)
-	req.Header.Set("User-Agent", "codex_cli_rs/"+s.version+codexUserAgentSuffix())
+	// Codex sends the two with different clients, and each writes its own
+	// head (see codexWireTransport). The models catalog goes through its API
+	// client: the release, the account, then the originator and User-Agent
+	// every request of that client carries. The usage goes through its
+	// account client, which names itself by User-Agent alone, ahead of the
+	// account, and sends neither originator nor version.
+	bearer, agent := "Bearer "+credential.Secret.Token, "codex_cli_rs/"+s.version+codexUserAgentSuffix()
+	if strings.HasPrefix(reference.Path, "/backend-api/codex/") {
+		req = codexHead(req, "version", s.version, "authorization", bearer, "chatgpt-account-id", credential.AccountID, "originator", "codex_cli_rs", "user-agent", agent)
+	} else {
+		req = codexHead(req, "user-agent", agent, "authorization", bearer, "chatgpt-account-id", credential.AccountID)
+	}
 	// The models catalog is hundreds of kilobytes. A slow link needs more than a
 	// minute; 5 seconds returns a truncated body that cannot be decoded.
 	client := &http.Client{Transport: observed, Timeout: officialCapabilityQueryTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

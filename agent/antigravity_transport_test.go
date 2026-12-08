@@ -166,8 +166,10 @@ func TestAntigravityRequestsLeaveAsTheCLISendsThem(t *testing.T) {
 // A Bee leaves for Google as the CLI does whether or not it names a
 // connect_proxy: with one, while it runs and for its account commands alike,
 // through that proxy; without one, on one direct transport that keeps its
-// connections. Bee's other official requests, the desktop app's OpenAI and
-// Claude sign-ins among them, stay on the official transport.
+// connections. Bee's other official requests are not sent as Google's: the
+// ones to OpenAI have Codex's own transport (see codex_wire_test.go), and the
+// rest, the desktop app's OpenAI and Claude sign-ins among them, stay on the
+// official transport.
 func TestEveryAntigravityTransportSpeaksAsTheCLI(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", "")
 	t.Setenv("https_proxy", "")
@@ -191,7 +193,7 @@ func TestEveryAntigravityTransportSpeaksAsTheCLI(t *testing.T) {
 		}
 	}
 	if cfg.Codex.transport == nil || cfg.Claude.transport == nil || speaksAsAntigravityCLI(cfg.Codex.transport) || speaksAsAntigravityCLI(cfg.Claude.transport) {
-		t.Error("the other official requests no longer leave on the official transport")
+		t.Error("the other official requests would leave as Google's do")
 	}
 	// Nor is an OpenAI or Claude sign-in Google's: it leaves through the same
 	// proxy on the official transport.

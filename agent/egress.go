@@ -382,11 +382,13 @@ func (cfg *egressConfig) applyProxy() error {
 		for _, source := range cfg.officialAPIs() {
 			source.transport = official
 		}
+		// Through the same proxy, as the client those requests name.
+		codex := codexCLITransport(address)
 		if cfg.Codex != nil {
-			cfg.Codex.transport = official
+			cfg.Codex.transport = codex
 		}
 		if cfg.Capabilities != nil {
-			cfg.Capabilities.transport = official
+			cfg.Capabilities.transport = codex
 		}
 		if cfg.Claude != nil {
 			cfg.Claude.transport = official

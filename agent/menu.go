@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type menuAction struct {
@@ -30,6 +31,9 @@ type managementMenu struct {
 	configure              func() error
 	pair                   func() error
 	depth, navigation      int
+	updates                *updater
+	updateCheckFile        string
+	reopen                 func(file, lang string) error
 }
 
 func (m *managementMenu) text(en, zh string) string { return m.ui.text(en, zh) }
@@ -102,6 +106,7 @@ func (m *managementMenu) loop(title string, actions []menuAction) error {
 		if m.depth == 1 {
 			m.page("")
 			m.field("Device configuration", "设备配置", m.configPath)
+			m.updateNotice()
 		} else {
 			m.page(title)
 		}
@@ -203,6 +208,12 @@ func runManagement(ctx context.Context, out io.Writer) error {
 	m.checks.codex.Store, m.checks.codex.KeyringBackend = "file", "direct"
 	m.checks.claudeStore = defaultClaudeStore()
 	m.pair = func() error { return m.pairingWithNext(false) }
+	if currentRelease() != "" {
+		m.updateCheckFile = updateCheckPath()
+		// Made here, before the check runs, so the menu and the check never both set m.updates.
+		updates := m.updater()
+		go refreshUpdateCheck(ctx, updates, m.updateCheckFile, time.Now())
+	}
 	m.configure = func() error { return m.accountSetup(false) }
 	e = m.loop("", []menuAction{
 		{"Start Bee", "启动 Bee", m.starts},

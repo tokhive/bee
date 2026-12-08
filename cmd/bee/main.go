@@ -31,6 +31,10 @@ func main() {
 		if errors.Is(err, bee.ErrInstallHandoffCancelled) {
 			os.Exit(3)
 		}
+		if errors.Is(err, bee.ErrUpdateAvailable) {
+			// bee update --check has already said which release is newer.
+			os.Exit(10)
+		}
 		if logsError(os.Args[1:], err) {
 			if code, summary, fix, ok := bee.Coded(err); ok {
 				slog.Error("bee stopped", "code", code, "error", summary, "fix", fix)

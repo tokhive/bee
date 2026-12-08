@@ -30,6 +30,8 @@ Everyday:
   bee review on|off|status   take PR review tasks with your Claude Code or agy sign-in (separate from supply)
   bee doctor                 check everything and explain what to fix
   bee version                show this build
+  bee update [--check]       install the newest release in place of this program
+                             (--version vX.Y.Z installs that release instead)
 
 The steps bee start runs for you:
   bee login [--hive URL]     pair this machine with your Hive account
@@ -46,7 +48,7 @@ More:
   bee confirm-account --platform P --account-fingerprint FP
 
 Device commands take --config PATH to use another device configuration.
-help and version do not read device configuration.
+help, version and update do not read device configuration.
 Run bee <command> -h for its options.
 `
 

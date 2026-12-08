@@ -171,7 +171,7 @@ func TestRemoveAccountCommandKeepsEgressWhenHiveRefuses(t *testing.T) {
 // With nothing held in Hive, only the egress entry goes.
 func TestRemoveAccountCommandWithoutAnAccountInHive(t *testing.T) {
 	configPath, deletes := removeAccountFixture(t, beewire.PlatformAccount{Status: "missing"}, 200)
-	out, err := removeAccount(t, "--config", configPath, "--platform", "google")
+	out, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes")
 	if err != nil {
 		t.Fatalf("remove-account: %v\n%s", err, out)
 	}
@@ -283,5 +283,48 @@ func TestRemoveAccountCommandMakesNoAccountsFile(t *testing.T) {
 	}
 	if _, err := os.Lstat(accountsPath(configPath)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("accounts.json created: %v", err)
+	}
+}
+
+// Local removal alone still asks, since a desktop sign-in copy cannot be
+// restored; declining keeps the copy, the record and egress.json.
+func TestRemoveAccountCommandAsksBeforeLocalRemoval(t *testing.T) {
+	configPath, _ := removeAccountFixture(t, beewire.PlatformAccount{Status: "missing"}, 200)
+	imported := accountRecord{ID: newAccountID(), Platform: "google", Source: accountSourceImport}
+	if err := writeAccounts(configPath, []accountRecord{imported}); err != nil {
+		t.Fatal(err)
+	}
+	copyPath := filepath.Join(importDirectory(configPath, imported.ID), "oauth_creds.json")
+	if err := os.MkdirAll(filepath.Dir(copyPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivateFile(copyPath, []byte("{}"), ".fixture-*"); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, "n\n")
+	out, err := removeAccount(t, "--config", configPath, "--platform", "google")
+	if err != nil || !strings.Contains(out, "cannot be restored") || !strings.Contains(out, "Nothing was changed") {
+		t.Fatalf("declined local removal: %v\n%s", err, out)
+	}
+	if fields, _ := removedEgress(t, configPath); fields["antigravity"] == nil {
+		t.Fatal("antigravity removed although declined")
+	}
+	if records, _ := readAccounts(configPath); len(records) != 1 {
+		t.Fatalf("records = %+v, want the one kept", records)
+	}
+	if _, err := os.Stat(copyPath); err != nil {
+		t.Fatalf("sign-in copy gone although declined: %v", err)
+	}
+}
+
+// With nothing in Hive or on this machine there is nothing to ask about.
+func TestRemoveAccountCommandWithNothingToRemove(t *testing.T) {
+	configPath, deletes := removeAccountFixture(t, beewire.PlatformAccount{Status: "missing"}, 200)
+	if err := os.Remove(defaultEgressPath(configPath)); err != nil {
+		t.Fatal(err)
+	}
+	out, err := removeAccount(t, "--config", configPath, "--platform", "google")
+	if err != nil || !strings.Contains(out, "nothing was changed") || deletes.Load() != 0 {
+		t.Fatalf("remove-account: %v, %d removals\n%s", err, deletes.Load(), out)
 	}
 }

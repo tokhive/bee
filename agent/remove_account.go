@@ -3,13 +3,17 @@ package bee
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
+
+	"github.com/tokhive/bee/beewire"
 )
 
 // removeAccountCommand is bee remove-account: it stops supplying a
@@ -82,6 +86,22 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 	if err != nil {
 		return err
 	}
+	// What goes on this machine, so all of it is described before asking.
+	inEgress := false
+	if haveEgress {
+		if inEgress, err = egressSupplies(*egressPath, *platform); err != nil {
+			return err
+		}
+	}
+	var records []accountRecord
+	desktop := *egressPath == defaultEgressPath(*configPath)
+	if desktop {
+		if records, err = platformRecords(*configPath, *platform); err != nil {
+			return err
+		}
+	}
+	held := account.AccountFingerprint != "" || account.PendingFingerprint != ""
+	var released string
 	switch {
 	case account.Status == "account_in_use" && account.AccountFingerprint != "":
 		// Hive still holds the account this device confirmed before it
@@ -90,57 +110,102 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 		confirmed, other := shortFingerprint(account.AccountFingerprint), shortFingerprint(account.PendingFingerprint)
 		fmt.Fprintf(out, "Hive holds this device's %s account %s for you; the account signed in now, %s, is registered to another Provider.\n", *platform, confirmed, other)
 		fmt.Fprintf(out, "Removing it stops supplying from this machine and releases %s: any Provider may then register it. %s stays with the other Provider.\n", confirmed, other)
-		if done, err := forgetAccount(ctx, out, *yes, state, *platform); err != nil || !done {
-			return err
-		}
-		fmt.Fprintf(out, "Hive released the %s account %s; %s stays registered to the other Provider.\n", *platform, confirmed, other)
+		released = fmt.Sprintf("Hive released the %s account %s; %s stays registered to the other Provider.", *platform, confirmed, other)
 	case account.Status == "account_in_use":
 		// The account this device tried to register belongs to another
 		// Provider: forgetting it here leaves that ownership as it is.
 		fmt.Fprintf(out, "This device's %s account %s is registered to another Provider. Removing it here stops this Bee from trying to supply it, but does not release it: only that Provider can, with bee remove-account on its own Bee.\n", *platform, shortFingerprint(account.PendingFingerprint))
-		if done, err := forgetAccount(ctx, out, *yes, state, *platform); err != nil || !done {
-			return err
-		}
-		fmt.Fprintf(out, "Hive forgot this device's %s account; it stays registered to the other Provider.\n", *platform)
-	case account.AccountFingerprint != "" || account.PendingFingerprint != "":
+		released = fmt.Sprintf("Hive forgot this device's %s account; it stays registered to the other Provider.", *platform)
+	case held:
 		fmt.Fprintf(out, "Hive holds this device's %s account %s for you.\n", *platform, heldFingerprint(account.AccountFingerprint, account.PendingFingerprint))
 		fmt.Fprintln(out, "Removing it stops supplying it from this machine and releases it: any Provider may then register it, and this Bee supplies it again only after bee setup.")
-		if done, err := forgetAccount(ctx, out, *yes, state, *platform); err != nil || !done {
-			return err
-		}
-		fmt.Fprintf(out, "Hive released the %s account.\n", *platform)
+		released = fmt.Sprintf("Hive released the %s account.", *platform)
 	default:
 		fmt.Fprintf(out, "Hive holds no %s account for this device.\n", *platform)
+		if !inEgress && len(records) == 0 {
+			fmt.Fprintf(out, "Nothing supplies %s on this machine either; nothing was changed.\n", *platform)
+			return nil
+		}
+		fmt.Fprintf(out, "Removing it stops supplying %s from this machine.\n", *platform)
 	}
-	if haveEgress {
+	if inEgress {
+		fmt.Fprintf(out, "%s is removed from %s.\n", *platform, *egressPath)
+	}
+	if len(records) > 0 {
+		fmt.Fprintln(out, "The account is removed from the desktop app's list.")
+		if slices.ContainsFunc(records, ownsDirectory) {
+			fmt.Fprintln(out, "The sign-in the desktop app imported or signed in for it is deleted, and cannot be restored.")
+		}
+	}
+	if !*yes {
+		ok, err := confirmRemoval(out)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			fmt.Fprintln(out, "Nothing was changed.")
+			return nil
+		}
+	}
+	if held {
+		if err := removePlatformAccount(ctx, httpClient(), state, *platform); err != nil {
+			if errors.Is(err, errAccountRemovalUnsupported) {
+				return errors.New("this Hive cannot release accounts yet; nothing was changed")
+			}
+			return fmt.Errorf("Hive did not confirm the removal, so nothing was changed: %w", err)
+		}
+		fmt.Fprintln(out, released)
+	}
+	if inEgress {
 		if err := removeEgressSource(ctx, *egressPath, *platform); err != nil {
 			return fmt.Errorf("could not remove %s from %s; remove it by hand before the next bee run, or Bee registers the account again: %w", *platform, *egressPath, err)
 		}
 		fmt.Fprintf(out, "Removed %s from %s. Start Bee again to keep supplying the other accounts.\n", *platform, *egressPath)
 	}
 	// The desktop app keeps its accounts beside the default egress.json.
-	if *egressPath == defaultEgressPath(*configPath) {
-		removed, err := forgetDesktopRecords(*configPath, *platform)
-		if err != nil {
+	if len(records) > 0 {
+		if err := forgetDesktopRecords(*configPath, *platform); err != nil {
 			return fmt.Errorf("could not remove the %s account from the desktop app's list in %s: %w", *platform, accountsPath(*configPath), err)
 		}
-		if removed > 0 {
-			fmt.Fprintf(out, "Removed the %s account from the desktop app's list.\n", *platform)
-		}
+		fmt.Fprintf(out, "Removed the %s account from the desktop app's list.\n", *platform)
 	}
 	return nil
+}
+
+// egressSupplies reports whether the egress file supplies platform's
+// subscription account.
+func egressSupplies(path, platform string) (bool, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return false, fmt.Errorf("decode %s: %w", path, err)
+	}
+	field := map[string]string{"openai": "codex", "claude": "claude", beewire.GooglePlatform: "antigravity"}[platform]
+	_, ok := fields[field]
+	return ok, nil
+}
+
+// platformRecords are platform's records in the desktop app's accounts.json.
+func platformRecords(configPath, platform string) ([]accountRecord, error) {
+	records, err := readAccounts(configPath)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(records, func(a accountRecord) bool { return a.Platform != platform }), nil
 }
 
 // forgetDesktopRecords drops platform's records from accounts.json, as the
 // desktop app does when it removes an account; otherwise the app would go on
 // listing the account and refuse a new one for the platform. A sign-in copy
 // Bee kept for such a record goes too, since nothing reaches it once the
-// record is gone; official client sign-ins stay. accounts.json is not
-// created when it is absent.
-func forgetDesktopRecords(configPath, platform string) (int, error) {
+// record is gone; official client sign-ins stay.
+func forgetDesktopRecords(configPath, platform string) error {
 	records, err := readAccounts(configPath)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	var kept, removed []accountRecord
 	for _, record := range records {
@@ -151,13 +216,13 @@ func forgetDesktopRecords(configPath, platform string) (int, error) {
 		}
 	}
 	if len(removed) == 0 {
-		return 0, nil
+		return nil
 	}
 	if kept == nil {
 		kept = []accountRecord{}
 	}
 	if err := writeAccounts(configPath, kept); err != nil {
-		return 0, err
+		return err
 	}
 	for _, record := range removed {
 		if ownsDirectory(record) {
@@ -166,29 +231,7 @@ func forgetDesktopRecords(configPath, platform string) (int, error) {
 			}
 		}
 	}
-	return len(removed), nil
-}
-
-// forgetAccount asks, unless yes, and has Hive forget the device's account
-// for platform. It reports false when the Provider declined.
-func forgetAccount(ctx context.Context, out io.Writer, yes bool, state localState, platform string) (bool, error) {
-	if !yes {
-		ok, err := confirmRemoval(out)
-		if err != nil {
-			return false, err
-		}
-		if !ok {
-			fmt.Fprintln(out, "Nothing was changed.")
-			return false, nil
-		}
-	}
-	if err := removePlatformAccount(ctx, httpClient(), state, platform); err != nil {
-		if errors.Is(err, errAccountRemovalUnsupported) {
-			return false, errors.New("this Hive cannot release accounts yet; nothing was changed")
-		}
-		return false, fmt.Errorf("Hive did not confirm the removal, so nothing was changed: %w", err)
-	}
-	return true, nil
+	return nil
 }
 
 // heldFingerprint names an account by the start of its fingerprint: the

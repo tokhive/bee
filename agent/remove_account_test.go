@@ -227,3 +227,61 @@ func TestRemoveAccountCommandFailsOnAMissingEgressConfig(t *testing.T) {
 		t.Fatalf("a missing --egress-config still changed something")
 	}
 }
+
+// An account in use while Hive still holds this device's confirmed one:
+// removing releases the confirmed account, and the output says so.
+func TestRemoveAccountCommandOnAnAccountInUseWithAConfirmedOne(t *testing.T) {
+	configPath, deletes := removeAccountFixture(t, beewire.PlatformAccount{Status: "account_in_use", AccountFingerprint: strings.Repeat("ab", 32), PendingFingerprint: strings.Repeat("cd", 32)}, 200)
+	out, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes")
+	if err != nil {
+		t.Fatalf("remove-account: %v\n%s", err, out)
+	}
+	if deletes.Load() != 1 {
+		t.Fatalf("Hive removals = %d, want 1", deletes.Load())
+	}
+	if !strings.Contains(out, "releases abababababab") || !strings.Contains(out, "Hive released the google account abababababab; cdcdcdcdcdcd stays registered to the other Provider") || strings.Contains(out, "does not release it") {
+		t.Errorf("output does not say the confirmed account is released:\n%s", out)
+	}
+}
+
+// The desktop app's record goes with the account, with the sign-in copy
+// Bee kept for it, while other platforms' records stay.
+func TestRemoveAccountCommandDropsTheDesktopRecord(t *testing.T) {
+	configPath, _ := removeAccountFixture(t, confirmedAccount, 200)
+	imported := accountRecord{ID: newAccountID(), Platform: "google", Source: accountSourceImport}
+	codex := accountRecord{ID: newAccountID(), Platform: "openai", Source: accountSourceLocal}
+	if err := writeAccounts(configPath, []accountRecord{imported, codex}); err != nil {
+		t.Fatal(err)
+	}
+	copyPath := filepath.Join(importDirectory(configPath, imported.ID), "oauth_creds.json")
+	if err := os.MkdirAll(filepath.Dir(copyPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivateFile(copyPath, []byte("{}"), ".fixture-*"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes"); err != nil || !strings.Contains(out, "desktop app's list") {
+		t.Fatalf("remove-account: %v\n%s", err, out)
+	}
+	records, err := readAccounts(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 || records[0].ID != codex.ID {
+		t.Fatalf("records = %+v, want only the Codex one", records)
+	}
+	if _, err := os.Stat(importDirectory(configPath, imported.ID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("imported copy left: %v", err)
+	}
+}
+
+// Without the desktop app there is no accounts.json, and none is made.
+func TestRemoveAccountCommandMakesNoAccountsFile(t *testing.T) {
+	configPath, _ := removeAccountFixture(t, confirmedAccount, 200)
+	if out, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes"); err != nil {
+		t.Fatalf("remove-account: %v\n%s", err, out)
+	}
+	if _, err := os.Lstat(accountsPath(configPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("accounts.json created: %v", err)
+	}
+}

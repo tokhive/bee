@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 )
@@ -21,9 +22,11 @@ import (
 // the account again as soon as Hive forgot it, so the command refuses while
 // the device configuration is in use, like bee login. It removes the
 // platform from the egress configuration as well, so the next bee run does
-// not register it again either. Sign-ins stay where they are: the official
-// Codex and Claude Code logins are not Bee's, and the Antigravity sign-in
-// can be supplied again with bee setup.
+// not register it again either, and drops it from the desktop app's
+// accounts.json beside that file. Sign-ins stay where they are, except a
+// copy the desktop app kept for the account: the official Codex and Claude
+// Code logins are not Bee's, and the Antigravity sign-in can be supplied
+// again with bee setup.
 func removeAccountCommand(ctx context.Context, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("bee remove-account", flag.ContinueOnError)
 	flags.SetOutput(out)
@@ -80,6 +83,17 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 		return err
 	}
 	switch {
+	case account.Status == "account_in_use" && account.AccountFingerprint != "":
+		// Hive still holds the account this device confirmed before it
+		// signed in to one another Provider registered: forgetting the
+		// device's account releases the confirmed one.
+		confirmed, other := shortFingerprint(account.AccountFingerprint), shortFingerprint(account.PendingFingerprint)
+		fmt.Fprintf(out, "Hive holds this device's %s account %s for you; the account signed in now, %s, is registered to another Provider.\n", *platform, confirmed, other)
+		fmt.Fprintf(out, "Removing it stops supplying from this machine and releases %s: any Provider may then register it. %s stays with the other Provider.\n", confirmed, other)
+		if done, err := forgetAccount(ctx, out, *yes, state, *platform); err != nil || !done {
+			return err
+		}
+		fmt.Fprintf(out, "Hive released the %s account %s; %s stays registered to the other Provider.\n", *platform, confirmed, other)
 	case account.Status == "account_in_use":
 		// The account this device tried to register belongs to another
 		// Provider: forgetting it here leaves that ownership as it is.
@@ -98,14 +112,61 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 	default:
 		fmt.Fprintf(out, "Hive holds no %s account for this device.\n", *platform)
 	}
-	if !haveEgress {
-		return nil
+	if haveEgress {
+		if err := removeEgressSource(ctx, *egressPath, *platform); err != nil {
+			return fmt.Errorf("could not remove %s from %s; remove it by hand before the next bee run, or Bee registers the account again: %w", *platform, *egressPath, err)
+		}
+		fmt.Fprintf(out, "Removed %s from %s. Start Bee again to keep supplying the other accounts.\n", *platform, *egressPath)
 	}
-	if err := removeEgressSource(ctx, *egressPath, *platform); err != nil {
-		return fmt.Errorf("could not remove %s from %s; remove it by hand before the next bee run, or Bee registers the account again: %w", *platform, *egressPath, err)
+	// The desktop app keeps its accounts beside the default egress.json.
+	if *egressPath == defaultEgressPath(*configPath) {
+		removed, err := forgetDesktopRecords(*configPath, *platform)
+		if err != nil {
+			return fmt.Errorf("could not remove the %s account from the desktop app's list in %s: %w", *platform, accountsPath(*configPath), err)
+		}
+		if removed > 0 {
+			fmt.Fprintf(out, "Removed the %s account from the desktop app's list.\n", *platform)
+		}
 	}
-	fmt.Fprintf(out, "Removed %s from %s. Start Bee again to keep supplying the other accounts.\n", *platform, *egressPath)
 	return nil
+}
+
+// forgetDesktopRecords drops platform's records from accounts.json, as the
+// desktop app does when it removes an account; otherwise the app would go on
+// listing the account and refuse a new one for the platform. A sign-in copy
+// Bee kept for such a record goes too, since nothing reaches it once the
+// record is gone; official client sign-ins stay. accounts.json is not
+// created when it is absent.
+func forgetDesktopRecords(configPath, platform string) (int, error) {
+	records, err := readAccounts(configPath)
+	if err != nil {
+		return 0, err
+	}
+	var kept, removed []accountRecord
+	for _, record := range records {
+		if record.Platform == platform {
+			removed = append(removed, record)
+		} else {
+			kept = append(kept, record)
+		}
+	}
+	if len(removed) == 0 {
+		return 0, nil
+	}
+	if kept == nil {
+		kept = []accountRecord{}
+	}
+	if err := writeAccounts(configPath, kept); err != nil {
+		return 0, err
+	}
+	for _, record := range removed {
+		if ownsDirectory(record) {
+			if err := os.RemoveAll(importDirectory(configPath, record.ID)); err != nil {
+				slog.Warn("imported credential copy not removed", "module", "accounts", "error", err.Error())
+			}
+		}
+	}
+	return len(removed), nil
 }
 
 // forgetAccount asks, unless yes, and has Hive forget the device's account

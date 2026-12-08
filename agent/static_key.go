@@ -2,7 +2,7 @@ package bee
 
 import (
 	"errors"
-	"io/fs"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,20 +17,24 @@ func readStaticKeyFile(path, code string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", fail(code, "key_file must be an absolute path")
 	}
-	info, err := os.Lstat(path)
+	opened, err := openRegularNoFollow(path)
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, os.ErrNotExist):
 		return "", fail(code, path+" does not exist")
-	case err != nil || !info.Mode().IsRegular():
+	case err != nil:
 		return "", fail(code, path+" is not a readable regular file")
-	case info.Mode().Perm()&0077 != 0:
-		return "", failf(code, "%s has mode %04o", path, info.Mode().Perm())
-	case info.Size() > 1024:
+	}
+	defer opened.Close()
+	if err := validatePrivateFile(opened); err != nil {
+		return "", fail(code, path+" must be a private file owned by this user")
+	}
+	info, err := opened.Stat()
+	if err != nil || info.Size() > 1024 {
 		return "", fail(code, path+" is too large for a key")
 	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return "", fail(code, path+" is not a readable regular file")
+	raw, err := io.ReadAll(io.LimitReader(opened, 1025))
+	if err != nil || len(raw) > 1024 {
+		return "", fail(code, path+" is too large for a key")
 	}
 	key := strings.TrimSpace(string(raw))
 	if key == "" || strings.IndexFunc(key, unicode.IsSpace) >= 0 || (tee.Secret{Header: "authorization", Scheme: "Bearer", Token: key}).Validate() != nil {

@@ -30,7 +30,7 @@ type openaiControlFixture struct {
 	// versions are the client_version and User-Agent each models query sent.
 	versions [][2]string
 	// identities are the originator, version header and User-Agent each models
-	// query sent: every request a real Codex makes carries the full triple.
+	// query sent: a real Codex lists its models with the full triple.
 	identities [][3]string
 }
 

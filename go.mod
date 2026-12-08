@@ -8,6 +8,7 @@ require (
 	github.com/fxamacker/cbor/v2 v2.9.3
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/hiddeco/sshsig v0.2.0
+	github.com/klauspost/compress v1.19.1
 	github.com/prometheus/client_golang v1.24.1
 	github.com/tokhive/tee v0.0.0-20261111094119-c46f7dbf2ed4
 	golang.org/x/crypto v0.57.0

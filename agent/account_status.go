@@ -249,7 +249,14 @@ func readLocalAccount(ctx context.Context, report *accountReport, configPath str
 	switch report.Platform {
 	case "openai":
 		source := codexAccountSource(egress, flags)
-		source.transport = proxy
+		// Through the configured proxy too, as the client those requests
+		// name; with none, the source's requests take that client's direct
+		// transport themselves.
+		if egress != nil && egress.ConnectProxy != "" {
+			if address, err := localConnectProxy(egress.ConnectProxy); err == nil {
+				source.transport = codexCLITransport(address)
+			}
+		}
 		report.Where = fmt.Sprintf("Codex sign-in in %s (%s)", source.Home, source.Store)
 		local, err := readCodexStatus(ctx, source, false)
 		if err != nil {

@@ -156,20 +156,19 @@ func refreshCodex(ctx context.Context, current codexCredential, transport http.R
 	if err != nil {
 		return empty, errRefreshRecovery
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
 	// The token endpoint also reads the client identity, and a refresh sent
 	// with the Go default User-Agent and no originator is a combination no
-	// official Codex ever produces; speak the same identity the backend API
-	// requests use.
+	// official Codex ever produces. Codex sends it with its default client:
+	// the content type the request sets, then the originator and User-Agent
+	// that client adds to every request, and no version (codex-rs 0.174.0,
+	// login oauth client; read from its source, since a refresh cannot be
+	// made to happen for a capture).
 	if version == "" {
 		version = defaultCodexClientVersion
 	}
-	req.Header.Set("Originator", "codex_cli_rs")
-	req.Header.Set("Version", version)
-	req.Header.Set("User-Agent", "codex_cli_rs/"+version+codexUserAgentSuffix())
+	req = codexHead(req, "content-type", "application/json", "originator", "codex_cli_rs", "user-agent", "codex_cli_rs/"+version+codexUserAgentSuffix())
 	client := httpClient()
-	client.Transport = transport
+	client.Transport = codexTransport(transport)
 	response, err := client.Do(req)
 	if err != nil {
 		return empty, errRefreshRecovery

@@ -63,6 +63,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprintln(out, versionLine())
 		return nil
 	}
+	if command == "update" {
+		return updateCommand(ctx, args[1:], os.Stdin, out)
+	}
 	if command == "codex-status" {
 		return codexStatus(ctx, args[1:], out)
 	}

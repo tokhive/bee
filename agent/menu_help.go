@@ -16,11 +16,12 @@ func (m *managementMenu) help() error {
 			m.note("Ctrl+C stops this foreground Bee and exits. Run bee again to reopen the menu.", "Ctrl+C 停止本次前台 Bee 并退出程序；再次输入 bee 可重新打开菜单。")
 			m.note("A background service keeps running after you exit this menu. Boot startup requires the Linux installer service.", "后台服务在退出菜单后继续运行。开机自启需要 Linux 安装脚本配置的服务。")
 			m.note("Advanced options select session paths and allow explicit foreground operation. Pairing and account changes ask for confirmation; 0 goes back or cancels.", "高级选项可选择本次会话的路径或手动前台运行。配对与账号变更会先确认；0 返回或取消。")
-			m.note("CLI aliases: help / -h / --help; version / --version. All subcommands keep their existing options.", "命令别名：help / -h / --help；version / --version。各子命令保留原有参数。")
+			m.note("CLI aliases: help / -h / --help; version / --version. Check for updates needs GitHub access; the other items here work offline. All subcommands keep their existing options.", "命令别名：help / -h / --help；version / --version。「检查更新」需要访问 GitHub，其余项目可离线使用。各子命令保留原有参数。")
 			return nil
 		}},
 		{"Commands and options", "命令与参数参考", m.commandReference},
 		{"Program version", "程序版本", func() error { m.field("Version", "程序版本", versionLine()); return nil }},
+		{"Check for updates", "检查更新", m.checkUpdate},
 	})
 }
 
@@ -32,7 +33,7 @@ func (m *managementMenu) commandReference() error {
 		{"account-status", "Account here and in Hive", "本机与 Hive 账号"}, {"pause", "Pause supply", "暂停接单"},
 		{"resume", "Resume supply", "恢复接单"}, {"confirm-account", "Confirm account change", "确认账号变更"},
 		{"antigravity-login", "Sign in to Google (Antigravity)", "登录 Google (Antigravity)"},
-		{"doctor", "Diagnostics", "诊断"},
+		{"doctor", "Diagnostics", "诊断"}, {"update", "Update Bee", "更新 Bee"},
 	}
 	actions := make([]menuAction, 0, len(commands)+1)
 	for _, c := range commands {

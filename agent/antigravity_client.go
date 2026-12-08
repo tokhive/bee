@@ -64,7 +64,15 @@ func (e *antigravityFailure) elsewhere() bool {
 	return e.status == 0 || e.status == 404 || e.status == 408 || e.status == 429 || e.status >= 500
 }
 
+// antigravityHTTP is the client every request of Bee's to Google is sent
+// with. A caller with no transport of its own, which is a Bee without
+// connect_proxy, still sends them as the Antigravity CLI does
+// (antigravityCLITransport) rather than over the default transport's HTTP/2.
+// A process whose default transport is not net/http's own keeps that one.
 func antigravityHTTP(transport http.RoundTripper, timeout time.Duration) *http.Client {
+	if _, standard := http.DefaultTransport.(*http.Transport); transport == nil && standard {
+		transport = antigravityDirectTransport()
+	}
 	return &http.Client{Transport: transport, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 

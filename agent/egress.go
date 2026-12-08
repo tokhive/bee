@@ -392,7 +392,8 @@ func (cfg *egressConfig) applyProxy() error {
 			cfg.Claude.transport = official
 		}
 		if cfg.Antigravity != nil {
-			cfg.Antigravity.transport = official
+			// Through the same proxy, as the client those requests name.
+			cfg.Antigravity.transport = antigravityCLITransport(address)
 		}
 		if cfg.Reseller != nil {
 			cfg.Reseller.transport = official

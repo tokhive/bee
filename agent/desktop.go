@@ -247,20 +247,24 @@ func (r *desktopRunner) cancelPairing() {
 }
 
 // shareHandedOver shares the accounts released for a pairing that ended
-// again; the caller holds r.mu. The sharing takes accountsMu, so it cannot
-// interleave with a removal, and skips accounts removed meanwhile.
+// again; the caller holds r.mu.
 func (r *desktopRunner) shareHandedOver() {
 	records := r.handedOver
 	r.handedOver = nil
-	go func() {
-		r.accountsMu.Lock()
-		defer r.accountsMu.Unlock()
-		records = slices.DeleteFunc(records, func(record accountRecord) bool {
-			_, ok := r.account(record.ID)
-			return !ok
-		})
-		r.share(records)
-	}()
+	go r.shareAgain(records)
+}
+
+// shareAgain shares released accounts again from outside accountsMu: it
+// takes the lock, so the sharing cannot interleave with a removal, and skips
+// accounts removed since they were released.
+func (r *desktopRunner) shareAgain(records []accountRecord) {
+	r.accountsMu.Lock()
+	defer r.accountsMu.Unlock()
+	records = slices.DeleteFunc(records, func(record accountRecord) bool {
+		_, ok := r.account(record.ID)
+		return !ok
+	})
+	r.share(records)
 }
 
 // startPairing asks Hive for a pairing code for a new device credential and
@@ -294,7 +298,7 @@ func (r *desktopRunner) startPairing(ctx context.Context, hive, name string, acc
 	defer cancelRequest()
 	var pair beewire.Pairing
 	if err := call(request, r.client, origin, "/api/bee/pairings", "POST", "", beewire.StartPairing{Name: next.Name, CredentialHash: hex.EncodeToString(hash[:])}, &pair); err != nil {
-		r.share(handedOver)
+		r.shareAgain(handedOver)
 		return pairingStatus{}, err
 	}
 	link := pair.VerificationURI + "?code=" + url.QueryEscape(pair.UserCode)

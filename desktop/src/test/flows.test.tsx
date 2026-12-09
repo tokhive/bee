@@ -236,23 +236,23 @@ describe("the page that ends setup says what is true", () => {
   }
 
   it("sharing", async () => {
-    await finish(platform("sharing"));
+    await finish(platform("ready"));
     expect(await screen.findByRole("heading", { name: "已开始共享 Claude 账号" })).toBeInTheDocument();
   });
 
   it("an account that needs the person", async () => {
-    await finish(platform("action", "claude_authorization_rejected"));
+    await finish(platform("rejected", "claude_authorization_rejected"));
     expect(await screen.findByRole("heading", { name: "已添加 Claude 账号，但需要你处理" })).toBeInTheDocument();
   });
 
   it("an account that cannot take work for now", async () => {
-    await finish(platform("waiting", "quota_exhausted"));
+    await finish(platform("exhausted", "quota_exhausted"));
     expect(await screen.findByRole("heading", { name: "已添加 Claude 账号" })).toBeInTheDocument();
   });
 });
 
 describe("adding an account", () => {
-  const onlyCodex = () => snapshot({ overview: overview({ accounts: [codex] }), platforms: { openai: platform("sharing") } });
+  const onlyCodex = () => snapshot({ overview: overview({ accounts: [codex] }), platforms: { openai: platform("ready") } });
 
   /** Opens the add dialog from the shared accounts page and picks a provider. */
   async function pick(name: RegExp) {
@@ -278,7 +278,7 @@ describe("adding an account", () => {
   });
 
   it("no sign-in here: the browser comes first, and the local one can be checked again", async () => {
-    const shell = show(snapshot({ overview: overview({ accounts: [claude] }), platforms: { claude: platform("sharing") } }));
+    const shell = show(snapshot({ overview: overview({ accounts: [claude] }), platforms: { claude: platform("ready") } }));
     shell.answer(() => ({ platform: "openai", available: false, problem: { code: "BEE-SETUP-CODEX-NOT-FOUND", message: "" } }));
     await pick(/^OpenAI/);
     expect(await screen.findByText(/没有检测到 Codex 的登录。在终端运行 codex login 登录后，可以重新检测。/)).toBeInTheDocument();
@@ -334,7 +334,7 @@ describe("adding an account", () => {
   });
 
   it("importing a file is folded away, warns, and an invalid file says what is wrong", async () => {
-    const shell = show(snapshot({ overview: overview({ accounts: [claude] }), platforms: { claude: platform("sharing") } }));
+    const shell = show(snapshot({ overview: overview({ accounts: [claude] }), platforms: { claude: platform("ready") } }));
     vi.mocked(shell.pickFile).mockResolvedValue("/home/a/config.toml");
     shell.answer((method) => (method === "POST" ? refuse(422, "import_invalid") : { available: false }));
     await pick(/^OpenAI/);
@@ -354,13 +354,13 @@ describe("adding an account", () => {
     expect(await screen.findByText("将导入 auth.json")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "导入并开始共享" }));
     expect(shell.calls.at(-1)).toEqual({ method: "POST", path: "/v1/accounts", body: { platform: "openai", source: "import", file: "/home/a/.codex/auth.json" } });
-    act(() => shell.push(snapshot({ platforms: { claude: platform("sharing") } })));
+    act(() => shell.push(snapshot({ platforms: { claude: platform("ready") } })));
     expect(await screen.findByRole("heading", { name: "1 个共享中，1 个正在同步" })).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("importing again removes the old account first", async () => {
-    const shell = show(snapshot({ platforms: { claude: platform("sharing"), openai: platform("action", "codex_authorization_rejected") } }));
+    const shell = show(snapshot({ platforms: { claude: platform("ready"), openai: platform("rejected", "codex_authorization_rejected") } }));
     vi.mocked(shell.pickFile).mockResolvedValue("/home/a/auth.json");
     shell.answer(() => ({}));
     await openAccounts();

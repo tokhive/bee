@@ -54,6 +54,47 @@ fn say(language: &str, zh: &str, en: &str) -> String {
     if language == "en" { en } else { zh }.to_string()
 }
 
+/// A platform's status, as `bee status`, Hive's device page and
+/// docs.tokhive.ai/provider/account-status name it: Bee's own, or one read
+/// from the coarser conclusion a Bee that predates it gives.
+pub fn status_id(platform: &Value) -> &str {
+    if let Some(id) = platform["status"]["id"].as_str() {
+        return id;
+    }
+    let reason = platform["sharing"]["reason"].as_str().unwrap_or("");
+    match platform["sharing"]["state"].as_str().unwrap_or("syncing") {
+        "sharing" => "ready",
+        "paused" => "paused",
+        "offline" => "offline",
+        "restricted" if reason == "banned" => "suspended",
+        "restricted" => "pending",
+        "waiting" => match reason {
+            "quota_exhausted" => "exhausted",
+            "rate_limited" => "throttled",
+            "concurrency_full" => "busy",
+            "device_draining" => "replacing",
+            "market_not_open" => "pending",
+            _ => "blocked",
+        },
+        "action" if reason.ends_with("_authorization_rejected") => "rejected",
+        "action" if reason.ends_with("_confirmation_required") => "unconfirmed",
+        "action" if reason.ends_with("_account_in_use") => "claimed",
+        "action" if reason == "model_unavailable" => "unsupported",
+        "action" => "expired",
+        _ => "syncing",
+    }
+}
+
+/// Whether an account in this status takes work.
+pub fn taking(status: &str) -> bool {
+    matches!(status, "ready" | "busy")
+}
+
+/// Whether the person must fix an account in this status, as the app marks it.
+pub fn needs_person(status: &str) -> bool {
+    matches!(status, "offline" | "expired" | "rejected" | "unconfirmed" | "claimed" | "unverified" | "unsupported" | "suspended")
+}
+
 /// Decides the tray icon and the one line its menu shows.
 pub fn summarise(service: ServiceState, overview: Option<&Value>, platforms: &BTreeMap<String, Value>, language: &str) -> (TrayState, String) {
     match service {
@@ -73,31 +114,32 @@ pub fn summarise(service: ServiceState, overview: Option<&Value>, platforms: &BT
     if overview["connection"].as_str() != Some("connected") {
         return (TrayState::Off, say(language, "正在连接 TokHive…", "Connecting to TokHive…"));
     }
-    let states: Vec<&str> = platforms.values().map(|p| p["sharing"]["state"].as_str().unwrap_or("syncing")).collect();
+    let states: Vec<&str> = platforms.values().map(status_id).collect();
     let accounts = overview["accounts"].as_array().map(|a| a.len()).unwrap_or(states.len());
     if accounts == 0 {
         return (TrayState::Good, say(language, "还没有添加 AI 账号", "No AI accounts yet"));
     }
-    let count = |want: &[&str]| states.iter().filter(|s| want.contains(s)).count();
-    let attention = count(&["action", "restricted"]);
+    let count = |test: fn(&str) -> bool| states.iter().filter(|s| test(s)).count();
+    let attention = count(needs_person);
     if attention > 0 {
         return (TrayState::Attention, if language == "en" { if attention == 1 { "1 account needs your attention".into() } else { format!("{attention} accounts need your attention") } } else { format!("{attention} 个账号需要你处理") });
     }
-    if !states.is_empty() && count(&["paused"]) == states.len() {
+    let paused = count(|s| s == "paused");
+    if !states.is_empty() && paused == states.len() {
         return (TrayState::Paused, say(language, "所有共享已暂停", "All sharing is paused"));
     }
-    let sharing = count(&["sharing"]);
+    let sharing = count(taking);
     if sharing == states.len() {
         return (TrayState::Good, if language == "en" { format!("{sharing} sharing") } else { format!("{sharing} 个账号共享中") });
     }
+    let syncing = count(|s| s == "syncing");
     let mut parts = Vec::new();
-    for (zh, en, want) in [
-        ("共享中", "sharing", &["sharing"][..]),
-        ("正在同步", "syncing", &["syncing"][..]),
-        ("暂时不能接单", "temporarily unavailable", &["waiting", "offline"][..]),
-        ("已暂停", "paused", &["paused"][..]),
+    for (zh, en, n) in [
+        ("共享中", "sharing", sharing),
+        ("正在同步", "syncing", syncing),
+        ("暂时不能接单", "temporarily unavailable", states.len() - sharing - syncing - paused),
+        ("已暂停", "paused", paused),
     ] {
-        let n = count(want);
         if n > 0 {
             parts.push(if language == "en" { format!("{n} {en}") } else { format!("{n} 个{zh}") });
         }
@@ -111,7 +153,7 @@ mod tests {
     use serde_json::json;
 
     fn platforms(states: &[&str]) -> BTreeMap<String, Value> {
-        states.iter().enumerate().map(|(i, s)| (format!("p{i}"), json!({"sharing": {"state": s}}))).collect()
+        states.iter().enumerate().map(|(i, s)| (format!("p{i}"), json!({"status": {"id": s}}))).collect()
     }
 
     fn paired(accounts: usize) -> Value {
@@ -129,11 +171,11 @@ mod tests {
     #[test]
     fn accounts_decide_once_connected() {
         let cases: [(&[&str], TrayState, &str); 5] = [
-            (&["sharing", "sharing"], TrayState::Good, "2 个账号共享中"),
-            (&["sharing", "action"], TrayState::Attention, "1 个账号需要你处理"),
+            (&["ready", "busy"], TrayState::Good, "2 个账号共享中"),
+            (&["ready", "expired"], TrayState::Attention, "1 个账号需要你处理"),
             (&["paused", "paused"], TrayState::Paused, "所有共享已暂停"),
-            (&["sharing", "waiting"], TrayState::Good, "1 个共享中，1 个暂时不能接单"),
-            (&["restricted"], TrayState::Attention, "1 个账号需要你处理"),
+            (&["ready", "exhausted"], TrayState::Good, "1 个共享中，1 个暂时不能接单"),
+            (&["suspended"], TrayState::Attention, "1 个账号需要你处理"),
         ];
         for (states, tray, summary) in cases {
             let got = summarise(ServiceState::Running, Some(&paired(states.len())), &platforms(states), "zh");
@@ -151,15 +193,15 @@ mod english {
     #[test]
     fn the_tray_speaks_the_chosen_language() {
         let platforms = |states: &[&str]| -> BTreeMap<String, Value> {
-            states.iter().enumerate().map(|(i, s)| (format!("p{i}"), json!({"sharing": {"state": s}}))).collect()
+            states.iter().enumerate().map(|(i, s)| (format!("p{i}"), json!({"status": {"id": s}}))).collect()
         };
         let paired = |n: usize| json!({"binding": "paired", "connection": "connected", "accounts": vec![json!({}); n]});
         let cases: [(&[&str], &str); 5] = [
-            (&["sharing", "sharing"], "2 sharing"),
-            (&["sharing", "action"], "1 account needs your attention"),
-            (&["action", "restricted"], "2 accounts need your attention"),
+            (&["ready", "ready"], "2 sharing"),
+            (&["ready", "rejected"], "1 account needs your attention"),
+            (&["unconfirmed", "suspended"], "2 accounts need your attention"),
             (&["paused", "paused"], "All sharing is paused"),
-            (&["sharing", "waiting"], "1 sharing, 1 temporarily unavailable"),
+            (&["ready", "throttled"], "1 sharing, 1 temporarily unavailable"),
         ];
         for (states, want) in cases {
             let got = summarise(ServiceState::Running, Some(&paired(states.len())), &platforms(states), "en");

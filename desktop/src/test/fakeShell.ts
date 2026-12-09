@@ -4,7 +4,8 @@
 // changes: curl --unix-socket <dir>/control/bee.sock http://bee/v1/explanations).
 import { vi } from "vitest";
 import type { Earnings, StatsAnswer, Tokens } from "../lib/stats";
-import { BeeError, type Account, type LogTail, type MenuAction, type Network, type Overview, type PlatformState, type Review, type Settings, type Shell, type SharingState, type Snapshot, type UpdateState } from "../lib/bee";
+import { BeeError, type Account, type LogTail, type MenuAction, type Network, type Overview, type PlatformState, type Review, type Settings, type Shell, type SharingState, type Snapshot, type StatusId, type UpdateState } from "../lib/bee";
+import { statusKinds } from "../lib/model";
 import catalog from "./explanations.json";
 
 export const claude: Account = {
@@ -54,16 +55,19 @@ export function overview(change: Partial<Overview> = {}): Overview {
 
 const hour = 3600 * 1000;
 
-export function platform(state: SharingState, reason?: string, change: Partial<PlatformState["capabilities"]> = {}, paused = state === "paused"): PlatformState {
+/** A platform in status `id`, as Bee gives it, decided by `reason`. */
+export function platform(id: StatusId, reason?: string, change: Partial<PlatformState["capabilities"]> = {}, paused = id === "paused"): PlatformState {
   const reset = (h: number) => new Date(Date.now() + h * hour).toISOString();
+  const { severity, admin } = statusKinds[id];
   return {
-    sharing: { state, reason },
-    supply: { platform: "claude", paused, ready: state === "sharing", reasons: reason ? [reason] : [] },
+    status: { id, label: id, severity, admin, summary: "", reason },
+    sharing: { state: legacySharing[id], reason },
+    supply: { platform: "claude", paused, ready: id === "ready", reasons: reason ? [reason] : [] },
     capabilities: {
-      status: state === "syncing" ? "unknown" : "ready",
+      status: id === "syncing" ? "unknown" : "ready",
       observed_at: new Date().toISOString(),
       windows:
-        state === "syncing"
+        id === "syncing"
           ? []
           : [
               { seconds: 18000, used_percent: 42, reset_at: reset(2) },
@@ -74,11 +78,32 @@ export function platform(state: SharingState, reason?: string, change: Partial<P
   };
 }
 
+/** The older conclusion a Bee gives beside each status. */
+const legacySharing: Record<StatusId, SharingState> = {
+  ready: "sharing",
+  busy: "waiting",
+  exhausted: "waiting",
+  throttled: "waiting",
+  syncing: "syncing",
+  paused: "paused",
+  offline: "offline",
+  replacing: "waiting",
+  expired: "action",
+  rejected: "action",
+  unconfirmed: "action",
+  claimed: "action",
+  unverified: "action",
+  unsupported: "action",
+  pending: "restricted",
+  suspended: "restricted",
+  blocked: "waiting",
+};
+
 export function snapshot(change: Partial<Snapshot> = {}): Snapshot {
   return {
     service: "running",
     overview: overview(),
-    platforms: { claude: platform("sharing"), openai: platform("sharing") },
+    platforms: { claude: platform("ready"), openai: platform("ready") },
     tray: "good",
     summary: "",
     ...change,

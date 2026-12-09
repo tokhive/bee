@@ -1,6 +1,9 @@
 // The window's words in Chinese and English. Reasons and errors come from
 // Bee's /v1/explanations; everything else is here.
-import type { Language, PlatformId } from "./bee";
+import type { Language, PlatformId, StatusId } from "./bee";
+
+/** What Google asked of an account's owner, as the app words it. */
+export type NoticeKind = "validation_required" | "terms_of_service" | "other";
 
 type Platform = { group: string; name: string; cli: string; file: string; login: string; plans: string };
 
@@ -211,15 +214,26 @@ const zh = {
       failed: "释放失败",
     },
   },
+  // The statuses of docs.tokhive.ai/provider/account-status, as `bee status` and Hive's device page show them.
   status: {
-    sharing: "共享中",
+    ready: "可接单",
+    busy: "满负荷",
+    exhausted: "额度用完",
+    throttled: "被限流",
     syncing: "正在同步",
     paused: "已暂停",
-    waiting: "暂时不能接单",
-    action: "需要你处理",
-    restricted: "平台限制",
-    offline: "暂时不能接单",
-  },
+    offline: "离线",
+    replacing: "正在换绑",
+    expired: "登录失效",
+    rejected: "授权被拒",
+    unconfirmed: "待确认账号",
+    claimed: "已被占用",
+    unverified: "需要验证",
+    unsupported: "套餐不支持",
+    pending: "等待开通",
+    suspended: "已停用",
+    blocked: "无法接单",
+  } satisfies Record<StatusId, string>,
   card: {
     local: "本机登录",
     import: "导入文件",
@@ -260,7 +274,28 @@ const zh = {
     stillMissing: "仍然无法读取登录，请确认已在官方客户端重新登录。",
     recheckOk: "已检测到登录，正在恢复共享",
     quotaOut: (window: string, reset: string) => `${window.replace(/^每周/, "本周")}额度已用完，${reset} 重置后自动恢复共享。`,
-    stuck: "同步时间比平时长。请保持 Bee 运行；如果一直这样，请导出诊断报告并联系 TokHive 客服。",
+    stuck: "同步已超过 10 分钟。请重新登录这个账号；如果还是这样，请导出诊断报告并联系 TokHive 客服。",
+    docs: "查看状态说明",
+    blocked: "这个版本的 Bee 还不认识 TokHive 给的原因，请更新 Bee。",
+    unverified: {
+      validation_required: "Google 要求先验证这个账号，验证后才能继续接单。",
+      terms_of_service: "Google 已暂停这个账号的 Antigravity。",
+      other: (reason: string) => `Google 要求：${reason}。`,
+    },
+    // What to do, with Google's link and without one.
+    unverifiedFix: {
+      validation_required: ["用这个 Google 账号打开验证链接，完成 Google 的检查。", "在浏览器里登录这个 Google 账号，完成 Google 要求的检查。"],
+      terms_of_service: ["打开申诉链接，按 Google 的流程申诉。Google 解除暂停前，这个账号不能共享。", "在浏览器里登录这个 Google 账号，按 Google 提供的流程申诉。Google 解除暂停前，这个账号不能共享。"],
+      other: ["打开 Google 给的链接，按要求操作。", "在浏览器里登录这个 Google 账号，按 Google 的要求操作。"],
+    } as Record<NoticeKind, [linked: string, unlinked: string]>,
+    unverifiedLink: { validation_required: "打开验证链接", terms_of_service: "打开申诉链接", other: "打开链接" } as Record<NoticeKind, string>,
+    // The fix, then what to do if Google signed the account out.
+    withSignedOut: (fix: string) => `${fix}如果 Google 让你退出了登录，之后点“重新授权”。`,
+    noticeBehind: {
+      validation_required: "Google 还要求验证这个账号。",
+      terms_of_service: "Google 还暂停了这个账号的 Antigravity。",
+      other: (reason: string) => `Google 还要求：${reason}。`,
+    },
     exportDiagnostics: "导出诊断报告",
     details: "技术详情",
     failed: (what: string, why: string) => `${what}：${why}`,
@@ -762,13 +797,23 @@ const en: Messages = {
     },
   },
   status: {
-    sharing: "Sharing",
+    ready: "Ready",
+    busy: "Busy",
+    exhausted: "Exhausted",
+    throttled: "Throttled",
     syncing: "Syncing",
     paused: "Paused",
-    waiting: "Temporarily unavailable",
-    action: "Needs your attention",
-    restricted: "Restricted",
-    offline: "Temporarily unavailable",
+    offline: "Offline",
+    replacing: "Replacing",
+    expired: "Expired",
+    rejected: "Rejected",
+    unconfirmed: "Unconfirmed",
+    claimed: "Claimed",
+    unverified: "Unverified",
+    unsupported: "Unsupported",
+    pending: "Pending",
+    suspended: "Suspended",
+    blocked: "Blocked",
   },
   card: {
     local: "Signed in here",
@@ -810,7 +855,29 @@ const en: Messages = {
     stillMissing: "Still cannot read the sign-in. Make sure you signed in again in the official app.",
     recheckOk: "Sign-in found, resuming sharing",
     quotaOut: (window: string, reset: string) => `The ${window.toLowerCase()} quota is used up. Sharing resumes when it resets ${reset}.`,
-    stuck: "Syncing is taking longer than usual. Keep Bee running; if it stays like this, export a diagnostic report and contact TokHive support.",
+    stuck: "Syncing has taken over 10 minutes. Sign in to this account again; if it stays like this, export a diagnostic report and contact TokHive support.",
+    docs: "About this status",
+    blocked: "This version of Bee doesn't know the reason TokHive gave yet. Update Bee.",
+    unverified: {
+      validation_required: "Google asks you to verify this account before it serves again.",
+      terms_of_service: "Google has suspended Antigravity for this account.",
+      other: (reason: string) => `Google asked: ${reason}.`,
+    },
+    unverifiedFix: {
+      validation_required: ["Open the verification link while signed in to that Google account and complete Google's check.", "Sign in to that Google account in a browser and complete the check Google asks for."],
+      terms_of_service: [
+        "Open the appeal link and follow Google's appeal. Until Google lifts the suspension, the account can't share.",
+        "Sign in to that Google account in a browser and follow the appeal Google offers. Until Google lifts the suspension, the account can't share.",
+      ],
+      other: ["Open the link Google gave and do what it asks.", "Sign in to that Google account in a browser and do what Google asks."],
+    },
+    unverifiedLink: { validation_required: "Open verification link", terms_of_service: "Open appeal link", other: "Open link" },
+    withSignedOut: (fix: string) => `${fix} If Google signed you out, choose Sign in again afterwards.`,
+    noticeBehind: {
+      validation_required: "Google also asks you to verify this account.",
+      terms_of_service: "Google has also suspended Antigravity for this account.",
+      other: (reason: string) => `Google also asked: ${reason}.`,
+    },
     exportDiagnostics: "Export diagnostic report",
     details: "Technical details",
     failed: (what: string, why: string) => `${what}: ${why}`,

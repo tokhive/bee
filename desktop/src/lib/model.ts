@@ -1,5 +1,5 @@
 // What the window shows, derived from the shell's snapshot.
-import type { Account, Overview, PlatformId, QuotaWindow, SharingState, Snapshot } from "./bee";
+import type { Account, Overview, PlatformId, PlatformState, QuotaWindow, Severity, StatusId, Snapshot } from "./bee";
 import type { Messages } from "./i18n";
 
 /** Platforms in the order the window lists them. */
@@ -53,39 +53,123 @@ export function accountsOf(overview: Overview | null): Account[] {
     .map((s) => ({ id: "", platform: s.platform, source: "local" as const }));
 }
 
-/** An account's conclusion, or null while a global issue hides it. */
-export type CardStatus = { state: SharingState; reason?: string; stuck?: boolean };
+/** Where docs.tokhive.ai explains each status; a status's ID is its anchor. */
+export const ACCOUNT_STATUS_DOCS = "https://docs.tokhive.ai/provider/account-status";
+
+/** Each status's severity, and whether the marketplace administrator resolves it, as Bee's SupplyStatusOf gives them. */
+export const statusKinds: Record<StatusId, { severity: Severity; admin?: boolean }> = {
+  ready: { severity: "ok" },
+  busy: { severity: "ok" },
+  exhausted: { severity: "warning" },
+  throttled: { severity: "warning" },
+  syncing: { severity: "info" },
+  paused: { severity: "info" },
+  offline: { severity: "error" },
+  replacing: { severity: "info" },
+  expired: { severity: "error" },
+  rejected: { severity: "error" },
+  unconfirmed: { severity: "error" },
+  claimed: { severity: "error" },
+  unverified: { severity: "error" },
+  unsupported: { severity: "error" },
+  pending: { severity: "warning", admin: true },
+  suspended: { severity: "error", admin: true },
+  blocked: { severity: "warning" },
+};
+
+/** An account's one status, or null while a global issue hides it. */
+export type CardStatus = {
+  id: StatusId;
+  severity: Severity;
+  admin: boolean;
+  /** The reason Hive gave that decided it. */
+  reason?: string;
+  /** Where Google asked the owner to act, for an unverified account. */
+  url?: string;
+  /** When an exhausted quota resets. */
+  until?: string;
+  /** Syncing for longer than it should. */
+  stuck?: boolean;
+};
+
+/** A platform's status: Bee's own, or one read from the coarser conclusion an older Bee gives. */
+export function statusOf(platform: PlatformState | undefined): CardStatus {
+  if (!platform) return { id: "syncing", severity: "info", admin: false };
+  const given = platform.status;
+  if (given && given.id in statusKinds) {
+    return { id: given.id, severity: given.severity, admin: Boolean(given.admin), reason: given.reason, url: given.url, until: given.until };
+  }
+  const { state, reason } = platform.sharing;
+  const id = legacyStatus(state, reason ?? "");
+  return { id, severity: statusKinds[id].severity, admin: Boolean(statusKinds[id].admin), reason };
+}
+
+const legacyWaiting: Record<string, StatusId> = {
+  quota_exhausted: "exhausted",
+  rate_limited: "throttled",
+  concurrency_full: "busy",
+  device_draining: "replacing",
+  market_not_open: "pending",
+};
+
+function legacyStatus(state: string, reason: string): StatusId {
+  switch (state) {
+    case "sharing":
+      return "ready";
+    case "syncing":
+    case "paused":
+    case "offline":
+      return state;
+    case "restricted":
+      return reason === "banned" ? "suspended" : "pending";
+    case "waiting":
+      return legacyWaiting[reason] ?? "blocked";
+    case "action":
+      if (reason.endsWith("_authorization_rejected")) return "rejected";
+      if (reason.endsWith("_confirmation_required")) return "unconfirmed";
+      if (reason.endsWith("_account_in_use")) return "claimed";
+      if (reason === "model_unavailable") return "unsupported";
+      return "expired";
+  }
+  return "blocked";
+}
 
 export function cardStatus(account: Account, snapshot: Snapshot, syncingSince?: number, now = Date.now()): CardStatus | null {
   if (globalIssue(snapshot)) return null;
-  const platform = snapshot.platforms[account.platform];
   // Not read from Hive yet: a new account is syncing.
-  const status: CardStatus = platform ? { state: platform.sharing.state, reason: platform.sharing.reason } : { state: "syncing" };
-  if (status.state === "syncing" && syncingSince !== undefined && now - syncingSince > STUCK_SYNCING_MS) {
-    return { state: "action", reason: status.reason, stuck: true };
+  const status = statusOf(snapshot.platforms[account.platform]);
+  if (status.id === "syncing" && syncingSince !== undefined && now - syncingSince > STUCK_SYNCING_MS) {
+    return { ...status, stuck: true };
   }
   return status;
 }
 
-export function summaryText(states: SharingState[], t: Messages): string {
-  const n = states.length;
+/** Whether an account in this status takes work. */
+export function taking(id: StatusId | undefined): boolean {
+  return id === "ready" || id === "busy";
+}
+
+export function summaryText(statuses: CardStatus[], t: Messages): string {
+  const n = statuses.length;
   if (!n) return t.summary.none;
-  const count = (...want: SharingState[]) => states.filter((s) => want.includes(s)).length;
-  const need = count("action", "restricted");
+  const need = statuses.filter(needsPerson).length;
   if (need) return t.summary.need(need);
+  const count = (...want: StatusId[]) => statuses.filter((s) => want.includes(s.id)).length;
   if (count("paused") === n) return t.summary.allPaused;
-  if (count("sharing") === n) return n === 1 ? t.summary.oneSharing : t.summary.allSharing(n);
+  const on = count("ready", "busy");
+  if (on === n) return n === 1 ? t.summary.oneSharing : t.summary.allSharing(n);
   const parts: string[] = [];
-  if (count("sharing")) parts.push(t.summary.parts.sharing(count("sharing")));
+  if (on) parts.push(t.summary.parts.sharing(on));
   if (count("syncing")) parts.push(t.summary.parts.syncing(count("syncing")));
-  if (count("waiting", "offline")) parts.push(t.summary.parts.waiting(count("waiting", "offline")));
+  const waiting = n - on - count("syncing", "paused");
+  if (waiting) parts.push(t.summary.parts.waiting(waiting));
   if (count("paused")) parts.push(t.summary.parts.paused(count("paused")));
   return parts.join(t.summary.join);
 }
 
 /** Whether an account needs the person: it is listed first and opened. */
 export function needsPerson(status: CardStatus | null): boolean {
-  return status?.state === "action" || status?.state === "restricted";
+  return Boolean(status && (status.stuck || status.severity === "error"));
 }
 
 /** The quota window closest to running out. */
@@ -100,12 +184,9 @@ export function tightest(windows: QuotaWindow[] | null | undefined): QuotaWindow
 
 export type Tone = "good" | "warn" | "bad" | "idle";
 
-export const stateTone: Record<SharingState, Tone> = {
-  sharing: "good",
-  syncing: "idle",
-  paused: "idle",
-  waiting: "warn",
-  offline: "warn",
-  action: "bad",
-  restricted: "bad",
+export const severityTone: Record<Severity, Tone> = {
+  ok: "good",
+  info: "idle",
+  warning: "warn",
+  error: "bad",
 };

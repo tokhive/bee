@@ -34,7 +34,7 @@ describe("a Google account", () => {
     await show(
       snapshot({
         overview: overview({ accounts: [claude, codex, google] }),
-        platforms: { claude: platform("sharing"), openai: platform("sharing"), google: platform("sharing", undefined, { windows: [gemini(28), claudeGroup(71)] }) },
+        platforms: { claude: platform("ready"), openai: platform("ready"), google: platform("ready", undefined, { windows: [gemini(28), claudeGroup(71)] }) },
       }),
     );
     const row = await screen.findByRole("article", { name: /Google/ });
@@ -54,7 +54,7 @@ describe("a Google account", () => {
     const shell = await show(
       snapshot({
         overview: overview({ accounts: [claude, google] }),
-        platforms: { claude: platform("sharing"), google: platform("action", "antigravity_authorization_rejected") },
+        platforms: { claude: platform("ready"), google: platform("rejected", "antigravity_authorization_rejected") },
       }),
       (method, path) => {
         if (method === "POST" && path === "/v1/platforms/google/authorize") return pending({ account_id: "acc_google" });
@@ -86,7 +86,7 @@ describe("a Google account", () => {
     const shell = await show(
       snapshot({
         overview: overview({ accounts: [google] }),
-        platforms: { google: platform("action", "antigravity_authorization_rejected") },
+        platforms: { google: platform("rejected", "antigravity_authorization_rejected") },
       }),
       (method, path) => {
         if (method === "POST" && path === "/v1/platforms/google/authorize") return pending({ id: `auth_${++starts}` });
@@ -184,5 +184,29 @@ describe("adding a Google account", () => {
     await chooseGoogle();
     expect(await screen.findByRole("alert", {}, POLLED)).toHaveTextContent("10 分钟内没有完成授权，请重新开始。");
     expect(screen.getByRole("button", { name: "重新授权" })).toBeInTheDocument();
+  });
+
+  it("Google asks to verify: the link opens, and the status is Unverified", async () => {
+    const verified = platform("ready");
+    verified.status = { id: "unverified", label: "Unverified", severity: "error", summary: "", url: "https://accounts.google.com/verify" };
+    verified.supply.notice = { reason: "validation_required", url: "https://accounts.google.com/verify", at: new Date().toISOString() };
+    const shell = await show(snapshot({ overview: overview({ accounts: [claude, google] }), platforms: { claude: platform("ready"), google: verified } }));
+    const row = await screen.findByRole("article", { name: /Google/ });
+    expect(within(row).getByText("需要验证")).toBeInTheDocument();
+    expect(within(row).getByText("Google 要求先验证这个账号，验证后才能继续接单。")).toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "打开验证链接" }));
+    expect(shell.openUrl).toHaveBeenCalledWith("https://accounts.google.com/verify");
+    await userEvent.click(within(row).getByRole("button", { name: "查看状态说明" }));
+    expect(shell.openUrl).toHaveBeenCalledWith("https://docs.tokhive.ai/provider/account-status#unverified");
+  });
+
+  it("Google's notice still shows behind another status", async () => {
+    const throttled = platform("throttled", "rate_limited");
+    throttled.supply.notice = { reason: "terms_of_service", at: new Date().toISOString() };
+    await show(snapshot({ overview: overview({ accounts: [claude, google] }), platforms: { claude: platform("ready"), google: throttled } }));
+    const row = await screen.findByRole("article", { name: /Google/ });
+    await userEvent.click(within(row).getByRole("button", { name: "展开详情" }));
+    expect(within(row).getByText("被限流")).toBeInTheDocument();
+    expect(within(row).getByText("Google 还暂停了这个账号的 Antigravity。")).toBeInTheDocument();
   });
 });

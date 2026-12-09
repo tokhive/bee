@@ -575,18 +575,19 @@
   },
   {
    "code": "account_not_registered",
-   "category": "syncing",
+   "category": "action",
+   "action": "relogin",
    "title": {
-    "en": "Syncing",
-    "zh": "正在同步"
+    "en": "No account signed in",
+    "zh": "没有登录账号"
    },
    "cause": {
-    "en": "Bee has not registered this account with TokHive yet.",
-    "zh": "Bee 还没把这个账号登记到 TokHive。"
+    "en": "TokHive has no account from this computer for this platform.",
+    "zh": "TokHive 上没有这台电脑在这个平台的账号。"
    },
    "fix": {
-    "en": "Keep Bee running; it usually takes a few minutes.",
-    "zh": "请保持 Bee 运行，通常需要几分钟。"
+    "en": "Sign in to the account you share again. Bee registers it by itself.",
+    "zh": "请重新登录要共享的账号，Bee 会自动登记。"
    }
   },
   {
@@ -1120,7 +1121,6 @@
   {
    "code": "model_unavailable",
    "category": "action",
-   "action": "relogin",
    "title": {
     "en": "Plan not supported",
     "zh": "套餐暂不支持"

@@ -1,7 +1,7 @@
 //! The tray menu: a line on how sharing goes, one line per account with the
 //! one action that fits its state, then the app's own items.
 
-use crate::state::{Snapshot, TrayState};
+use crate::state::{needs_person, status_id, Snapshot, TrayState};
 use serde_json::Value;
 use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Wry};
@@ -92,21 +92,34 @@ fn say(language: &str, zh: &'static str, en: &'static str) -> &'static str {
     }
 }
 
-fn state_word(state: &str, language: &str) -> &'static str {
-    match state {
-        "sharing" => say(language, "共享中", "Sharing"),
+fn status_word(status: &str, language: &str) -> &'static str {
+    match status {
+        "ready" => say(language, "可接单", "Ready"),
+        "busy" => say(language, "满负荷", "Busy"),
+        "exhausted" => say(language, "额度用完", "Exhausted"),
+        "throttled" => say(language, "被限流", "Throttled"),
         "paused" => say(language, "已暂停", "Paused"),
-        "waiting" | "offline" => say(language, "暂时不能接单", "Temporarily unavailable"),
-        "action" => say(language, "需要你处理", "Needs your attention"),
-        "restricted" => say(language, "平台限制", "Restricted"),
+        "offline" => say(language, "离线", "Offline"),
+        "replacing" => say(language, "正在换绑", "Replacing"),
+        "expired" => say(language, "登录失效", "Expired"),
+        "rejected" => say(language, "授权被拒", "Rejected"),
+        "unconfirmed" => say(language, "待确认账号", "Unconfirmed"),
+        "claimed" => say(language, "已被占用", "Claimed"),
+        "unverified" => say(language, "需要验证", "Unverified"),
+        "unsupported" => say(language, "套餐不支持", "Unsupported"),
+        "pending" => say(language, "等待开通", "Pending"),
+        "suspended" => say(language, "已停用", "Suspended"),
+        "blocked" => say(language, "无法接单", "Blocked"),
         _ => say(language, "正在同步", "Syncing"),
     }
 }
 
-fn action_of(state: &str) -> Action {
-    match state {
+/// Paused resumes; what the person must fix opens the window; the rest can
+/// be paused.
+fn action_of(status: &str) -> Action {
+    match status {
         "paused" => Action::Resume,
-        "action" | "restricted" => Action::Open,
+        _ if needs_person(status) => Action::Open,
         _ => Action::Pause,
     }
 }
@@ -138,8 +151,8 @@ pub fn model(snapshot: &Snapshot, language: &str) -> Model {
     for platform in platforms {
         let name = platform_name(&platform);
         let row = if connected {
-            let state = snapshot.platforms.get(&platform).and_then(|p| p["sharing"]["state"].as_str()).unwrap_or("syncing");
-            Row { label: format!("{name} · {}", state_word(state, language)), action: Some(action_of(state)), platform }
+            let status = snapshot.platforms.get(&platform).map_or("syncing", |p| status_id(p));
+            Row { label: format!("{name} · {}", status_word(status, language)), action: Some(action_of(status)), platform }
         } else {
             Row { label: format!("{name} · {}", say(language, "未连接", "Not connected")), action: None, platform }
         };
@@ -245,7 +258,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn snapshot(overview: Value, states: &[(&str, &str)]) -> Snapshot {
-        let platforms: BTreeMap<String, Value> = states.iter().map(|(p, s)| (p.to_string(), json!({"sharing": {"state": s}}))).collect();
+        let platforms: BTreeMap<String, Value> = states.iter().map(|(p, s)| (p.to_string(), json!({"status": {"id": s}}))).collect();
         Snapshot::new(ServiceState::Running, Some(overview), platforms)
     }
 
@@ -255,16 +268,26 @@ mod tests {
 
     #[test]
     fn each_account_offers_the_action_its_state_needs() {
-        let got = model(&snapshot(desktop(&["google", "claude", "openai"]), &[("claude", "sharing"), ("openai", "paused"), ("google", "action")]), "zh");
+        let got = model(&snapshot(desktop(&["google", "claude", "openai"]), &[("claude", "ready"), ("openai", "paused"), ("google", "rejected")]), "zh");
         let rows: Vec<(&str, Option<Action>)> = got.rows.iter().map(|r| (r.label.as_str(), r.action)).collect();
-        assert_eq!(rows, vec![("OpenAI · 已暂停", Some(Action::Resume)), ("Claude · 共享中", Some(Action::Pause)), ("Google · 需要你处理", Some(Action::Open))]);
+        assert_eq!(rows, vec![("OpenAI · 已暂停", Some(Action::Resume)), ("Claude · 可接单", Some(Action::Pause)), ("Google · 授权被拒", Some(Action::Open))]);
         assert!(!got.add);
         // A platform Hive has not answered for yet is syncing, and can be paused.
         let syncing = model(&snapshot(desktop(&["claude"]), &[]), "en");
         assert_eq!(syncing.rows[0].label, "Claude · Syncing");
         assert_eq!(syncing.rows[0].action, Some(Action::Pause));
-        assert_eq!(model(&snapshot(desktop(&["claude"]), &[("claude", "waiting")]), "zh").rows[0].action, Some(Action::Pause));
-        assert_eq!(model(&snapshot(desktop(&["claude"]), &[("claude", "restricted")]), "zh").rows[0].action, Some(Action::Open));
+        assert_eq!(model(&snapshot(desktop(&["claude"]), &[("claude", "exhausted")]), "zh").rows[0].action, Some(Action::Pause));
+        assert_eq!(model(&snapshot(desktop(&["claude"]), &[("claude", "suspended")]), "zh").rows[0].action, Some(Action::Open));
+    }
+
+    #[test]
+    fn a_bee_without_a_status_is_read_from_its_sharing_conclusion() {
+        let read = |sharing: Value| status_id(&json!({ "sharing": sharing })).to_string();
+        assert_eq!(read(json!({"state": "sharing"})), "ready");
+        assert_eq!(read(json!({"state": "waiting", "reason": "quota_exhausted"})), "exhausted");
+        assert_eq!(read(json!({"state": "action", "reason": "claude_confirmation_required"})), "unconfirmed");
+        assert_eq!(read(json!({"state": "restricted", "reason": "banned"})), "suspended");
+        assert_eq!(status_id(&json!({"status": {"id": "busy"}, "sharing": {"state": "waiting"}})), "busy");
     }
 
     #[test]
@@ -282,7 +305,7 @@ mod tests {
     #[test]
     fn a_bee_run_from_the_command_line_lists_its_sources() {
         let cli = json!({"mode": "cli", "binding": "paired", "connection": "connected", "sources": [{"name": "claude", "platform": "claude"}, {"name": "x"}]});
-        let got = model(&snapshot(cli, &[("claude", "sharing")]), "zh");
+        let got = model(&snapshot(cli, &[("claude", "ready")]), "zh");
         assert_eq!(got.rows.len(), 1);
         assert_eq!(got.rows[0].action, Some(Action::Pause));
         let none = json!({"mode": "cli", "binding": "paired", "connection": "connected", "sources": []});
@@ -291,12 +314,12 @@ mod tests {
 
     #[test]
     fn a_change_of_words_keeps_the_menu_and_a_change_of_actions_rebuilds_it() {
-        let sharing = model(&snapshot(desktop(&["claude"]), &[("claude", "sharing")]), "zh");
-        let waiting = model(&snapshot(desktop(&["claude"]), &[("claude", "waiting")]), "zh");
+        let sharing = model(&snapshot(desktop(&["claude"]), &[("claude", "ready")]), "zh");
+        let waiting = model(&snapshot(desktop(&["claude"]), &[("claude", "exhausted")]), "zh");
         let paused = model(&snapshot(desktop(&["claude"]), &[("claude", "paused")]), "zh");
         assert_eq!(shape(&sharing), shape(&waiting));
         assert_ne!(shape(&sharing), shape(&paused));
-        assert_ne!(shape(&sharing), shape(&model(&snapshot(desktop(&["claude"]), &[("claude", "sharing")]), "en")));
+        assert_ne!(shape(&sharing), shape(&model(&snapshot(desktop(&["claude"]), &[("claude", "ready")]), "en")));
     }
 
     #[test]

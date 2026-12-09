@@ -197,7 +197,12 @@ imported), `switched` (the official client changed accounts), `inuse`,
 `restricted`, `opfail` (pause, resume, remove and switch fail; switching
 TokHive account cannot release the accounts), `orphan` (TokHive holds an
 OpenAI account this computer has no sign-in for), `reconnect`,
-`replaced`, `invalid` and `cli` (a Bee run from the command line). PR review
+`replaced`, `invalid` and `cli` (a Bee run from the command line). Each
+account shows the status `bee status` and docs.tokhive.ai/provider/account-status
+give it; besides the ones above, `busy`, `throttled`, `unsupported`, `pending`,
+`replacing`, `blocked` (a reason this Bee does not know), `unverified` and
+`appeal` (Google asks to verify the account, or has suspended it) show the
+rest. PR review
 is off with Claude Code ready in every scenario; `review` turns it on with a
 review in progress, `reviewblocked` with Claude Code refused by a setting and
 `reviewpaused` held back by Claude's usage limit (`opfail` also makes the

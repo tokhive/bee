@@ -31,6 +31,7 @@ import (
 	"time"
 
 	bee "github.com/tokhive/bee/agent"
+	"github.com/tokhive/bee/beewire"
 )
 
 type device struct {
@@ -90,15 +91,18 @@ type window struct {
 }
 
 type platformState struct {
+	// Status is what a real Bee gives: beewire.SupplyStatusOf over the supply.
+	Status  beewire.SupplyStatus `json:"status"`
 	Sharing struct {
 		State  string `json:"state"`
 		Reason string `json:"reason,omitempty"`
 	} `json:"sharing"`
 	Supply struct {
-		Platform string   `json:"platform"`
-		Paused   bool     `json:"paused"`
-		Ready    bool     `json:"ready"`
-		Reasons  []string `json:"reasons"`
+		Platform string                `json:"platform"`
+		Paused   bool                  `json:"paused"`
+		Ready    bool                  `json:"ready"`
+		Reasons  []string              `json:"reasons"`
+		Notice   *beewire.SupplyNotice `json:"notice,omitempty"`
 	} `json:"supply"`
 	Capabilities struct {
 		Status     string    `json:"status"`
@@ -151,7 +155,9 @@ type world struct {
 	// this computer has no sign-in for.
 	hiveOnly []hiveAccount
 	// state maps a platform to its sharing state and reason.
-	state  map[string][2]string
+	state map[string][2]string
+	// notice maps a platform to what the upstream asked of its owner.
+	notice map[string]*beewire.SupplyNotice
 	paused map[string]bool
 	quota  map[string][]window
 	// review is GET /v1/review for a paired Bee.
@@ -212,6 +218,7 @@ func baseWorld() world {
 			{ID: "acc_google0001", Platform: "google", Source: "oauth", Email: "g.zhao@gmail.com", Plan: "pro", Fingerprint: "c41e9b72" + strings.Repeat("0", 56), AddedAt: added.Add(72 * time.Hour)},
 		},
 		state:  map[string][2]string{"claude": {"sharing", ""}, "openai": {"sharing", ""}, "google": {"sharing", ""}},
+		notice: map[string]*beewire.SupplyNotice{},
 		paused: map[string]bool{},
 		quota: map[string][]window{
 			"claude": {{Seconds: 18000, UsedPercent: percent(42), ResetAt: now.Add(2 * time.Hour)}, {Seconds: 604800, UsedPercent: percent(18), ResetAt: now.Add(72 * time.Hour)}, {Scope: "opus", Seconds: 604800, UsedPercent: percent(33), ResetAt: now.Add(72 * time.Hour)}},
@@ -269,6 +276,19 @@ var scenarios = map[string]func(*world){
 		w.state["openai"] = [2]string{"action", "codex_authorization_rejected"}
 	},
 	"restricted": func(w *world) { w.state["openai"] = [2]string{"restricted", "banned"} },
+	// The other statuses of docs.tokhive.ai/provider/account-status.
+	"busy":        func(w *world) { w.state["claude"] = [2]string{"waiting", "concurrency_full"} },
+	"throttled":   func(w *world) { w.state["claude"] = [2]string{"waiting", "rate_limited"} },
+	"unsupported": func(w *world) { w.state["openai"] = [2]string{"action", "model_unavailable"} },
+	"pending":     func(w *world) { w.state["openai"] = [2]string{"restricted", "plan_not_configured"} },
+	"replacing":   func(w *world) { w.state["claude"] = [2]string{"waiting", "device_draining"} },
+	"blocked":     func(w *world) { w.state["claude"] = [2]string{"waiting", "something_new"} },
+	"unverified": func(w *world) {
+		w.notice["google"] = &beewire.SupplyNotice{Reason: "validation_required", URL: "https://accounts.google.com/signin/continue", At: time.Now().UTC()}
+	},
+	"appeal": func(w *world) {
+		w.notice["google"] = &beewire.SupplyNotice{Reason: "terms_of_service", URL: "https://support.google.com/accounts", At: time.Now().UTC()}
+	},
 	"reconnect": func(w *world) {
 		w.connection, w.problem, w.stats = "connecting", &problem{"BEE-HIVE-UNREACHABLE", "Bee cannot connect to Hive"}, "stale"
 	},
@@ -419,6 +439,13 @@ func (m *mock) platform(name string) (platformState, bool) {
 	if state[0] == "syncing" {
 		p.Capabilities.Status, p.Capabilities.Windows = "unknown", []window{}
 	}
+	p.Supply.Notice = m.w.notice[name]
+	supply := beewire.PlatformSupply{Platform: name, Paused: p.Supply.Paused, Ready: p.Supply.Ready, Reasons: p.Supply.Reasons, Notice: p.Supply.Notice}
+	var windows []beewire.QuotaWindow
+	for _, w := range p.Capabilities.Windows {
+		windows = append(windows, beewire.QuotaWindow(w))
+	}
+	p.Status = beewire.SupplyStatusOf(supply, windows, time.Now())
 	return p, true
 }
 

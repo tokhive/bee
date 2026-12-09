@@ -35,7 +35,7 @@ func (h *officialHive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.registered = append(h.registered, input)
 		w.WriteHeader(http.StatusCreated)
 		io.WriteString(w, `{"status":"registered"}`)
-	case "/api/bee/openai-api/status", "/api/bee/claude-api/status", "/api/bee/gemini-api/status", "/api/bee/vertex-api/status":
+	case "/api/bee/openai-api/status", "/api/bee/claude-api/status", "/api/bee/gemini-api/status", "/api/bee/vertex-api/status", "/api/bee/zhipu-api/status", "/api/bee/zhipu-coding/status":
 		var input beewire.OfficialAPIStatus
 		json.NewDecoder(r.Body).Decode(&input)
 		h.reports[r.URL.Path] = append(h.reports[r.URL.Path], input)
@@ -383,5 +383,89 @@ func TestVertexAPIProjectValidation(t *testing.T) {
 	}
 	if (beewire.OfficialAPIKey{KeyFingerprint: fingerprint("k"), Project: "a/b"}).Valid() {
 		t.Fatal("a registration with an unsafe project is valid")
+	}
+}
+
+// Zhipu bills by the key, so the two kinds are two sources: each registers
+// as a vendor key of its own mode and reports to its own status, and both
+// list models from the same endpoint with a bearer token.
+func TestZhipuSynchronization(t *testing.T) {
+	inbox, err := tee.GenerateInboxKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hive := &officialHive{inbox: inbox.Public(), reports: map[string][]beewire.OfficialAPIStatus{}}
+	server := httptest.NewServer(hive)
+	defer server.Close()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		if r.URL.Path != "/api/paas/v4/models" || auth != "Bearer zhipu-payg.key" && auth != "Bearer zhipu-coding.key" {
+			w.WriteHeader(http.StatusUnauthorized)
+			io.WriteString(w, `{"error":{"code":"1000","message":"身份验证失败。"}}`)
+			return
+		}
+		io.WriteString(w, `{"object":"list","data":[{"id":"glm-5.4","object":"model"},{"id":"glm-5.3-flash","object":"model"},{"id":"glm-4.5","object":"model"}]}`)
+	}))
+	defer upstream.Close()
+	cfg := &egressConfig{
+		Targets:     []string{"127.0.0.1:1"},
+		ZhipuAPI:    &officialAPISource{KeyFile: writeKey(t, "zhipu-payg.key", 0600), Models: []string{"glm-5.4", "glm-4.5", "glm-9"}, LocalURL: upstream.URL},
+		ZhipuCoding: &officialAPISource{KeyFile: writeKey(t, "zhipu-coding.key", 0600), Models: []string{"glm-5.4", "glm-5.3-flash"}, LocalURL: upstream.URL},
+	}
+	cfg.ZhipuAPI.platform, cfg.ZhipuCoding.platform = &zhipuAPI, &zhipuCoding
+	for _, source := range cfg.officialAPIs() {
+		if err := source.validate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := localState{Hive: server.URL, Credential: "device-secret", Identity: &beewire.Identity{ID: "device-1"}}
+	var out strings.Builder
+	if err := cfg.synchronizeZhipuAPI(context.Background(), state, "lease-1", &out, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.synchronizeZhipuCoding(context.Background(), state, "lease-1", &out, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(hive.registered) != 2 {
+		t.Fatalf("registered %d times", len(hive.registered))
+	}
+	for i, want := range []struct{ mode, platform, key string }{{"payg", "zhipu_api", "zhipu-payg.key"}, {"coding", "zhipu_coding", "zhipu-coding.key"}} {
+		registration := hive.registered[i]
+		vendor := registration.VendorAPI
+		if vendor == nil || registration.OpenAIAPI != nil || !vendor.Valid() || vendor.Vendor != "zhipu" || vendor.Region != "cn" || vendor.Mode != want.mode || vendor.Platform() != want.platform || vendor.KeyFingerprint != fingerprint(want.key) {
+			t.Fatalf("registration %d: %+v", i, vendor)
+		}
+		opened, provider, err := inbox.Open(registration.Envelope)
+		if err != nil || provider != beewire.ProviderID("device-1") || opened.Header != "authorization" || opened.Scheme != "Bearer" || opened.Token != want.key {
+			t.Fatalf("envelope %d does not carry the key as a bearer token: %+v %v", i, opened.Header, err)
+		}
+	}
+	payg, coding := hive.reports["/api/bee/zhipu-api/status"], hive.reports["/api/bee/zhipu-coding/status"]
+	if len(payg) != 1 || !payg[0].Ready || strings.Join(payg[0].Models, ",") != "glm-5.4,glm-4.5" {
+		t.Fatalf("pay-as-you-go report: %+v", payg)
+	}
+	if len(coding) != 1 || !coding[0].Ready || strings.Join(coding[0].Models, ",") != "glm-5.4,glm-5.3-flash" {
+		t.Fatalf("Coding Plan report: %+v", coding)
+	}
+	if !strings.Contains(out.String(), "Zhipu API key synchronized") || !strings.Contains(out.String(), "Zhipu Coding Plan key synchronized") {
+		t.Fatalf("messages: %s", out.String())
+	}
+}
+
+func TestZhipuConfigNeedsItsTarget(t *testing.T) {
+	cfg := &egressConfig{Targets: []string{"api.openai.com:443"}, ZhipuCoding: &officialAPISource{KeyFile: writeKey(t, "zhipu-coding.key", 0600), Models: []string{"glm-5.4"}}}
+	if err := cfg.validate(); err == nil || !strings.Contains(err.Error(), "open.bigmodel.cn:443") {
+		t.Fatalf("missing target accepted: %v", err)
+	}
+	cfg.Targets = []string{"open.bigmodel.cn:443"}
+	if err := cfg.validate(); err != nil {
+		t.Fatalf("Zhipu configuration rejected: %v", err)
+	}
+	if cfg.ZhipuCoding.spec() != &zhipuCoding {
+		t.Fatal("zhipu_coding is not treated as a Coding Plan key")
+	}
+	project := &egressConfig{Targets: []string{"open.bigmodel.cn:443"}, ZhipuAPI: &officialAPISource{KeyFile: cfg.ZhipuCoding.KeyFile, Models: []string{"glm-5.4"}, Project: "p"}}
+	if err := project.validate(); err == nil || !strings.Contains(err.Error(), "BEE-CONFIG-ZHIPU-API") {
+		t.Fatalf("a Zhipu key with a project accepted: %v", err)
 	}
 }

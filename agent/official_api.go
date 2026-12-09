@@ -105,7 +105,32 @@ var (
 		},
 		register: func(r *beewire.CredentialRegistration, k *beewire.OfficialAPIKey) { r.VertexAPI = k },
 	}
+	// zhipuAPI and zhipuCoding are Zhipu keys from its mainland site (Hive
+	// ADR 0059): a standard pay-as-you-go key, and a Coding Plan key. Zhipu
+	// bills by the key, whichever endpoint it calls, so which of the two a
+	// key is is the Provider's choice of where to put it.
+	zhipuAPI    = zhipuKey("zhipu_api", "Zhipu API", "BEE-CONFIG-ZHIPU-API", "/api/bee/zhipu-api/status", beewire.VendorModePAYG)
+	zhipuCoding = zhipuKey("zhipu_coding", "Zhipu Coding Plan", "BEE-CONFIG-ZHIPU-CODING", "/api/bee/zhipu-coding/status", beewire.VendorModeCoding)
 )
+
+// zhipuKey is a Zhipu key of either mode. Zhipu takes both as a bearer token
+// on every endpoint, and lists the same models for both, a Coding Plan's
+// included.
+func zhipuKey(name, label, code, statusPath, mode string) officialAPIPlatform {
+	return officialAPIPlatform{
+		name: name, label: label, code: code,
+		target: "open.bigmodel.cn:443", origin: "https://open.bigmodel.cn", statusPath: statusPath,
+		secret: func(key string) tee.Secret { return tee.Secret{Header: "authorization", Scheme: "Bearer", Token: key} },
+		listing: func(req *http.Request, key string) {
+			req.Header.Set("Authorization", "Bearer "+key)
+		},
+		page: func(origin, _ string) string { return origin + "/api/paas/v4/models" },
+		read: readDataListing,
+		register: func(r *beewire.CredentialRegistration, k *beewire.OfficialAPIKey) {
+			r.VendorAPI = &beewire.VendorAPIKey{Vendor: beewire.ZhipuVendor, Region: beewire.VendorRegionCN, Mode: mode, KeyFingerprint: k.KeyFingerprint}
+		},
+	}
+}
 
 // readDataListing reads OpenAI's and Anthropic's listing: models under data,
 // and with Anthropic's paging, the last ID as the next page's cursor.
@@ -227,6 +252,14 @@ func (cfg *egressConfig) synchronizeGeminiAPI(ctx context.Context, state localSt
 
 func (cfg *egressConfig) synchronizeVertexAPI(ctx context.Context, state localState, lease string, out io.Writer, force bool) error {
 	return cfg.VertexAPI.synchronize(ctx, state, lease, out, force, cfg.InboxKeyID)
+}
+
+func (cfg *egressConfig) synchronizeZhipuAPI(ctx context.Context, state localState, lease string, out io.Writer, force bool) error {
+	return cfg.ZhipuAPI.synchronize(ctx, state, lease, out, force, cfg.InboxKeyID)
+}
+
+func (cfg *egressConfig) synchronizeZhipuCoding(ctx context.Context, state localState, lease string, out io.Writer, force bool) error {
+	return cfg.ZhipuCoding.synchronize(ctx, state, lease, out, force, cfg.InboxKeyID)
 }
 
 func (s *officialAPISource) synchronize(ctx context.Context, state localState, lease string, out io.Writer, force bool, inboxKeyID string) error {

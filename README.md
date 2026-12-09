@@ -144,7 +144,7 @@ A remote Hive must be reached over HTTPS; plain HTTP is accepted only for `local
 | --- | --- |
 | `bee` | Open the bilingual management menu in an interactive terminal; exiting leaves the background service running. |
 | `bee start [--hive URL] [--name NAME] [--yes]` | Pair, choose the subscriptions and run, skipping the steps already done. The way to start Bee. |
-| `bee status` | Show the build, the Hive, the device and whether each supplied account and each official API key (`openai_api`, `claude_api`, `gemini_api`, `vertex_api`) is taking work. |
+| `bee status` | Show the build, the Hive, the device and whether each supplied account and each official API key (`openai_api`, `claude_api`, `gemini_api`, `vertex_api`, `zhipu_api`, `zhipu_coding`) is taking work. |
 | `bee version` | Print the version and platform of this build. `bee run` also logs it when it starts. |
 | `bee login [--hive URL] [--name NAME]` | Pair this machine with a Hive account, or resume a pairing that was interrupted. |
 | `bee setup [--platform openai,claude,google] [--yes]` | Detect local subscription logins and write the egress configuration. |
@@ -207,6 +207,20 @@ The market falls back to a third-party API reseller, such as wokey, when no subs
 ```
 
 Bee reads the key file on every synchronization, seals the key for the TEE and registers its SHA-256 fingerprint with Hive; the key itself never leaves the envelope. Every five minutes it reads the reseller's model list and balance with the key and reports whether the key is accepted (`ready`, `invalid_key` or `insufficient_balance`), the models it lists and the balance left. While the key is ready it also reads the reseller's per-request billing records made since its last report and sends them to Hive, which reconciles what it settled against what the reseller charged. After a restart it asks Hive for the newest charge it already holds and resumes a few minutes before it, so records missed while Bee or Hive was down are still reported; up to 10,000 records are read back in one cycle. Replacing the key in the file takes effect on the next synchronization.
+
+### Zhipu keys
+
+A Provider can contribute Zhipu GLM keys from the mainland site, `open.bigmodel.cn` ([Hive ADR 0059](https://github.com/tokhive/hive/blob/main/docs/adr/0059-zhipu-glm-supply.md)). Zhipu bills by the key, not by the endpoint called, so the two kinds go in separate entries: a standard (pay-as-you-go) key in `zhipu_api`, a Coding Plan key in `zhipu_coding`. Put each key alone in a file with mode `0600`, select the models to share, and add:
+
+```json
+{
+  "targets": ["open.bigmodel.cn:443"],
+  "zhipu_api": {"key_file": "/absolute/path/to/zhipu.key", "models": ["glm-5.4", "glm-5.3"]},
+  "zhipu_coding": {"key_file": "/absolute/path/to/zhipu-coding.key", "models": ["glm-5.4", "glm-5.3", "glm-5.3-flash"]}
+}
+```
+
+As with the other official keys, Bee seals each key for the TEE, registers its fingerprint with Hive and reports the selected models that Zhipu's model listing shows for the key. Hive sends a request to a Provider's Coding Plan key before their pay-as-you-go key.
 
 ### Environment variables
 

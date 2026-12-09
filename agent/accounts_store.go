@@ -203,7 +203,7 @@ func removeEgressSource(ctx context.Context, path, platform string) error {
 // keyUpstreamsOf is keyUpstreams for an egress file still in raw fields.
 func keyUpstreamsOf(fields map[string]json.RawMessage) []string {
 	var targets []string
-	for field, platform := range map[string]*officialAPIPlatform{"openai_api": &openaiAPI, "claude_api": &claudeAPI, "gemini_api": &geminiAPI, "vertex_api": &vertexAPI} {
+	for field, platform := range map[string]*officialAPIPlatform{"openai_api": &openaiAPI, "claude_api": &claudeAPI, "gemini_api": &geminiAPI, "vertex_api": &vertexAPI, "zhipu_api": &zhipuAPI, "zhipu_coding": &zhipuCoding} {
 		if _, ok := fields[field]; ok {
 			targets = append(targets, platform.target)
 		}

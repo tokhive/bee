@@ -152,8 +152,11 @@ type CredentialRegistration struct {
 	ClaudeAPI *OfficialAPIKey `json:"claude_api,omitempty"`
 	GeminiAPI *OfficialAPIKey `json:"gemini_api,omitempty"`
 	VertexAPI *OfficialAPIKey `json:"vertex_api,omitempty"`
-	Reseller  *ResellerKey    `json:"reseller,omitempty"`
-	TaskID    string          `json:"task_id,omitempty"`
+	// VendorAPI registers a compatible vendor's key (Hive ADR 0059), also
+	// separately from every other credential.
+	VendorAPI *VendorAPIKey `json:"vendor_api,omitempty"`
+	Reseller  *ResellerKey  `json:"reseller,omitempty"`
+	TaskID    string        `json:"task_id,omitempty"`
 }
 
 type MaintenanceResponse struct {

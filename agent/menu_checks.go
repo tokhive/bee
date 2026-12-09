@@ -188,12 +188,34 @@ func (m *managementMenu) antigravityLogin(manual bool) error {
 		return err
 	}
 	m.note("Bee keeps the sign-in in a private file beside the device configuration.", "Bee 会将登录结果保存在设备配置旁的私有文件中。")
+	// The menu reads its next answer from the same terminal, so it takes a
+	// paste only in place of the browser's return, never beside it.
+	if !manual && browserUnavailable() {
+		m.note("This is an SSH session or a machine without a desktop: open the address in a browser on any machine, then paste the address it ends on.", "当前是 SSH 会话或没有桌面的机器：请在任意设备的浏览器中打开地址，登录后把浏览器最后停留的地址粘贴回来。")
+		manual = true
+	}
 	login := antigravityLogin{store: antigravityStoreIn(directory), transport: antigravityTransport(m.ctx, directory), listen: antigravityListen, open: openBrowser, out: m.out, manual: manual,
-		paste: func() (string, error) { return m.rawLine("") }}
+		paste: func() (string, error) { return m.rawLine("") }, egress: m.egressPath, text: m.text}
+	login.replace = func(previous, next antigravityCredential) (bool, error) {
+		ok, err := m.confirm(login.replacing(previous, next) + "\n" + m.text("Replace it?", "要替换吗？"))
+		if err != nil && m.ctx.Err() != nil {
+			return false, err
+		}
+		return ok, nil
+	}
 	if manual {
 		login.open = nil
 	}
-	return login.report(m.ctx)
+	supply, err := login.report(m.ctx)
+	if err != nil || supply != antigravityAdded {
+		return err
+	}
+	if state, serviceErr := m.serviceState(); serviceErr == nil && state.ActiveState == "active" {
+		if err := m.serviceAction("restart"); err != nil {
+			return fmt.Errorf("Google added to supply, application to the running process unconfirmed: %w", err)
+		}
+	}
+	return nil
 }
 
 func (m *managementMenu) checkAntigravity(mode string) error {

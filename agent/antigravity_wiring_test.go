@@ -236,7 +236,7 @@ func TestMenuAntigravityChecks(t *testing.T) {
 	// Signing in from the menu without a browser here: the code is pasted.
 	google.answer[googleTokenURL] = googleAnswer(200, antigravityTestTokens)
 	m.in.Reset(strings.NewReader("synthetic-code\n"))
-	if err := m.antigravityLogin(true); err != nil || !strings.Contains(out.String(), "Signed in to Google as provider@example.test") {
+	if err := m.antigravityLogin(true); err != nil || !strings.Contains(out.String(), "已登录 Google 账号 provider@example.test") {
 		t.Fatal(err, out.String())
 	}
 	if stored, err := antigravityStoreIn(filepath.Dir(m.configPath)).read(); err != nil || stored.UserID != antigravityTestUser || stored.Plan != "pro" {

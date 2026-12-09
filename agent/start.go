@@ -39,7 +39,8 @@ The steps bee start runs for you:
   bee run                    stay connected and serve work
 
 Google (Antigravity) has no official sign-in on this machine to read, so Bee keeps its own:
-  bee antigravity-login      sign in to the Google account to supply, then run bee setup
+  bee antigravity-login      sign in to the Google account to supply; Bee adds it to the
+                             accounts it supplies (bee start offers it on a first run)
 
 More:
   bee supply-status --platform P       why Hive is or is not sending work to an account

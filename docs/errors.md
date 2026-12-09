@@ -234,7 +234,7 @@ The stored access token has run out. This is a warning while a refresh token is 
 
 ### BEE-ANTIGRAVITY-LOGIN
 
-`bee antigravity-login` did not finish. The detail says where it stopped: the browser never came back, the reply carried a different `state` than the sign-in began with, Google answered with an error such as `access_denied`, or Google did not accept the authorization code. Run the command again. With `--no-browser`, or when port 51121 is in use, paste the whole address the browser was sent to, not only part of it.
+`bee antigravity-login` did not finish. The detail says where it stopped: the browser never came back, the reply carried a different `state` than the sign-in began with, Google answered with an error such as `access_denied`, or Google did not accept the authorization code. Run the command again. When the browser runs on another machine, with `--no-browser`, or when port 51121 is in use, paste the whole address the browser was sent to, not only part of it.
 
 ### BEE-ANTIGRAVITY-OTHER-ACCOUNT
 

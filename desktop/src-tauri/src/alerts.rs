@@ -51,9 +51,11 @@ pub fn alerts(snapshot: &Snapshot, stopped_for: Option<Duration>) -> Vec<Alert> 
         }
     }
     for (platform, state) in &snapshot.platforms {
-        let sharing = &state["sharing"];
-        if matches!(sharing["state"].as_str(), Some("action" | "restricted")) {
-            let code = sharing["reason"].as_str().unwrap_or("unknown").to_string();
+        // What the person must fix, but not an offline Bee: the app says that on its own.
+        let status = crate::state::status_id(state);
+        if crate::state::needs_person(status) && status != "offline" {
+            // Unverified has no reason: Google's notice is the cause.
+            let code = state["status"]["reason"].as_str().or(state["sharing"]["reason"].as_str()).filter(|r| !r.is_empty()).unwrap_or(status).to_string();
             let browser = platform == "google"
                 || overview["accounts"].as_array().is_some_and(|accounts| accounts.iter().any(|a| a["platform"] == platform.as_str() && a["source"] == "oauth"));
             found.push(Alert { key: format!("{platform}:{code}"), code, platform: Some(platform.clone()), browser });
@@ -147,14 +149,14 @@ mod tests {
     use serde_json::json;
 
     fn snapshot(service: ServiceState, overview: Value, platforms: &[(&str, &str, &str)]) -> Snapshot {
-        let platforms = platforms.iter().map(|(p, s, r)| (p.to_string(), json!({"sharing": {"state": s, "reason": r}}))).collect();
+        let platforms = platforms.iter().map(|(p, s, r)| (p.to_string(), json!({"status": {"id": s, "reason": r}}))).collect();
         Snapshot::new(service, Some(overview), platforms)
     }
 
     #[test]
     fn only_what_the_person_must_handle() {
         let paired = json!({"binding": "paired", "connection": "connected", "accounts": [{}, {}]});
-        let s = snapshot(ServiceState::Running, paired.clone(), &[("claude", "action", "claude_authorization_rejected"), ("openai", "waiting", "quota_exhausted")]);
+        let s = snapshot(ServiceState::Running, paired.clone(), &[("claude", "rejected", "claude_authorization_rejected"), ("openai", "exhausted", "quota_exhausted")]);
         let found = alerts(&s, None);
         assert_eq!(found, vec![Alert { key: "claude:claude_authorization_rejected".into(), code: "claude_authorization_rejected".into(), platform: Some("claude".into()), browser: false }]);
         let s = snapshot(ServiceState::Running, json!({"binding": "replaced"}), &[]);

@@ -49,8 +49,52 @@ export type Overview = {
   accounts?: Account[];
 };
 
-/** The one conclusion Bee draws for a platform. */
+/** The older, coarser conclusion; a Bee that predates SupplyStatus gives only this. */
 export type SharingState = "sharing" | "syncing" | "paused" | "waiting" | "action" | "restricted" | "offline";
+
+/**
+ * A platform's one status, as `bee status`, Hive's device page and
+ * docs.tokhive.ai/provider/account-status name it.
+ */
+export type StatusId =
+  | "ready"
+  | "busy"
+  | "exhausted"
+  | "throttled"
+  | "syncing"
+  | "paused"
+  | "offline"
+  | "replacing"
+  | "expired"
+  | "rejected"
+  | "unconfirmed"
+  | "claimed"
+  | "unverified"
+  | "unsupported"
+  | "pending"
+  | "suspended"
+  | "blocked";
+
+export type Severity = "ok" | "info" | "warning" | "error";
+
+/** Bee's beewire.SupplyStatus. Summary and Steps are English only, for `bee status`. */
+export type SupplyStatus = {
+  id: StatusId;
+  label: string;
+  severity: Severity;
+  summary: string;
+  steps?: string[];
+  admin?: boolean;
+  /** The reason the status was chosen for. */
+  reason?: string;
+  /** Where the upstream asked the owner to act, for an unverified account. */
+  url?: string;
+  /** When an exhausted quota resets. */
+  until?: string;
+};
+
+/** What the upstream asked of the account's owner while refusing its requests. */
+export type SupplyNotice = { reason: string; url?: string; at: string };
 
 export type QuotaWindow = {
   scope?: string;
@@ -60,8 +104,10 @@ export type QuotaWindow = {
 };
 
 export type PlatformState = {
+  /** Absent from a Bee that predates it. */
+  status?: SupplyStatus;
   sharing: { state: SharingState; reason?: string };
-  supply: { platform: string; paused: boolean; ready: boolean; reasons: string[] };
+  supply: { platform: string; paused: boolean; ready: boolean; reasons: string[]; notice?: SupplyNotice };
   capabilities: {
     status: string;
     plan?: string;

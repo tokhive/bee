@@ -4,7 +4,7 @@ import * as React from "react";
 import type { Account, AppInfo, Explanation, Language, Settings, SettingsChange, Shell, Snapshot } from "../lib/bee";
 import { localize } from "../lib/format";
 import { messages, type Messages } from "../lib/i18n";
-import { accountsOf } from "../lib/model";
+import { accountsOf, statusOf } from "../lib/model";
 
 /** Bee's explanation in the window's language; `both` is the cause and the fix as one passage. */
 export type Explained = { known: boolean; title: string; cause: string; fix: string; both: string; category: string; action?: string };
@@ -87,8 +87,7 @@ export function AppProvider({ shell, children }: { shell: Shell; children: React
     setSyncingSince((previous) => {
       const next: Record<string, number> = {};
       for (const account of accountsOf(snapshot.overview)) {
-        const state = snapshot.platforms[account.platform]?.sharing.state ?? "syncing";
-        if (state === "syncing") next[account.platform] = previous[account.platform] ?? now;
+        if (statusOf(snapshot.platforms[account.platform]).id === "syncing") next[account.platform] = previous[account.platform] ?? now;
       }
       return next;
     });

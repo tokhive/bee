@@ -170,7 +170,7 @@ func TestControlSupplyAndEvents(t *testing.T) {
 	expect("connection") // an unchanged state is not repeated
 
 	var platform controlPlatform
-	if code := getJSON(t, client, "GET", "/v1/platforms/claude", "", &platform); code != 200 || !platform.Supply.Ready || platform.Sharing.State != categorySharing || platform.Capabilities.Plan != "max" || len(platform.Capabilities.Windows) != 1 {
+	if code := getJSON(t, client, "GET", "/v1/platforms/claude", "", &platform); code != 200 || !platform.Supply.Ready || platform.Sharing.State != categorySharing || platform.Status.ID != "ready" || platform.Capabilities.Plan != "max" || len(platform.Capabilities.Windows) != 1 {
 		t.Fatalf("platform: %d %+v", code, platform)
 	}
 }

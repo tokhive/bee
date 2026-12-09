@@ -251,7 +251,10 @@ type controlSource struct {
 
 // controlPlatform is Hive's view of one platform on this device.
 type controlPlatform struct {
-	// Sharing is the one conclusion to show; Supply keeps every reason.
+	// Status is the one status to show, the same SupplyStatusOf gives
+	// `bee status` and Hive's device page. Sharing is the older, coarser
+	// conclusion, kept for apps that predate Status. Supply keeps every reason.
+	Status       beewire.SupplyStatus   `json:"status"`
 	Sharing      sharingState           `json:"sharing"`
 	Supply       beewire.PlatformSupply `json:"supply"`
 	Capabilities beewire.Capabilities   `json:"capabilities"`
@@ -283,6 +286,7 @@ func (c *controlServer) handler() http.Handler {
 			writeControlError(w, http.StatusBadGateway, "hive_unavailable", err.Error())
 			return
 		}
+		result.Status = beewire.SupplyStatusOf(result.Supply, result.Capabilities.Windows, time.Now())
 		result.Sharing = sharingOf(result.Supply)
 		writeControlJSON(w, http.StatusOK, result)
 	})

@@ -14,8 +14,8 @@ import { Term } from "../components/ui/term";
 import type { Account, Detection, PlatformState, QuotaWindow } from "../lib/bee";
 import { describeError } from "../lib/errors";
 import { maskEmail, monthDay, planLabel, resetTime, shortFingerprint, staleMinutes, windowName } from "../lib/format";
-import type { Messages } from "../lib/i18n";
-import { BROWSER_SIGN_IN, managesAccounts, needsPerson, stateTone, tightest, type CardStatus } from "../lib/model";
+import type { Messages, NoticeKind } from "../lib/i18n";
+import { ACCOUNT_STATUS_DOCS, BROWSER_SIGN_IN, managesAccounts, needsPerson, severityTone, statusOf, tightest, type CardStatus } from "../lib/model";
 import { cn } from "../lib/utils";
 
 /** The columns of the list, shared by its header and every row. */
@@ -27,15 +27,15 @@ const textTones = { good: "text-good", warn: "text-warn", bad: "text-bad", idle:
 
 function StatusPill({ status }: { status: CardStatus }) {
   const { t } = useApp();
-  const tone = stateTone[status.state];
+  const tone = severityTone[status.severity];
   return (
     <span className={cn("inline-flex items-center gap-1.5 text-[12.5px] font-semibold whitespace-nowrap", textTones[tone])}>
-      {status.state === "syncing" ? (
+      {status.id === "syncing" ? (
         <span className="spinner !size-2.5 !border-[1.5px]" aria-hidden="true" />
       ) : (
         <i className={cn("inline-block size-[7px] flex-none rounded-full", dotTones[tone])} aria-hidden="true" />
       )}
-      {t.status[status.state]}
+      {t.status[status.id]}
     </span>
   );
 }
@@ -86,12 +86,12 @@ export function Quota({ platform, account, syncing }: { platform?: PlatformState
     const timer = setTimeout(() => setLate(true), NO_QUOTA_BEFORE_PROXY_HINT_MS);
     return () => clearTimeout(timer);
   }, [none]);
-  const state = platform?.sharing.state;
+  const status = statusOf(platform);
   if (none) {
     return (
       <div className="text-[12.5px] text-muted">
         {t.quota.none}
-        {late && state !== "action" && state !== "paused" && state !== "restricted" && (
+        {late && !needsPerson(status) && status.id !== "paused" && !status.admin && (
           <p className="m-0 mt-1">
             {t.quota.proxyHint}{" "}
             <button type="button" className="cursor-pointer underline" onClick={() => go({ name: "settings" })}>
@@ -168,6 +168,7 @@ export function AccountRow({ account, status }: { account: Account; status: Card
   const fp = shortFingerprint(account.fingerprint);
   const plan = planLabel(account.plan || platform?.capabilities.plan);
   const why = explain(status?.reason, browser ? "oauth" : account.source);
+  const notice = platform?.supply.notice;
   const attention = needsPerson(status);
   const detailId = React.useId();
 
@@ -194,7 +195,7 @@ export function AccountRow({ account, status }: { account: Account; status: Card
   }, [waitPaused, confirmedPaused]);
 
   // A client that switched accounts: say which account it switched to.
-  const switching = status?.reason?.endsWith("_confirmation_required") && account.source === "local";
+  const switching = status?.id === "unconfirmed" && account.source === "local";
   React.useEffect(() => {
     if (!switching) return;
     let live = true;
@@ -270,19 +271,19 @@ export function AccountRow({ account, status }: { account: Account; status: Card
         {busy}
       </Button>
     );
-  } else if (status?.state === "paused") {
+  } else if (status?.id === "paused") {
     main = (
       <Button size="sm" onClick={() => setPaused(false)}>
         {t.card.resume}
       </Button>
     );
-  } else if (status && ["sharing", "waiting", "syncing", "offline"].includes(status.state)) {
+  } else if (status && !needsPerson(status)) {
     main = (
       <Button variant="secondary" size="sm" onClick={() => setPaused(true)}>
         {t.card.pause}
       </Button>
     );
-  } else if (status?.state === "action" && why.action === "relogin" && (browser || imported) && manage) {
+  } else if (status && why.action === "relogin" && (browser || imported) && manage) {
     main = (
       <Button size="sm" onClick={reauthorize}>
         {t.card.reauthorize}
@@ -298,35 +299,47 @@ export function AccountRow({ account, status }: { account: Account; status: Card
 
   // Why the account is where it is, and what fixes it.
   let reason: React.ReactNode = null;
+  const id = status?.id;
   if (status?.stuck) {
     reason = (
       <div className="text-[13px]">
         {t.card.stuck}
         <div className="mt-2 flex flex-wrap gap-2">
+          {manage && <Button onClick={reauthorize}>{t.card.reauthorize}</Button>}
           <Button variant="secondary" onClick={exportReport}>
             {t.card.exportDiagnostics}
           </Button>
         </div>
       </div>
     );
-  } else if (status?.state === "sharing") {
+  } else if (id === "ready") {
     reason = <div className="text-[13px] text-muted">{t.card.sharingNow}</div>;
-  } else if (status?.state === "syncing" || status?.state === "paused") {
-    const syncing = status.state === "syncing";
-    const text = syncing ? explain(status.reason ?? "capabilities_unknown").both : why.cause;
-    reason = <div className="text-[13px] text-muted">{text}</div>;
-  } else if (status?.state === "waiting" && status.reason === "quota_exhausted") {
+  } else if (id === "syncing") {
+    reason = <div className="text-[13px] text-muted">{explain(status?.reason ?? "capabilities_unknown").both}</div>;
+  } else if (id === "paused") {
+    reason = <div className="text-[13px] text-muted">{why.cause}</div>;
+  } else if (id === "busy" || id === "replacing") {
+    reason = <div className="text-[13px] text-muted">{why.both}</div>;
+  } else if (id === "exhausted") {
     const out = (platform?.capabilities.windows ?? []).filter((w) => (w.used_percent ?? 0) >= 100);
     const last = out.sort((a, b) => (a.reset_at ?? "").localeCompare(b.reset_at ?? "")).at(-1);
     reason = <div className="text-[13px]">{last ? t.card.quotaOut(windowName(last, t, account.platform), resetTime(last.reset_at, t)) : why.both}</div>;
-  } else if (status?.state === "waiting" || status?.state === "offline") {
+  } else if (id === "throttled" || id === "offline") {
     reason = (
       <div className="text-[13px]">
         {why.cause}
         <div className="mt-0.5 text-muted">{why.fix}</div>
       </div>
     );
-  } else if (status?.state === "restricted") {
+  } else if (id === "blocked") {
+    // A reason newer than this Bee: say what it knows, and to update.
+    reason = (
+      <div className="text-[13px]">
+        {why.known && why.cause}
+        <div className={cn(why.known && "mt-0.5 text-muted")}>{t.card.blocked}</div>
+      </div>
+    );
+  } else if (id === "pending" || id === "suspended") {
     reason = (
       <div className="text-[13px]">
         {why.cause}
@@ -346,7 +359,29 @@ export function AccountRow({ account, status }: { account: Account; status: Card
         )}
       </div>
     );
-  } else if (status?.state === "action") {
+  } else if (id === "unverified") {
+    // Only Hive sees what Google asked, so the words are the app's own.
+    const kind = noticeKind(notice?.reason);
+    const url = status?.url || notice?.url;
+    reason = (
+      <div className="text-[13px]">
+        {kind === "other" ? t.card.unverified.other(notice?.reason ?? "") : t.card.unverified[kind]}
+        <div className="mt-0.5 text-muted">
+          {t.card.how}
+          {t.card.withSignedOut(t.card.unverifiedFix[kind][url ? 0 : 1])}
+        </div>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {url && <Button onClick={() => shell.openUrl(url).catch(() => {})}>{t.card.unverifiedLink[kind]}</Button>}
+          {manage && (
+            <Button variant="secondary" onClick={reauthorize}>
+              {t.card.reauthorize}
+            </Button>
+          )}
+        </div>
+      </div>
+    );
+  } else if (status) {
+    // Expired, Rejected, Unconfirmed, Claimed or Unsupported: the person fixes it.
     let buttons: React.ReactNode = null;
     let cause: React.ReactNode = why.cause;
     let fix: React.ReactNode = why.fix && <FixText text={why.fix} command={names.login} />;
@@ -419,6 +454,12 @@ export function AccountRow({ account, status }: { account: Account; status: Card
   }
 
   const reasons = platform?.supply.reasons ?? [];
+  // Google's notice behind another status: only Hive sees it, so say it here too.
+  let noticeBehind: string | null = null;
+  if (notice && id !== "unverified") {
+    const kind = noticeKind(notice.reason);
+    noticeBehind = kind === "other" ? t.card.noticeBehind.other(notice.reason) : t.card.noticeBehind[kind];
+  }
   const toggle = () => setOpen((was) => !was);
   return (
     <article
@@ -444,7 +485,7 @@ export function AccountRow({ account, status }: { account: Account; status: Card
           </div>
         </div>
         <div className="hidden @min-[760px]:block">{plan && <span className="inline-block rounded-md border border-line-strong px-[7px] py-px text-xs whitespace-nowrap text-fg2">{plan}</span>}</div>
-        <div className="min-w-0">{status && <QuotaSummary platform={platform} account={account} syncing={status.state === "syncing"} />}</div>
+        <div className="min-w-0">{status && <QuotaSummary platform={platform} account={account} syncing={status.id === "syncing"} />}</div>
         <div>{status && <StatusPill status={status} />}</div>
         <div className="flex items-center justify-end gap-1">
           {main}
@@ -497,6 +538,16 @@ export function AccountRow({ account, status }: { account: Account; status: Card
               </div>
             )}
             {reason}
+            {noticeBehind && <div className="text-[13px] text-warn">{noticeBehind}</div>}
+            {status && id !== "ready" && (
+              <button
+                type="button"
+                className="cursor-pointer self-start border-0 bg-transparent p-0 text-xs text-muted underline"
+                onClick={() => shell.openUrl(`${ACCOUNT_STATUS_DOCS}#${status.id}`).catch(() => {})}
+              >
+                {t.card.docs}
+              </button>
+            )}
             {account.platform === "google" && <p className="m-0 text-xs text-muted">{t.card.googleNote}</p>}
             {attention && reasons.length > 0 && (
               <details className="text-xs text-muted">
@@ -506,7 +557,7 @@ export function AccountRow({ account, status }: { account: Account; status: Card
             )}
           </div>
           <div className="min-w-0">
-            {status && status.state !== "restricted" && <Quota platform={platform} account={account} syncing={status.state === "syncing"} />}
+            {status && !status.admin && <Quota platform={platform} account={account} syncing={status.id === "syncing"} />}
             {(fp || account.added_at) && (
               <dl className="m-0 mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs text-muted">
                 {fp && (
@@ -531,6 +582,10 @@ export function AccountRow({ account, status }: { account: Account; status: Card
       {manage && <RemoveDialog account={account} open={removing} onOpenChange={setRemoving} />}
     </article>
   );
+}
+
+function noticeKind(reason: string | undefined): NoticeKind {
+  return reason === "validation_required" || reason === "terms_of_service" ? reason : "other";
 }
 
 /** A fix that names the command to run shows the command as code. */

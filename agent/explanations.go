@@ -90,7 +90,8 @@ func init() {
 		say("Not available on TokHive", "TokHive 暂不支持"),
 		say("TokHive has no account registered for this platform, or does not offer it.", "TokHive 上没有这个平台的账号记录，或者暂不提供这个平台。"),
 		say("If you just added the account, wait a few minutes. Otherwise contact TokHive support.", "如果刚添加账号，请等几分钟；否则请联系 TokHive 客服。"))
-	explain(beewire.ReasonModelUnavailable, categoryAction, actionRelogin,
+	// Signing in again does not change the plan, so there is no button.
+	explain(beewire.ReasonModelUnavailable, categoryAction, "",
 		say("Plan not supported", "套餐暂不支持"),
 		say("None of the models TokHive offers can run on this account's plan.", "TokHive 提供的模型在这个账号的套餐下都用不了。"),
 		say("Check the account's plan in the official app. If it should qualify, contact TokHive support.", "请在官方客户端确认账号的套餐；如果套餐应该支持，请联系 TokHive 客服。"))
@@ -122,10 +123,12 @@ func init() {
 		say("Busy", "正在满负荷工作"),
 		say("This account is already handling as many requests as its plan allows.", "这个账号正在处理的请求已经达到套餐允许的上限。"),
 		say("Nothing to do. It takes new work as current requests finish.", "不用处理，手头请求完成后就会接新的。"))
-	explain(beewire.ReasonAccountNotRegistered, categorySyncing, "",
-		say("Syncing", "正在同步"),
-		say("Bee has not registered this account with TokHive yet.", "Bee 还没把这个账号登记到 TokHive。"),
-		say("Keep Bee running; it usually takes a few minutes.", "请保持 Bee 运行，通常需要几分钟。"))
+	// Expired, as `bee status` and Hive's device page say: Hive has no
+	// account for the platform, so a sign-in is what brings one.
+	explain(beewire.ReasonAccountNotRegistered, categoryAction, actionRelogin,
+		say("No account signed in", "没有登录账号"),
+		say("TokHive has no account from this computer for this platform.", "TokHive 上没有这台电脑在这个平台的账号。"),
+		say("Sign in to the account you share again. Bee registers it by itself.", "请重新登录要共享的账号，Bee 会自动登记。"))
 	explain(beewire.ReasonMarketNotOpen, categoryWaiting, "",
 		say("Not open yet", "暂未开放"),
 		say("TokHive has no model on sale for this platform right now, so there is nothing for this account to serve.", "TokHive 目前没有上架这个平台的模型，所以这个账号暂时没有可接的单。"),

@@ -87,7 +87,7 @@ func TestSharingOf(t *testing.T) {
 		{beewire.PlatformSupply{Paused: true, Reasons: []string{"manually_paused", "quota_exhausted", "claude_authorization_rejected"}}, sharingState{categoryAction, "claude_authorization_rejected"}},
 		{beewire.PlatformSupply{Reasons: []string{"capabilities_unknown", "banned"}}, sharingState{categoryRestricted, "banned"}},
 		{beewire.PlatformSupply{Reasons: []string{"capabilities_unknown", "quota_exhausted"}}, sharingState{categoryWaiting, "quota_exhausted"}},
-		{beewire.PlatformSupply{Reasons: []string{"account_not_registered"}}, sharingState{categorySyncing, "account_not_registered"}},
+		{beewire.PlatformSupply{Reasons: []string{"account_not_registered"}}, sharingState{categoryAction, "account_not_registered"}},
 	}
 	for _, c := range cases {
 		if got := sharingOf(c.supply); got != c.want {

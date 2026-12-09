@@ -191,7 +191,7 @@ describe("a card with no quota", () => {
   it("offers the proxy setting after a minute", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      const shell = fakeShell(snapshot({ platforms: { claude: platform("sharing", undefined, { status: "unknown", windows: [] }), openai: platform("sharing") } }));
+      const shell = fakeShell(snapshot({ platforms: { claude: platform("ready", undefined, { status: "unknown", windows: [] }), openai: platform("ready") } }));
       render(<App shell={shell} />);
       await userEvent.click(await screen.findByRole("button", { name: "共享账号" }));
       const row = await screen.findByRole("article", { name: /Claude/ });

@@ -35,7 +35,7 @@ describe("account conclusions", () => {
     expect(await screen.findByRole("heading", { name: "2 个账号都在共享" })).toBeInTheDocument();
     expect(screen.getByText(/Bee 已连接 · 2 个在共享/)).toBeInTheDocument();
     const c = card(/Claude/);
-    expect(within(c).getByText("共享中")).toBeInTheDocument();
+    expect(within(c).getByText("可接单")).toBeInTheDocument();
     expect(within(c).getByText("b.lee@gmail.com")).toBeInTheDocument();
     expect(within(c).getByText("本机登录")).toBeInTheDocument();
     expect(within(card(/OpenAI/)).getByText("导入文件")).toBeInTheDocument();
@@ -56,7 +56,7 @@ describe("account conclusions", () => {
   });
 
   it("puts an account that needs the person first, opened", async () => {
-    await show(snapshot({ platforms: { claude: platform("sharing"), openai: platform("action", "codex_authorization_rejected") } }));
+    await show(snapshot({ platforms: { claude: platform("ready"), openai: platform("rejected", "codex_authorization_rejected") } }));
     const rows = await screen.findAllByRole("article");
     expect(rows[0]).toHaveAccessibleName(/OpenAI/);
     expect(within(rows[0]).getByRole("button", { name: "收起详情" })).toHaveAttribute("aria-expanded", "true");
@@ -73,7 +73,7 @@ describe("account conclusions", () => {
   });
 
   it("an account not read from Hive yet counts as syncing", async () => {
-    await show(snapshot({ platforms: { openai: platform("sharing") } }));
+    await show(snapshot({ platforms: { openai: platform("ready") } }));
     const c = await screen.findByRole("article", { name: /Claude/ });
     expect(within(c).getByText("正在同步")).toBeInTheDocument();
   });
@@ -92,9 +92,9 @@ describe("account conclusions", () => {
       { seconds: 18000, used_percent: 10, reset_at: new Date(Date.now() + 3600e3).toISOString() },
       { seconds: 604800, used_percent: 100, reset_at: new Date(Date.now() + 3 * 86400e3).toISOString() },
     ];
-    await show(snapshot({ platforms: { claude: platform("sharing"), openai: platform("waiting", "quota_exhausted", { windows }) } }));
+    await show(snapshot({ platforms: { claude: platform("ready"), openai: platform("exhausted", "quota_exhausted", { windows }) } }));
     const c = await opened(/OpenAI/);
-    expect(within(c).getByText("暂时不能接单")).toBeInTheDocument();
+    expect(within(c).getByText("额度用完")).toBeInTheDocument();
     expect(within(c).getByText(/^本周额度已用完，周. \d\d:\d\d 重置后自动恢复共享。$/)).toBeInTheDocument();
     // The row names the window that ran out; the bar of a full window is red.
     expect(within(c).getAllByText("每周 · 已用 100%")).toHaveLength(2);
@@ -103,13 +103,13 @@ describe("account conclusions", () => {
   });
 
   it("waiting for other reasons: Bee's cause and that it recovers", async () => {
-    await show(snapshot({ platforms: { claude: platform("waiting", "rate_limited"), openai: platform("offline", "offline") } }));
+    await show(snapshot({ platforms: { claude: platform("throttled", "rate_limited"), openai: platform("offline", "offline") } }));
     expect(await within(await opened(/Claude/)).findByText("平台正在限制这个账号的使用频率。")).toBeInTheDocument();
     expect(within(await opened(/OpenAI/)).getByText("TokHive 现在连不上这台电脑。")).toBeInTheDocument();
   });
 
   it("missing quota windows say there is no data", async () => {
-    await show(snapshot({ platforms: { claude: platform("sharing", undefined, { windows: [] }), openai: platform("sharing", undefined, { windows: [{ seconds: 18000, used_percent: null }] }) } }));
+    await show(snapshot({ platforms: { claude: platform("ready", undefined, { windows: [] }), openai: platform("ready", undefined, { windows: [{ seconds: 18000, used_percent: null }] }) } }));
     expect(await within(await opened(/Claude/)).findByText("额度 · 暂无数据")).toBeInTheDocument();
     const openai = await opened(/OpenAI/);
     // Neither the row nor the window has a figure to show.
@@ -117,14 +117,14 @@ describe("account conclusions", () => {
   });
 
   it("old quota data says when it was read", async () => {
-    await show(snapshot({ platforms: { claude: platform("sharing", undefined, { observed_at: new Date(Date.now() - 40 * 60e3).toISOString() }), openai: platform("sharing") } }));
+    await show(snapshot({ platforms: { claude: platform("ready", undefined, { observed_at: new Date(Date.now() - 40 * 60e3).toISOString() }), openai: platform("ready") } }));
     expect(await within(await opened(/Claude/)).findByText(/更新于 40 分钟前/)).toBeInTheDocument();
   });
 
   it("sign-in expired here: how to sign in again, and check again", async () => {
-    const shell = await show(snapshot({ platforms: { claude: platform("action", "claude_authorization_rejected"), openai: platform("sharing") } }));
+    const shell = await show(snapshot({ platforms: { claude: platform("rejected", "claude_authorization_rejected"), openai: platform("ready") } }));
     const c = await screen.findByRole("article", { name: /Claude/ });
-    expect(within(c).getByText("需要你处理")).toBeInTheDocument();
+    expect(within(c).getByText("授权被拒")).toBeInTheDocument();
     expect(within(c).getByText("Claude 拒绝了这个账号的授权，通常是登录已失效。")).toBeInTheDocument();
     expect(within(c).getByText("claude")).toBeInTheDocument();
     shell.answer(() => ({ platform: "claude", available: false, problem: { code: "BEE-CLAUDE-SOURCE", message: "" } }));
@@ -134,7 +134,7 @@ describe("account conclusions", () => {
   });
 
   it("imported sign-in expired: import the file again", async () => {
-    await show(snapshot({ platforms: { claude: platform("sharing"), openai: platform("action", "codex_authorization_rejected") } }));
+    await show(snapshot({ platforms: { claude: platform("ready"), openai: platform("rejected", "codex_authorization_rejected") } }));
     const c = await screen.findByRole("article", { name: /OpenAI/ });
     expect(within(c).getByText(/在导出文件的那台电脑上重新登录/)).toBeInTheDocument();
     // Signing in in the browser gives Bee a sign-in of its own; a new file is the other way.
@@ -145,7 +145,7 @@ describe("account conclusions", () => {
   });
 
   it("client switched accounts: names the new one and confirms the switch", async () => {
-    const shell = await show(snapshot({ platforms: { claude: platform("action", "claude_confirmation_required"), openai: platform("sharing") } }), {}, {
+    const shell = await show(snapshot({ platforms: { claude: platform("unconfirmed", "claude_confirmation_required"), openai: platform("ready") } }), {}, {
       prepare: (shell) =>
         shell.answer((method, path) => {
           if (path === "/v1/platforms/claude/login") return { platform: "claude", available: true, email: "d.kim@gmail.com", fingerprint: "5b20" };
@@ -160,7 +160,7 @@ describe("account conclusions", () => {
   });
 
   it("account used by someone else: offers to remove it", async () => {
-    await show(snapshot({ platforms: { claude: platform("sharing"), openai: platform("action", "codex_account_in_use") } }));
+    await show(snapshot({ platforms: { claude: platform("ready"), openai: platform("claimed", "codex_account_in_use") } }));
     const c = await screen.findByRole("article", { name: /OpenAI/ });
     expect(within(c).getByText("这个 ChatGPT 账号已被另一个 TokHive 账号使用。")).toBeInTheDocument();
     await userEvent.click(within(c).getByRole("button", { name: "删除这个账号" }));
@@ -168,14 +168,45 @@ describe("account conclusions", () => {
   });
 
   it("restricted: contact support with the account number", async () => {
-    const shell = await show(snapshot({ platforms: { claude: platform("sharing"), openai: platform("restricted", "banned") } }));
+    const shell = await show(snapshot({ platforms: { claude: platform("ready"), openai: platform("suspended", "banned") } }));
     const c = await screen.findByRole("article", { name: /OpenAI/ });
-    expect(within(c).getByText("平台限制")).toBeInTheDocument();
+    expect(within(c).getByText("已停用")).toBeInTheDocument();
     expect(within(c).getByText("TokHive 暂停了这个账号的共享。")).toBeInTheDocument();
     expect(within(c).queryByRole("button", { name: "暂停共享" })).not.toBeInTheDocument();
     await userEvent.click(within(c).getByRole("button", { name: "复制编号" }));
     expect(shell.copy).toHaveBeenCalledWith("81d0e7aa");
     expect(within(c).getByText("技术详情")).toBeInTheDocument();
+  });
+
+  it("plan not supported: Unsupported, and signing in again is not offered", async () => {
+    await show(snapshot({ platforms: { claude: platform("ready"), openai: platform("unsupported", "model_unavailable") } }));
+    const c = await screen.findByRole("article", { name: /OpenAI/ });
+    expect(within(c).getByText("套餐不支持")).toBeInTheDocument();
+    expect(within(c).getByText("TokHive 提供的模型在这个账号的套餐下都用不了。")).toBeInTheDocument();
+    expect(within(c).queryByRole("button", { name: /重新授权|重新检测/ })).not.toBeInTheDocument();
+  });
+
+  it("busy takes work: it counts as sharing and can be paused", async () => {
+    await show(snapshot({ platforms: { claude: platform("busy", "concurrency_full"), openai: platform("ready") } }));
+    const c = await screen.findByRole("article", { name: /Claude/ });
+    expect(within(c).getByText("满负荷")).toBeInTheDocument();
+    expect(within(c).getByRole("button", { name: "暂停共享" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "2 个账号都在共享" })).toBeInTheDocument();
+  });
+
+  it("a reason this Bee doesn't know: Blocked, update Bee", async () => {
+    await show(snapshot({ platforms: { claude: platform("blocked", "something_new"), openai: platform("ready") } }));
+    const c = await opened(/Claude/);
+    expect(within(c).getByText("无法接单")).toBeInTheDocument();
+    expect(within(c).getByText("这个版本的 Bee 还不认识 TokHive 给的原因，请更新 Bee。")).toBeInTheDocument();
+  });
+
+  it("an older Bee without a status: read from its sharing conclusion", async () => {
+    const old = platform("rejected", "codex_authorization_rejected");
+    delete old.status;
+    await show(snapshot({ platforms: { claude: platform("ready"), openai: old } }));
+    const c = await screen.findByRole("article", { name: /OpenAI/ });
+    expect(within(c).getByText("授权被拒")).toBeInTheDocument();
   });
 
   it("syncing for over ten minutes asks the person to look", async () => {
@@ -186,8 +217,8 @@ describe("account conclusions", () => {
     try {
       shell.push(snapshot({ overview: overview({ accounts: [claude] }), platforms: { claude: platform("syncing", "capabilities_unknown") } }));
       const c = await screen.findByRole("article", { name: /Claude/ });
-      expect(await within(c).findByText(/同步时间比平时长/)).toBeInTheDocument();
-      expect(within(c).getByText("需要你处理")).toBeInTheDocument();
+      expect(await within(c).findByText(/同步已超过 10 分钟/)).toBeInTheDocument();
+      expect(within(c).getByText("正在同步")).toBeInTheDocument();
       await userEvent.click(within(c).getByRole("button", { name: "导出诊断报告" }));
       expect(shell.exportDiagnostics).toHaveBeenCalled();
     } finally {
@@ -225,7 +256,7 @@ describe("pause, resume, remove", () => {
     expect(shell.calls).toContainEqual({ method: "PUT", path: "/v1/platforms/claude/supply", body: { paused: true } });
     expect(within(c).getByRole("button", { name: /正在暂停/ })).toHaveAttribute("aria-busy", "true");
     expect(await screen.findByText("已暂停共享。正在处理的请求会正常完成。")).toBeInTheDocument();
-    shell.push(snapshot({ platforms: { claude: platform("paused", "manually_paused"), openai: platform("sharing") } }));
+    shell.push(snapshot({ platforms: { claude: platform("paused", "manually_paused"), openai: platform("ready") } }));
     expect(await within(c).findByRole("button", { name: "开始共享" })).toBeInTheDocument();
   });
 
@@ -234,7 +265,7 @@ describe("pause, resume, remove", () => {
     shell.answer(() => refuse(502, "supply_unconfirmed"));
     const c = await pauseClaude();
     expect(await within(c).findByRole("alert")).toHaveTextContent("暂停失败：TokHive 没有确认这次操作，共享状态保持不变。");
-    expect(within(c).getByText("共享中")).toBeInTheDocument();
+    expect(within(c).getByText("可接单")).toBeInTheDocument();
     expect(within(c).getByRole("button", { name: "暂停共享" })).toBeInTheDocument();
     shell.answer(() => ({ paused: true }));
     await userEvent.click(within(c).getByRole("button", { name: "重试" }));
@@ -243,7 +274,7 @@ describe("pause, resume, remove", () => {
   });
 
   it("a resume that cannot reach the background service says so", async () => {
-    const shell = await show(snapshot({ platforms: { claude: platform("paused", "manually_paused"), openai: platform("sharing") } }));
+    const shell = await show(snapshot({ platforms: { claude: platform("paused", "manually_paused"), openai: platform("ready") } }));
     shell.answer(() => refuse(0, "unreachable"));
     const c = await screen.findByRole("article", { name: /Claude/ });
     await userEvent.click(within(c).getByRole("button", { name: "开始共享" }));
@@ -283,7 +314,7 @@ describe("pause, resume, remove", () => {
   });
 
   it("a switch Hive did not confirm keeps the card and says why", async () => {
-    const shell = await show(snapshot({ platforms: { claude: platform("action", "claude_confirmation_required"), openai: platform("sharing") } }));
+    const shell = await show(snapshot({ platforms: { claude: platform("unconfirmed", "claude_confirmation_required"), openai: platform("ready") } }));
     shell.answer((method) => (method === "POST" ? refuse(502, "confirmation_unconfirmed") : { available: false }));
     const c = await screen.findByRole("article", { name: /Claude/ });
     await userEvent.click(within(c).getByRole("button", { name: "改用新账号" }));
@@ -321,7 +352,7 @@ describe("global banners", () => {
     expect(await screen.findByText("正在重新连接 TokHive…")).toBeInTheDocument();
     expect(screen.getByText("连接中")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "暂时无法显示共享状态" })).toBeInTheDocument();
-    expect(within(card(/Claude/)).queryByText("共享中")).not.toBeInTheDocument();
+    expect(within(card(/Claude/)).queryByText("可接单")).not.toBeInTheDocument();
   });
 
   it("replaced: link this computer again", async () => {
@@ -342,7 +373,7 @@ describe("global banners", () => {
       snapshot({
         service: "external",
         overview: overview({ mode: "cli", accounts: undefined, sources: [{ name: "claude", platform: "claude" }] }),
-        platforms: { claude: platform("sharing") },
+        platforms: { claude: platform("ready") },
       }),
     );
     expect(await screen.findByText(/Bee 正由命令行或系统服务在后台运行/)).toBeInTheDocument();
@@ -378,10 +409,10 @@ describe("global banners", () => {
 
 describe("English", () => {
   it("shows the home page in English", async () => {
-    await show(snapshot({ platforms: { claude: platform("action", "claude_authorization_rejected"), openai: platform("paused", "manually_paused") } }), { language: "en", resolved_language: "en" });
+    await show(snapshot({ platforms: { claude: platform("rejected", "claude_authorization_rejected"), openai: platform("paused", "manually_paused") } }), { language: "en", resolved_language: "en" });
     expect(await screen.findByRole("heading", { name: "1 account needs your attention" })).toBeInTheDocument();
     const c = card(/Claude/);
-    expect(within(c).getByText("Needs your attention")).toBeInTheDocument();
+    expect(within(c).getByText("Rejected")).toBeInTheDocument();
     expect(within(c).getByText("Claude rejected this account's sign-in. It has usually expired.")).toBeInTheDocument();
     expect(within(c).getByRole("button", { name: "I signed in again, check again" })).toBeInTheDocument();
     expect(within(card(/OpenAI/)).getByRole("button", { name: "Start sharing" })).toBeInTheDocument();

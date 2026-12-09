@@ -90,9 +90,9 @@ impl Awake {
     }
 }
 
-/// Whether any account in Bee's platforms is sharing now.
+/// Whether any account in Bee's platforms takes work now.
 pub fn sharing(platforms: &std::collections::BTreeMap<String, serde_json::Value>) -> bool {
-    platforms.values().any(|p| p["sharing"]["state"] == "sharing")
+    platforms.values().any(|p| crate::state::taking(crate::state::status_id(p)))
 }
 
 #[cfg(test)]
@@ -105,10 +105,13 @@ mod tests {
     fn only_a_sharing_account_counts() {
         let mut platforms = BTreeMap::new();
         assert!(!sharing(&platforms));
-        platforms.insert("claude".to_string(), json!({ "sharing": { "state": "paused" } }));
+        platforms.insert("claude".to_string(), json!({ "status": { "id": "paused" } }));
         assert!(!sharing(&platforms));
-        platforms.insert("openai".to_string(), json!({ "sharing": { "state": "sharing" } }));
+        platforms.insert("openai".to_string(), json!({ "status": { "id": "busy" } }));
         assert!(sharing(&platforms));
+        // A Bee that predates the status gives only its sharing conclusion.
+        let older = BTreeMap::from([("claude".to_string(), json!({ "sharing": { "state": "sharing" } }))]);
+        assert!(sharing(&older));
     }
 
     #[cfg(target_os = "macos")]

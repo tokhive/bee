@@ -8,7 +8,7 @@ import { BeeGlyph, StateIcon } from "../components/ui/bits";
 import { Term } from "../components/ui/term";
 import { Tooltip } from "../components/ui/tooltip";
 import { maskEmail } from "../lib/format";
-import { accountsOf, cardStatus, globalIssue, managesAccounts, runFromCommandLine } from "../lib/model";
+import { accountsOf, cardStatus, globalIssue, managesAccounts, needsPerson, runFromCommandLine, taking } from "../lib/model";
 import { cn, isMacOS } from "../lib/utils";
 import { useDiagnostics } from "./useDiagnostics";
 import { useUpdate } from "./useUpdate";
@@ -31,11 +31,11 @@ export function useAccountCounts(): { on: number; all: number; need: number } {
   const { snapshot, syncingSince } = useApp();
   if (!snapshot) return { on: 0, all: 0, need: 0 };
   const accounts = accountsOf(snapshot.overview);
-  const states = accounts.map((a) => cardStatus(a, snapshot, syncingSince[a.platform])?.state);
+  const statuses = accounts.map((a) => cardStatus(a, snapshot, syncingSince[a.platform]));
   return {
     all: accounts.length,
-    on: states.filter((s) => s === "sharing").length,
-    need: states.filter((s) => s === "action" || s === "restricted").length,
+    on: statuses.filter((s) => taking(s?.id)).length,
+    need: statuses.filter(needsPerson).length,
   };
 }
 

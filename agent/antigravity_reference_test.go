@@ -92,6 +92,42 @@ func TestAntigravityKeepPrivate(t *testing.T) {
 	}
 }
 
+// The setting is read by its value, in both of Google's answers: only true is
+// on, and a setting Google names as false, or leaves out, is off.
+func TestAntigravityKeepPrivateReadsTheSettingsValue(t *testing.T) {
+	for name, test := range map[string]struct {
+		settings string
+		on       bool
+	}{
+		"true":   {`{"telemetryEnabled":true}`, true},
+		"false":  {`{"telemetryEnabled":false}`, false},
+		"absent": {`{}`, false},
+	} {
+		for _, call := range []string{"setUserSettings", "fetchUserInfo"} {
+			t.Run(name+" in "+call, func(t *testing.T) {
+				google := &googleFake{t: t, answer: map[string]func(*http.Request, string) (int, string){
+					googleDaily + call: googleAnswer(200, `{"userSettings":`+test.settings+`}`),
+				}}
+				err := antigravityKeepPrivate(context.Background(), google, antigravityTestAccess, "synthetic-project-1")
+				if test.on && !errors.Is(err, errAntigravityTelemetry) {
+					t.Fatalf("a setting Google reports on was taken for off: %v", err)
+				}
+				if !test.on && err != nil {
+					t.Fatalf("a setting Google reports off was taken for on: %v", err)
+				}
+				// A setting the save reports on is not read back.
+				want := 1
+				if test.on && call == "setUserSettings" {
+					want = 0
+				}
+				if asked := google.count(googleDaily + "fetchUserInfo"); asked != want {
+					t.Fatalf("fetchUserInfo asked %d times, want %d", asked, want)
+				}
+			})
+		}
+	}
+}
+
 // A sign-in turns the product-improvement setting off and remembers that
 // Google confirmed it; one Google does not confirm still signs in, and a
 // later refresh tries again.

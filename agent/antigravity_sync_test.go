@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -520,5 +522,107 @@ func TestAntigravityRefreshRefusesATaskForAnotherSignIn(t *testing.T) {
 	task.AccountFingerprint = auth.AccountFingerprint
 	if _, err := source.refresh(ctx, task); !errors.Is(err, errAntigravityLock) {
 		t.Fatal("a refresh ran beside another writer", err)
+	}
+}
+
+// A sign-in from another terminal, or the desktop app, may be stored while a
+// refresh waits for Google. It takes the lock at once, since the refresh does
+// not hold it while Google is asked, and the refresh then leaves it as it is,
+// whether Google renewed the old token or refused it for good.
+func TestAntigravityRefreshKeepsASignInStoredWhileGoogleWasAsked(t *testing.T) {
+	for name, answer := range map[string]func(*http.Request, string) (int, string){
+		"renewed": googleAnswer(200, antigravityRefreshedTokens),
+		"refused": googleAnswer(400, `{"error":"invalid_grant","error_description":"Token has been expired or revoked."}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			credential := antigravitySample(time.Now().Add(time.Minute))
+			directory, store := antigravityFixture(t, credential)
+			replacement := antigravitySample(time.Now().Add(time.Hour))
+			replacement.UserID, replacement.AccessToken, replacement.Email = "998877665544332211000", "ya29.synthetic-other-access", "other@example.test"
+			google := &googleFake{t: t, answer: map[string]func(*http.Request, string) (int, string){
+				googleTokenURL: func(r *http.Request, body string) (int, string) {
+					// The sign-in is stored as antigravity-login stores one, and
+					// does not wait for the refresh in flight.
+					ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+					defer cancel()
+					unlock, err := store.lock(ctx)
+					if err != nil {
+						t.Error("a sign-in waited on a refresh that was asking Google:", err)
+						return 0, ""
+					}
+					defer unlock()
+					if err := store.write(replacement); err != nil {
+						t.Error(err)
+					}
+					return answer(r, body)
+				},
+				googleProd + "loadCodeAssist": googleAnswer(200, antigravityTestLoad),
+			}}
+			source := &antigravitySource{directory: directory, transport: google}
+			auth := credential.metadata()
+			task := beewire.MaintenanceTask{ID: "google-task", Kind: "refresh_authorization", Platform: beewire.GooglePlatform, AccountFingerprint: auth.AccountFingerprint, CredentialRevision: auth.CredentialRevision}
+			if _, err := source.refresh(context.Background(), task); !errors.Is(err, errAntigravitySourceChanged) {
+				t.Fatal("a refresh did not notice the sign-in stored meanwhile:", err)
+			}
+			if stored, err := store.read(); err != nil || !stored.same(replacement) {
+				t.Fatalf("the refresh overwrote the sign-in stored meanwhile: user %s rejected %q err %v", stored.UserID, stored.Rejected, err)
+			}
+			if google.count(googleTokenURL) != 1 {
+				t.Fatalf("Google asked %d times", google.count(googleTokenURL))
+			}
+		})
+	}
+}
+
+// lockedLog collects log lines that background work may write while a test
+// reads them.
+type lockedLog struct {
+	mu   sync.Mutex
+	text bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.String()
+}
+
+// An account query that fails after a refresh keeps the stored project and
+// plan, and says why without the tokens.
+func TestAntigravityRefreshLogsAnAccountQueryThatFailed(t *testing.T) {
+	credential := antigravitySample(time.Now().Add(time.Minute))
+	directory, store := antigravityFixture(t, credential)
+	refused := `{"error":{"code":503,"message":"synthetic outage for ya29.synthetic-renewed-access"}}`
+	google := &googleFake{t: t, answer: map[string]func(*http.Request, string) (int, string){
+		googleTokenURL:                 googleAnswer(200, antigravityRefreshedTokens),
+		googleProd + "loadCodeAssist":  googleAnswer(503, refused),
+		googleDaily + "loadCodeAssist": googleAnswer(503, refused),
+	}}
+	var logs lockedLog
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+	source := &antigravitySource{directory: directory, transport: google}
+	auth := credential.metadata()
+	task := beewire.MaintenanceTask{ID: "google-task", Kind: "refresh_authorization", Platform: beewire.GooglePlatform, AccountFingerprint: auth.AccountFingerprint, CredentialRevision: auth.CredentialRevision}
+	saved, err := source.refresh(context.Background(), task)
+	if err != nil || saved.AccessToken != "ya29.synthetic-renewed-access" || saved.ProjectID != credential.ProjectID || saved.Plan != credential.Plan {
+		t.Fatalf("refresh: plan %s project %s err %v", saved.Plan, saved.ProjectID, err)
+	}
+	if stored, _ := store.read(); !stored.same(saved) {
+		t.Fatal("the refreshed sign-in was not stored")
+	}
+	text := logs.String()
+	if !strings.Contains(text, "level=WARN") || !strings.Contains(text, "project and plan were not read again") || !strings.Contains(text, "503") {
+		t.Fatalf("the failed account query was not logged: %s", text)
+	}
+	if strings.Contains(text, "synthetic-renewed-access") || strings.Contains(text, "synthetic-google-refresh") {
+		t.Fatalf("the log shows a token: %s", text)
 	}
 }

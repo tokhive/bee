@@ -411,6 +411,10 @@ func TestOpenAIReportsTheLocalCodexVersion(t *testing.T) {
 		if result.Status != "ready" || result.ClientVersion != want {
 			t.Fatalf("observation %d = %s with version %q, want ready with %q (%s)", sequence, result.Status, result.ClientVersion, want, s.failure)
 		}
+		// The report names the machine the queries named.
+		if " "+result.ClientPlatform != codexUserAgentSuffix() || !result.ValidFor("openai", time.Now()) {
+			t.Fatalf("observation %d reported platform %q, want %q", sequence, result.ClientPlatform, codexUserAgentSuffix())
+		}
 		if last := f.versions[len(f.versions)-1]; last != [2]string{want, "codex_cli_rs/" + want + codexUserAgentSuffix()} {
 			t.Fatalf("models were listed as %v, want %s", last, want)
 		}

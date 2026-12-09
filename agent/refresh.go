@@ -149,9 +149,30 @@ func (source codexSource) executeMaintenance(ctx context.Context, task beewire.M
 	return latest, nil
 }
 
+// codexRefreshWindow is how close to expiry Codex refreshes an access token
+// ahead of time (codex-rs login auth manager,
+// CHATGPT_ACCESS_TOKEN_REFRESH_WINDOW_MINUTES); Hive asks for a refresh in
+// the same window.
+const codexRefreshWindow = 5 * time.Minute
+
+// codexRefreshReason is the refresh_reason Codex would give for this refresh
+// (codex-rs login oauth client RefreshReason, sent by 0.174.0 and 0.175.0).
+// Hive asks a Bee to refresh a ChatGPT token when it is about to expire,
+// which Codex calls proactive_expiry; otherwise because the token was
+// rejected or no longer names the account's plan, and Codex refreshes a
+// rejected token as unauthorized_recovery.
+func codexRefreshReason(expiresAt, now time.Time) string {
+	if !now.Add(codexRefreshWindow).Before(expiresAt) {
+		return "proactive_expiry"
+	}
+	return "unauthorized_recovery"
+}
+
 func refreshCodex(ctx context.Context, current codexCredential, transport http.RoundTripper, version string) (codexCredential, error) {
 	var empty codexCredential
-	body, _ := json.Marshal(map[string]string{"client_id": "app_EMoamEEZ73f0CkXaXp7hrann", "grant_type": "refresh_token", "refresh_token": current.refreshToken})
+	// Codex writes the body from a sorted map, as json.Marshal does here:
+	// client_id, grant_type, refresh_reason, refresh_token.
+	body, _ := json.Marshal(map[string]string{"client_id": "app_EMoamEEZ73f0CkXaXp7hrann", "grant_type": "refresh_token", "refresh_reason": codexRefreshReason(current.ExpiresAt, time.Now()), "refresh_token": current.refreshToken})
 	req, err := http.NewRequestWithContext(ctx, "POST", "https://auth.openai.com/oauth/token", bytes.NewReader(body))
 	if err != nil {
 		return empty, errRefreshRecovery
@@ -160,9 +181,9 @@ func refreshCodex(ctx context.Context, current codexCredential, transport http.R
 	// with the Go default User-Agent and no originator is a combination no
 	// official Codex ever produces. Codex sends it with its default client:
 	// the content type the request sets, then the originator and User-Agent
-	// that client adds to every request, and no version (codex-rs 0.174.0,
-	// login oauth client; read from its source, since a refresh cannot be
-	// made to happen for a capture).
+	// that client adds to every request, and no version (codex-rs 0.174.0
+	// and 0.175.0, login oauth client; read from its source, since a refresh
+	// cannot be made to happen for a capture).
 	if version == "" {
 		version = defaultCodexClientVersion
 	}

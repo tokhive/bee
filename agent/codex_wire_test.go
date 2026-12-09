@@ -172,7 +172,8 @@ func TestCodexRequestsLeaveAsTheCLISendsThem(t *testing.T) {
 	upstream.mu.Lock()
 	defer upstream.mu.Unlock()
 	agent := "codex_cli_rs/0.174.0" + codexUserAgentSuffix()
-	const refresh = `{"client_id":"app_EMoamEEZ73f0CkXaXp7hrann","grant_type":"refresh_token","refresh_token":"synthetic-refresh"}`
+	// The token carries no expiry here, so it counts as expiring.
+	const refresh = `{"client_id":"app_EMoamEEZ73f0CkXaXp7hrann","grant_type":"refresh_token","refresh_reason":"proactive_expiry","refresh_token":"synthetic-refresh"}`
 	want := []string{
 		"GET /backend-api/codex/models?client_version=0.174.0 HTTP/1.1\r\n" +
 			"version: 0.174.0\r\n" +
@@ -571,5 +572,23 @@ func TestCodexBodyClosesWithoutWaitingForTheRest(t *testing.T) {
 	res.Body.Close()
 	if elapsed := time.Since(started); elapsed > 2*time.Second {
 		t.Fatalf("closing the body took %s", elapsed)
+	}
+}
+
+// A refresh names why it was asked for, as Codex does: a token within five
+// minutes of expiry, or already expired, is refreshed ahead of time; any
+// other refresh Hive asks for follows a rejected or outdated token.
+func TestCodexRefreshReasonFollowsCodex(t *testing.T) {
+	now := time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)
+	for expiresAt, want := range map[time.Time]string{
+		{}:                           "proactive_expiry",
+		now.Add(-time.Hour):          "proactive_expiry",
+		now.Add(5 * time.Minute):     "proactive_expiry",
+		now.Add(5*time.Minute + 1):   "unauthorized_recovery",
+		now.Add(10 * 24 * time.Hour): "unauthorized_recovery",
+	} {
+		if got := codexRefreshReason(expiresAt, now); got != want {
+			t.Errorf("expiry %s: reason %q, want %q", expiresAt, got, want)
+		}
 	}
 }

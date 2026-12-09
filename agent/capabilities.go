@@ -103,7 +103,7 @@ func (s capabilitySource) valid() bool {
 // defaultCodexClientVersion is the Codex release Bee speaks as when neither
 // the installed Codex nor its directory says which one runs. Keep it equal to
 // Hive's.
-const defaultCodexClientVersion = "0.174.0"
+const defaultCodexClientVersion = "0.175.0"
 
 // installedCodexVersion reads the release of the codex on PATH; tests
 // replace it.
@@ -484,6 +484,11 @@ func (s *capabilitySource) observe(ctx context.Context, credential codexCredenti
 	result.Status = "ready"
 	result.Plan = credential.Plan
 	result.ClientVersion = s.version
+	// The machine these queries named, for Hive to send the account's
+	// relayed requests with.
+	if platform := strings.TrimPrefix(codexUserAgentSuffix(), " "); beewire.ValidClientPlatform(platform) {
+		result.ClientPlatform = platform
+	}
 	catalog := s.metadataModels
 	result.MetadataObservedAt = s.metadataAt
 	if refreshMetadata {
@@ -552,7 +557,7 @@ func (cfg *egressConfig) synchronizeCapabilities(ctx context.Context, state loca
 	report := beewire.CapabilityReport{Capabilities: snapshot, Lease: lease, AccountGeneration: cfg.accountGeneration, AccountFingerprint: hex.EncodeToString(fingerprint[:]), CredentialRevision: hex.EncodeToString(revision[:])}
 	if snapshot.Status == "ready" && !force && cfg.capabilityRevision == report.CredentialRevision && cfg.metadataGeneration == cfg.accountGeneration && cfg.metadataLease == lease && !cfg.metadataReportedAt.IsZero() && cfg.metadataReportedAt.Equal(snapshot.MetadataObservedAt) && slices.Equal(cfg.metadataModels, snapshot.Models) {
 		report.ReuseMetadata = true
-		report.Plan, report.Models, report.MetadataObservedAt, report.ClientVersion = "", nil, time.Time{}, ""
+		report.Plan, report.Models, report.MetadataObservedAt, report.ClientVersion, report.ClientPlatform = "", nil, time.Time{}, "", ""
 	}
 	if err := callState(ctx, httpClient(), state, "/api/bee/platforms/openai/capabilities", "POST", report, nil); err != nil {
 		var failure *apiFailure

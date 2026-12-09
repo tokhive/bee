@@ -22,6 +22,17 @@ import (
 // stored is a missed optimisation, never a failure to report.
 type cooldownStore struct{ path string }
 
+// cooldownStoreIn is the cooldown file of a Bee configuration directory. The
+// running Bee and a command checking the same account share it, so neither
+// queries an endpoint that asked the other to wait. No directory keeps no
+// cooldown.
+func cooldownStoreIn(directory string) cooldownStore {
+	if directory == "" {
+		return cooldownStore{}
+	}
+	return cooldownStore{path: filepath.Join(directory, "capability-cooldown.json")}
+}
+
 // entry records which account a cooldown belongs to. An account change already
 // clears the in-memory backoff, and a stored one must not outlive its account
 // either.

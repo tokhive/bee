@@ -447,7 +447,10 @@ func readAntigravityCapabilities(ctx context.Context, store antigravityStore, tr
 	if err != nil {
 		return beewire.Capabilities{}, failCause("BEE-ANTIGRAVITY-SOURCE", err)
 	}
-	var source antigravityCapabilitySource
+	// The running Bee keeps the account's cooldown in the same directory
+	// (useStateDirectory). A check answers from one the Bee is serving
+	// without asking Google, and keeps one Google names for the Bee to serve.
+	source := antigravityCapabilitySource{cooldown: cooldownStoreIn(store.directory)}
 	snapshot := source.observe(ctx, credential, 1, transport)
 	if current, err := store.read(); err != nil || !current.same(credential) {
 		return beewire.Capabilities{}, errAntigravitySourceChanged

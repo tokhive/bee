@@ -143,7 +143,7 @@ func TestAntigravityRequestsLeaveAsTheCLISendsThem(t *testing.T) {
 	want := []string{
 		"POST /v1internal:loadCodeAssist HTTP/1.1\r\n" +
 			"Host: daily-cloudcode-pa.googleapis.com\r\n" +
-			"User-Agent: " + beewire.AntigravityUserAgent(beewire.AntigravityClientVersion) + "\r\n" +
+			"User-Agent: " + beewire.AntigravityUserAgent("", "") + "\r\n" +
 			"Content-Length: 38\r\n" +
 			"Authorization: Bearer synthetic-access\r\n" +
 			"Content-Type: application/json\r\n" +

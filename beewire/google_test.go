@@ -33,17 +33,25 @@ func TestAntigravityModelFollowsTheThinkingLevelAnAccountLists(t *testing.T) {
 }
 
 func TestAntigravityUserAgentNamesTheReleaseBuild(t *testing.T) {
-	for _, test := range []struct{ version, want string }{
-		// The User-Agents agy 1.5.24 and 1.5.26 sent, byte for byte.
-		{"1.5.24", "antigravity/cli/1.5.24 (aidev_client; os_type=darwin; arch=arm64; cl=1035940972; auth_method=consumer)"},
-		{"1.5.26", "antigravity/cli/1.5.26 (aidev_client; os_type=darwin; arch=arm64; cl=1038183979; auth_method=consumer)"},
-		// A release whose build is not known, or no release at all, is
-		// sent as the default one rather than with a build it is not.
-		{"1.9.0", "antigravity/cli/1.5.26 (aidev_client; os_type=darwin; arch=arm64; cl=1038183979; auth_method=consumer)"},
-		{"", "antigravity/cli/1.5.26 (aidev_client; os_type=darwin; arch=arm64; cl=1038183979; auth_method=consumer)"},
+	for _, test := range []struct{ version, build, want string }{
+		// The User-Agents agy 1.5.24, 1.5.26 and 1.5.27 sent, byte for byte.
+		{"1.5.24", "", "antigravity/cli/1.5.24 (aidev_client; os_type=darwin; arch=arm64; cl=1035940972; auth_method=consumer)"},
+		{"1.5.26", "", "antigravity/cli/1.5.26 (aidev_client; os_type=darwin; arch=arm64; cl=1038183979; auth_method=consumer)"},
+		{"1.5.27", "1039158183", "antigravity/cli/1.5.27 (aidev_client; os_type=darwin; arch=arm64; cl=1039158183; auth_method=consumer)"},
+		// A release read off an installed agy is sent with the build read
+		// beside it, whether or not it is recorded here.
+		{"1.5.25", "1036773067", "antigravity/cli/1.5.25 (aidev_client; os_type=darwin; arch=arm64; cl=1036773067; auth_method=consumer)"},
+		// A release whose build is not known, a build that is not one, or no
+		// release at all, is sent as the default one rather than with a
+		// build it is not.
+		{"1.9.0", "", "antigravity/cli/1.5.27 (aidev_client; os_type=darwin; arch=arm64; cl=1039158183; auth_method=consumer)"},
+		{"1.9.0", "12345; x=y", "antigravity/cli/1.5.27 (aidev_client; os_type=darwin; arch=arm64; cl=1039158183; auth_method=consumer)"},
+		{"1.5.26", "abc", "antigravity/cli/1.5.26 (aidev_client; os_type=darwin; arch=arm64; cl=1038183979; auth_method=consumer)"},
+		{"1.5.27; x", "1039158183", "antigravity/cli/1.5.27 (aidev_client; os_type=darwin; arch=arm64; cl=1039158183; auth_method=consumer)"},
+		{"", "", "antigravity/cli/1.5.27 (aidev_client; os_type=darwin; arch=arm64; cl=1039158183; auth_method=consumer)"},
 	} {
-		if got := AntigravityUserAgent(test.version); got != test.want {
-			t.Errorf("%q: got %q, want %q", test.version, got, test.want)
+		if got := AntigravityUserAgent(test.version, test.build); got != test.want {
+			t.Errorf("%q %q: got %q, want %q", test.version, test.build, got, test.want)
 		}
 	}
 	if _, known := antigravityChangelists[AntigravityClientVersion]; !known {
@@ -131,9 +139,27 @@ func TestGoogleCapabilities(t *testing.T) {
 		t.Fatal("model enums were checked against the wrong platform or status")
 	}
 	c.ModelEnums = nil
-	c.Models, c.ClientVersion = []string{"gemini-4-carbon"}, "2.23.0"
+	c.Models, c.ClientVersion = []string{"gemini-4-carbon"}, "1.5.27"
 	if c.ValidFor(GooglePlatform, now) {
-		t.Fatal("a Google report named a client release")
+		t.Fatal("a Google report named an agy release without its build")
+	}
+	c.ClientBuild = "1039158183"
+	if !c.ValidFor(GooglePlatform, now) {
+		t.Fatal("a Google report could not name the agy release and build beside it")
+	}
+	c.ClientVersion = ""
+	if c.ValidFor(GooglePlatform, now) {
+		t.Fatal("a Google report named an agy build without its release")
+	}
+	c.ClientVersion, c.ClientBuild = "1.5.27", "1039158183; cl=1"
+	if c.ValidFor(GooglePlatform, now) {
+		t.Fatal("a Google report named a build that is not one")
+	}
+	for _, platform := range []string{"openai", "claude"} {
+		other := Capabilities{Sequence: 1, ObservedAt: now, Status: "ready", Models: []string{}, Windows: []QuotaWindow{five, week}, ClientVersion: "1.5.27", ClientBuild: "1039158183"}
+		if other.ValidFor(platform, now) {
+			t.Fatalf("a %s report named a build", platform)
+		}
 	}
 }
 

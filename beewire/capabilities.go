@@ -38,6 +38,12 @@ type Capabilities struct {
 	// reported and reused with the models.
 	ClientVersion string `json:"client_version,omitempty"`
 
+	// ClientBuild, for a Google account, is the build of the Antigravity CLI
+	// release in ClientVersion: the changelist its User-Agent names (cl=),
+	// read with the release off the agy on the Provider's machine. A Google
+	// report carries both or neither (ValidClientBuild).
+	ClientBuild string `json:"client_build,omitempty"`
+
 	// ClientPlatform, for an OpenAI account, is the platform part of the
 	// User-Agent a Codex on the Provider's machine writes, such as
 	// "(Mac OS 27.2.1; arm64) unknown": the machine Bee's own requests for
@@ -254,6 +260,9 @@ func (c Capabilities) ValidFor(platform string, now time.Time) bool {
 	if c.ClientPlatform != "" && (c.Status != "ready" || platform != "openai" || !ValidClientPlatform(c.ClientPlatform)) {
 		return false
 	}
+	if c.ClientBuild != "" && (c.Status != "ready" || platform != GooglePlatform || !ValidClientBuild(c.ClientBuild)) {
+		return false
+	}
 	seen := map[string]bool{}
 	for _, model := range c.Models {
 		if !capabilityModelID.MatchString(model) || seen[model] || platform == "claude" && ClaudeModelFamily(model) == "" {
@@ -288,7 +297,9 @@ func (c Capabilities) ValidFor(platform string, now time.Time) bool {
 		// Per group, the five-hour window, the weekly one, or both: a plan
 		// without a paid tier is refreshed weekly only. The Gemini group's
 		// windows are unscoped and the Claude group's are scoped "claude".
-		if len(c.Windows) < 1 || len(c.Windows) > 4 || !KnownPlan(platform, c.Plan) || c.ClientVersion != "" {
+		// The agy release and its build come together: a release alone
+		// cannot say which build to send.
+		if len(c.Windows) < 1 || len(c.Windows) > 4 || !KnownPlan(platform, c.Plan) || (c.ClientVersion == "") != (c.ClientBuild == "") {
 			return false
 		}
 	} else {

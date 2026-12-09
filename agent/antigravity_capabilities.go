@@ -191,6 +191,11 @@ func (s *antigravityCapabilitySource) observe(ctx context.Context, credential an
 	result.Status, result.Plan, result.Windows = "ready", plan, windows
 	result.Models, result.ThinkingLevels = antigravityAvailable(models, levels, spent, now)
 	result.ModelEnums = antigravityEnumsOf(enums, result.Models)
+	// Hive sends the account's requests as the agy on this machine, when
+	// there is one; otherwise as the release it was built with.
+	if agy := installedAgy(ctx); agy.version != "" {
+		result.ClientVersion, result.ClientBuild = agy.version, agy.build
+	}
 	result.MetadataObservedAt = s.metadataAt
 	if metadataFresh {
 		result.MetadataObservedAt = now

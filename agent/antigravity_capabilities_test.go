@@ -122,8 +122,9 @@ const antigravityTestModels = `{"models":{
 func antigravityCapabilityGoogle(t *testing.T, base string) *googleFake {
 	t.Helper()
 	check := func(r *http.Request, body string, wantBody string) {
+		agy := installedAgy(r.Context())
 		if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer "+antigravityTestAccess || r.Header.Get("Content-Type") != "application/json" ||
-			r.Header.Get("User-Agent") != beewire.AntigravityUserAgent(beewire.AntigravityClientVersion) {
+			r.Header.Get("User-Agent") != beewire.AntigravityUserAgent(agy.version, agy.build) {
 			t.Errorf("%s headers %v", r.URL.Path, r.Header)
 		}
 		if wantBody != "" && body != wantBody {

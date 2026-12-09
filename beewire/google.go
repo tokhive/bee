@@ -1,6 +1,9 @@
 package beewire
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // GooglePlatform is the platform of a Google account that reaches Gemini
 // models, and the Claude models Antigravity offers it, through its
@@ -18,37 +21,53 @@ const (
 )
 
 // AntigravityClientVersion is the Antigravity CLI (agy) release requests are
-// sent as when nothing configures another. The upstream lists newer models
-// only to a recent enough client, so this follows the releases rather than
-// staying put. agy 1.5.24 was listed the Gemini 4 and Claude 5.5 models.
-const AntigravityClientVersion = "1.5.26"
+// sent as when the account reports none: no agy on the Provider's machine, or
+// one Bee could not read. The upstream lists newer models only to a recent
+// enough client, so this follows the releases rather than staying put. agy
+// 1.5.24 was listed the Gemini 4 and Claude 5.5 models.
+const AntigravityClientVersion = "1.5.27"
 
 // antigravityChangelists are the builds of agy releases: its User-Agent names
-// the build (cl=...) beside the release. The build is not the Go toolchain's
-// cl/ in the binary; it is read off a capture of the release's own requests.
-// agy 1.5.24 sent, on 2026-12-04,
+// the build (cl=...) beside the release. agy 1.5.24 sent, on 2026-12-04,
 //
 //	antigravity/cli/1.5.24 (aidev_client; os_type=darwin; arch=arm64; cl=1035940972; auth_method=consumer)
 //
-// and agy 1.5.26, on 2026-12-08, the same with its own release and build
-// 1038183979. Add the release's entry when AntigravityClientVersion moves.
+// and agy 1.5.26 and 1.5.27, on 2026-12-08 and 2026-12-09, the same with
+// their own release and build. The build is the changelist in the binary's
+// build stamp ("changelist 1039158183 with baseline 1039158183"), which is
+// how Bee reads it off an installed agy; it is not the Go toolchain's cl/
+// elsewhere in the binary. Add the release's entry when
+// AntigravityClientVersion moves.
 var antigravityChangelists = map[string]string{
 	"1.5.24": "1035940972",
 	"1.5.26": "1038183979",
+	"1.5.27": "1039158183",
 }
 
-// AntigravityUserAgent is the User-Agent of the Antigravity CLI at version,
-// signed in with a personal Google account as a Bee's accounts are. A Bee's
-// account calls and Hive's generation requests both send it, so the upstream
-// sees one client for an account. A release whose build is not known is sent
-// as AntigravityClientVersion, so the User-Agent never pairs a release with
-// another release's build.
-func AntigravityUserAgent(version string) string {
-	changelist, known := antigravityChangelists[version]
-	if !known || !ValidClientVersion(version) {
-		version, changelist = AntigravityClientVersion, antigravityChangelists[AntigravityClientVersion]
+var clientBuild = regexp.MustCompile(`^[0-9]{6,12}$`)
+
+// ValidClientBuild reports whether build is an agy build number, the
+// changelist its User-Agent names, fit to send as a header.
+func ValidClientBuild(build string) bool { return clientBuild.MatchString(build) }
+
+// AntigravityUserAgent is the User-Agent of the Antigravity CLI at a release
+// and build, signed in with a personal Google account as a Bee's accounts
+// are. A Bee's account calls and Hive's generation requests both send the
+// release and build the account reports (Capabilities.ClientVersion and
+// ClientBuild, read off the agy on the Provider's machine), so the upstream
+// sees one client for an account, the one installed beside it. Without a
+// build, a release whose build is recorded here is sent with it; anything
+// else is sent as AntigravityClientVersion, so the User-Agent never pairs a
+// release with another release's build.
+func AntigravityUserAgent(version, build string) string {
+	if !ValidClientVersion(version) || !ValidClientBuild(build) {
+		known, ok := antigravityChangelists[version]
+		if !ok || !ValidClientVersion(version) {
+			version, known = AntigravityClientVersion, antigravityChangelists[AntigravityClientVersion]
+		}
+		build = known
 	}
-	return "antigravity/cli/" + version + " (aidev_client; os_type=darwin; arch=arm64; cl=" + changelist + "; auth_method=consumer)"
+	return "antigravity/cli/" + version + " (aidev_client; os_type=darwin; arch=arm64; cl=" + build + "; auth_method=consumer)"
 }
 
 // AntigravityHostFor is the host that serves an account on plan.

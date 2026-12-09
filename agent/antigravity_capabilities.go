@@ -165,6 +165,7 @@ func (s *antigravityCapabilitySource) observe(ctx context.Context, credential an
 		var listing struct {
 			Models        map[string]json.RawMessage `json:"models"`
 			GroupedModels map[string]json.RawMessage `json:"groupedModels"`
+			ImageModels   json.RawMessage            `json:"imageGenerationModelIds"`
 		}
 		if err := antigravityFetchModels.post(ctx, transport, antigravityBase(beewire.AntigravityHostFor(plan)), credential.AccessToken, body, &listing); err != nil {
 			return refused(err)
@@ -172,7 +173,7 @@ func (s *antigravityCapabilitySource) observe(ctx context.Context, credential an
 		if listing.Models == nil {
 			return fail("fetchAvailableModels lists no models")
 		}
-		models = antigravityModels(listing.Models)
+		models = antigravityModels(listing.Models, antigravityImageModels(listing.ImageModels))
 		levels = antigravityThinkingLevels(listing.GroupedModels, models)
 		spent = antigravitySpent(listing.Models, now)
 		enums = antigravityModelEnums(listing.Models, models)
@@ -205,19 +206,39 @@ func (s *antigravityCapabilitySource) observe(ctx context.Context, credential an
 	return result
 }
 
-// antigravityModels are the Gemini and Claude text models of a listing, under
-// the names the upstream serves them by: a thinking model is listed once per
-// level, and Hive finds a catalog model among those names. Image models are
-// metered apart and are not supplied, nor are the other partner models.
-func antigravityModels(listed map[string]json.RawMessage) []string {
+// antigravityModels are the models of a listing a Google account supplies,
+// under the names the upstream serves them by: its Gemini and Claude models,
+// and the image generation models the listing names (images). A thinking
+// model is listed once per level, and Hive finds a catalog model among those
+// names. The other partner models are not supplied.
+//
+// Which models generate images is the listing's word and never read off a
+// name: gemini-nano-banana-3 is one without "image" in it. Hive in turn knows
+// an image model by its catalog kind. Google shows no quota window for image
+// generation, so a report carries none of their own: the Gemini group's
+// windows apply to them as to every model that is not one of Claude's
+// (beewire.WindowApplies).
+func antigravityModels(listed map[string]json.RawMessage, images []string) []string {
 	models := []string{}
 	for id := range listed {
-		if (strings.HasPrefix(id, "gemini-") || beewire.GoogleClaudeModel(id)) && !strings.Contains(id, "image") && beewire.ValidModelIDs([]string{id}) {
+		if (strings.HasPrefix(id, "gemini-") || beewire.GoogleClaudeModel(id) || slices.Contains(images, id)) && beewire.ValidModelIDs([]string{id}) {
 			models = append(models, id)
 		}
 	}
 	sort.Strings(models)
 	return models[:min(len(models), 128)]
+}
+
+// antigravityImageModels are the models a listing names for image generation
+// (imageGenerationModelIds), in the Antigravity CLI the ones its
+// generate_image tool calls. A field that is not a list of names names none,
+// and the rest of the listing is reported all the same.
+func antigravityImageModels(raw json.RawMessage) []string {
+	var ids []string
+	if json.Unmarshal(raw, &ids) != nil {
+		return nil
+	}
+	return ids
 }
 
 // antigravityThinkingLevels reads the thinking levels a listing declares for

@@ -38,6 +38,16 @@ type Capabilities struct {
 	// reported and reused with the models.
 	ClientVersion string `json:"client_version,omitempty"`
 
+	// ClientPlatform, for an OpenAI account, is the platform part of the
+	// User-Agent a Codex on the Provider's machine writes, such as
+	// "(Mac OS 27.2.1; arm64) unknown": the machine Bee's own requests for
+	// the account (capability queries, sign-in, refresh) already name. Hive
+	// sends the account's relayed requests with it, so the upstream sees the
+	// account used from one machine. Only a ready report carries it; it is
+	// metadata, reported and reused with the models. Hive uses it only in a
+	// shape a Codex writes.
+	ClientPlatform string `json:"client_platform,omitempty"`
+
 	// Credits is the paid balance an OpenAI account holds beside its
 	// subscription, which the upstream may draw on once the subscription
 	// quota runs out. Only a ready OpenAI report carries it. While the balance
@@ -152,6 +162,22 @@ var clientVersion = regexp.MustCompile(`^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}(-[0-
 // number, such as 0.161.0, 2.1.303 or 0.163.0-alpha.2, fit to send as a header.
 func ValidClientVersion(version string) bool { return clientVersion.MatchString(version) }
 
+// clientPlatform is the shape of a Codex User-Agent's platform part: the
+// system, its version and the architecture in parentheses, then the terminal
+// token, which Codex writes without spaces or parentheses.
+var clientPlatform = regexp.MustCompile(`^\([^()]{1,100}\) [^() ]{1,64}$`)
+
+// ValidClientPlatform reports whether platform has the shape of a Codex
+// User-Agent's platform part, in printable ASCII, fit to send in a header.
+func ValidClientPlatform(platform string) bool {
+	for i := 0; i < len(platform); i++ {
+		if platform[i] < ' ' || platform[i] > '~' {
+			return false
+		}
+	}
+	return clientPlatform.MatchString(platform)
+}
+
 // ValidCodexClientVersion is ValidClientVersion, kept for callers that
 // predate Claude reporting a release.
 func ValidCodexClientVersion(version string) bool { return ValidClientVersion(version) }
@@ -223,6 +249,9 @@ func (c Capabilities) ValidFor(platform string, now time.Time) bool {
 		return false
 	}
 	if c.Credits != nil && (c.Status != "ready" || platform != "openai") {
+		return false
+	}
+	if c.ClientPlatform != "" && (c.Status != "ready" || platform != "openai" || !ValidClientPlatform(c.ClientPlatform)) {
 		return false
 	}
 	seen := map[string]bool{}

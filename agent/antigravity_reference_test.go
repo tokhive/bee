@@ -97,7 +97,7 @@ func TestAntigravityKeepPrivate(t *testing.T) {
 // later refresh tries again.
 func TestAntigravityLoginTurnsOffProductImprovement(t *testing.T) {
 	fixture := newAntigravityLogin(t)
-	if err := fixture.login.report(context.Background()); err != nil {
+	if err := fixture.login.reported(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if stored, err := fixture.login.store.read(); err != nil || !stored.Private || fixture.google.count(googleDaily+"setUserSettings") != 1 {
@@ -105,7 +105,7 @@ func TestAntigravityLoginTurnsOffProductImprovement(t *testing.T) {
 	}
 	fixture = newAntigravityLogin(t)
 	fixture.google.answer[googleDaily+"fetchUserInfo"] = googleAnswer(200, `{"userSettings":{"telemetryEnabled":true}}`)
-	if err := fixture.login.report(context.Background()); err != nil {
+	if err := fixture.login.reported(context.Background()); err != nil {
 		t.Fatal("an unconfirmed setting stopped the sign-in:", err)
 	}
 	if stored, _ := fixture.login.store.read(); stored.Private || !strings.Contains(fixture.out.String(), "try again") {

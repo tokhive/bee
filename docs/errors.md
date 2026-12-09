@@ -437,3 +437,19 @@ Vertex AI API 供给配置无效。必须填写 `vertex_api.project`，值为 Ke
 ### BEE-CONFIG-VERTEX-API-KEY
 
 Vertex AI API Key 文件不可读取或内容无效。`vertex_api.key_file` 必须是普通文件的绝对路径、仅当前用户可读写（`chmod 600`），内容为单个 Vertex AI 的 API Key（express mode 的 Key，或绑定了服务账号的 Google Cloud API Key）。Key 不应写入配置文件、日志或命令参数。
+
+### BEE-CONFIG-ZHIPU-API
+
+智谱按量 Key 供给配置无效。`zhipu_api.models` 必须选择 1–512 个不重复的模型 ID；智谱 Key 不接受 `project`。`local_url` 仅用于全部目标均为 loopback 的本地测试。
+
+### BEE-CONFIG-ZHIPU-API-KEY
+
+智谱按量 Key 文件不可读取或内容无效。`zhipu_api.key_file` 必须是普通文件的绝对路径、仅当前用户可读写（`chmod 600`），内容为单个在智谱开放平台"标准 API Key"页面创建的 Key。智谱按 Key 计费，Coding Plan 的 Key 应放在 `zhipu_coding`。Key 不应写入配置文件、日志或命令参数。
+
+### BEE-CONFIG-ZHIPU-CODING
+
+智谱 Coding Plan 供给配置无效。`zhipu_coding.models` 必须选择 1–512 个不重复的模型 ID；智谱 Key 不接受 `project`。`local_url` 仅用于全部目标均为 loopback 的本地测试。
+
+### BEE-CONFIG-ZHIPU-CODING-KEY
+
+智谱 Coding Plan Key 文件不可读取或内容无效。`zhipu_coding.key_file` 必须是普通文件的绝对路径、仅当前用户可读写（`chmod 600`），内容为单个 Coding Plan 的 Key。按量计费的 Key 应放在 `zhipu_api`。Key 不应写入配置文件、日志或命令参数。

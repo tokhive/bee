@@ -48,10 +48,12 @@ func (s OfficialAPIStatus) Valid() bool {
 
 // OfficialAPISupply is Hive's answer to a Bee asking about its Provider's
 // official key (GET /api/bee/openai-api/status, /api/bee/claude-api/status,
-// /api/bee/gemini-api/status or /api/bee/vertex-api/status): which key Hive
-// holds, whether it takes new work, and why not.
+// /api/bee/gemini-api/status or /api/bee/vertex-api/status) or compatible
+// vendor key (/api/bee/zhipu-api/status, /api/bee/zhipu-coding/status):
+// which key Hive holds, whether it takes new work, and why not.
 type OfficialAPISupply struct {
-	// Platform is openai_api, claude_api, gemini_api or vertex_api.
+	// Platform is openai_api, claude_api, gemini_api, vertex_api, zhipu_api
+	// or zhipu_coding.
 	Platform string `json:"platform"`
 	// KeyFingerprint is the key Hive last registered for the Provider, empty
 	// when none is registered. A Bee holding another key has not registered

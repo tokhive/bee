@@ -301,6 +301,12 @@ func (cfg *egressConfig) fileSources() []syncSource {
 	if cfg.VertexAPI != nil {
 		sources = append(sources, syncSource{name: "vertex_api", synchronize: cfg.synchronizeVertexAPI, report: cfg.VertexAPI.message})
 	}
+	if cfg.ZhipuAPI != nil {
+		sources = append(sources, syncSource{name: "zhipu_api", synchronize: cfg.synchronizeZhipuAPI, report: cfg.ZhipuAPI.message})
+	}
+	if cfg.ZhipuCoding != nil {
+		sources = append(sources, syncSource{name: "zhipu_coding", synchronize: cfg.synchronizeZhipuCoding, report: cfg.ZhipuCoding.message})
+	}
 	if cfg.Reseller != nil {
 		sources = append(sources, syncSource{name: cfg.Reseller.Reseller, synchronize: cfg.synchronizeReseller, report: cfg.Reseller.message})
 	}

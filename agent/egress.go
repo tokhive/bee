@@ -47,6 +47,8 @@ type egressConfig struct {
 	ClaudeAPI    *officialAPISource `json:"claude_api,omitempty"`
 	GeminiAPI    *officialAPISource `json:"gemini_api,omitempty"`
 	VertexAPI    *officialAPISource `json:"vertex_api,omitempty"`
+	ZhipuAPI     *officialAPISource `json:"zhipu_api,omitempty"`
+	ZhipuCoding  *officialAPISource `json:"zhipu_coding,omitempty"`
 	Reseller     *resellerSource    `json:"reseller,omitempty"`
 	Capabilities *capabilitySource  `json:"capabilities,omitempty"`
 	// review runs Agent mode review tasks. A Bee that serves the control
@@ -163,7 +165,7 @@ func (cfg *egressConfig) configures(field string) bool {
 // officialAPIs lists the official Platform keys this Bee contributes.
 func (cfg *egressConfig) officialAPIs() []*officialAPISource {
 	sources := []*officialAPISource{}
-	for _, source := range []*officialAPISource{cfg.OpenAIAPI, cfg.ClaudeAPI, cfg.GeminiAPI, cfg.VertexAPI} {
+	for _, source := range []*officialAPISource{cfg.OpenAIAPI, cfg.ClaudeAPI, cfg.GeminiAPI, cfg.VertexAPI, cfg.ZhipuAPI, cfg.ZhipuCoding} {
 		if source != nil {
 			sources = append(sources, source)
 		}
@@ -331,6 +333,12 @@ func (cfg *egressConfig) validate() error {
 	if cfg.VertexAPI != nil {
 		cfg.VertexAPI.platform = &vertexAPI
 	}
+	if cfg.ZhipuAPI != nil {
+		cfg.ZhipuAPI.platform = &zhipuAPI
+	}
+	if cfg.ZhipuCoding != nil {
+		cfg.ZhipuCoding.platform = &zhipuCoding
+	}
 	for _, source := range cfg.officialAPIs() {
 		if err := source.validate(); err != nil {
 			return err
@@ -419,7 +427,7 @@ func (cfg *egressConfig) loopbackTargets() bool {
 }
 
 func (cfg *egressConfig) dynamicAuthorization() bool {
-	return cfg.liveSources || cfg.synchronizeOverride != nil || cfg.Codex != nil || cfg.Claude != nil || cfg.Antigravity != nil || cfg.Reseller != nil || cfg.OpenAIAPI != nil || cfg.ClaudeAPI != nil || cfg.GeminiAPI != nil || cfg.VertexAPI != nil
+	return cfg.liveSources || cfg.synchronizeOverride != nil || cfg.Codex != nil || cfg.Claude != nil || cfg.Antigravity != nil || cfg.Reseller != nil || cfg.OpenAIAPI != nil || cfg.ClaudeAPI != nil || cfg.GeminiAPI != nil || cfg.VertexAPI != nil || cfg.ZhipuAPI != nil || cfg.ZhipuCoding != nil
 }
 
 func (cfg *egressConfig) accountMessage(out io.Writer, state, message string) {

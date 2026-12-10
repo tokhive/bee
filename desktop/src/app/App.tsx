@@ -139,7 +139,17 @@ function renderScreen(screen: Screen) {
     case "review":
       return <ReviewPage />;
     case "add":
-      return <AddAccount key={screen.again?.id ?? screen.replacing?.id ?? "add"} initialStep={screen.step} platform={screen.platform} replacing={screen.replacing} again={screen.again} />;
+      return (
+        <AddAccount
+          key={screen.again?.id ?? screen.replacing?.id ?? screen.replacingKey?.id ?? "add"}
+          initialStep={screen.step}
+          platform={screen.platform}
+          replacing={screen.replacing}
+          again={screen.again}
+          kind={screen.kind}
+          replacingKey={screen.replacingKey}
+        />
+      );
     default:
       return <Dashboard />;
   }

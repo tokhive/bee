@@ -414,6 +414,129 @@ func (c *controlServer) handler() http.Handler {
 		}
 		writeControlJSON(w, http.StatusOK, map[string]string{"removed": r.PathValue("id")})
 	})
+	mux.HandleFunc("GET /v1/api-keys", func(w http.ResponseWriter, r *http.Request) {
+		keys, ok := c.keyManager(w)
+		if !ok {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		views, err := keys.apiKeys(ctx)
+		if err != nil {
+			writeAccountError(w, err)
+			return
+		}
+		writeControlJSON(w, http.StatusOK, map[string]any{"keys": views})
+	})
+	mux.HandleFunc("POST /v1/api-keys/check", func(w http.ResponseWriter, r *http.Request) {
+		keys, ok := c.keyManager(w)
+		var input apiKeyRequest
+		if !ok || !decodeKeyRequest(w, r, &input) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		checked, err := keys.checkAPIKey(ctx, input.Kind, input.Key)
+		if err != nil {
+			writeAccountError(w, err)
+			return
+		}
+		writeControlJSON(w, http.StatusOK, checked)
+	})
+	mux.HandleFunc("POST /v1/api-keys", func(w http.ResponseWriter, r *http.Request) {
+		keys, ok := c.keyManager(w)
+		var input apiKeyRequest
+		if !ok || !decodeKeyRequest(w, r, &input) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		view, err := keys.addAPIKey(ctx, input)
+		if err != nil {
+			writeAccountError(w, err)
+			return
+		}
+		writeControlJSON(w, http.StatusCreated, view)
+	})
+	mux.HandleFunc("PATCH /v1/api-keys/{id}", func(w http.ResponseWriter, r *http.Request) {
+		keys, ok := c.keyManager(w)
+		var input struct {
+			Name *string `json:"name"`
+			Key  *string `json:"key"`
+		}
+		if !ok || !decodeKeyRequest(w, r, &input) {
+			return
+		}
+		if (input.Name == nil) == (input.Key == nil) {
+			writeControlError(w, http.StatusBadRequest, "invalid_request", `body must be {"name": "..."} or {"key": "..."}`)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		var view apiKeyView
+		var err error
+		if input.Name != nil {
+			view, err = keys.renameAPIKey(ctx, r.PathValue("id"), *input.Name)
+		} else {
+			view, err = keys.replaceAPIKey(ctx, r.PathValue("id"), *input.Key)
+		}
+		if err != nil {
+			writeAccountError(w, err)
+			return
+		}
+		writeControlJSON(w, http.StatusOK, view)
+	})
+	mux.HandleFunc("PUT /v1/api-keys/models", func(w http.ResponseWriter, r *http.Request) {
+		keys, ok := c.keyManager(w)
+		var input struct {
+			Kind   string   `json:"kind"`
+			Models []string `json:"models"`
+		}
+		if !ok || !decodeKeyRequest(w, r, &input) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		if err := keys.selectAPIKeyModels(ctx, input.Kind, input.Models); err != nil {
+			writeAccountError(w, err)
+			return
+		}
+		writeControlJSON(w, http.StatusOK, map[string]any{"kind": input.Kind, "models": input.Models})
+	})
+	mux.HandleFunc("PUT /v1/api-keys/{id}/supply", func(w http.ResponseWriter, r *http.Request) {
+		keys, ok := c.keyManager(w)
+		var input struct {
+			Paused *bool `json:"paused"`
+		}
+		if !ok || !decodeKeyRequest(w, r, &input) {
+			return
+		}
+		if input.Paused == nil {
+			writeControlError(w, http.StatusBadRequest, "invalid_request", `body must be {"paused": true} or {"paused": false}`)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		supply, err := keys.pauseAPIKey(ctx, r.PathValue("id"), *input.Paused)
+		if err != nil {
+			writeAccountError(w, err)
+			return
+		}
+		writeControlJSON(w, http.StatusOK, supply)
+	})
+	mux.HandleFunc("DELETE /v1/api-keys/{id}", func(w http.ResponseWriter, r *http.Request) {
+		keys, ok := c.keyManager(w)
+		if !ok {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		defer cancel()
+		if err := keys.removeAPIKey(ctx, r.PathValue("id")); err != nil {
+			writeAccountError(w, err)
+			return
+		}
+		writeControlJSON(w, http.StatusOK, map[string]string{"removed": r.PathValue("id")})
+	})
 	mux.HandleFunc("GET /v1/hive-accounts", func(w http.ResponseWriter, r *http.Request) {
 		if !c.canManage(w) {
 			return
@@ -593,6 +716,29 @@ func (c *controlServer) authorizer() authorizer {
 func (c *controlServer) canManage(w http.ResponseWriter) bool {
 	if c.manager == nil {
 		writeControlError(w, http.StatusConflict, "accounts_unavailable", "this Bee was started from the command line; choose accounts with bee setup")
+		return false
+	}
+	return true
+}
+
+// keyManager is the manager's handling of API keys, in desktop mode only.
+func (c *controlServer) keyManager(w http.ResponseWriter) (apiKeyManager, bool) {
+	if !c.canManage(w) {
+		return nil, false
+	}
+	keys, ok := c.manager.(apiKeyManager)
+	if !ok {
+		writeControlError(w, http.StatusConflict, "accounts_unavailable", "this Bee does not manage API keys")
+	}
+	return keys, ok
+}
+
+// decodeKeyRequest reads a small JSON body that names only known fields.
+func decodeKeyRequest(w http.ResponseWriter, r *http.Request, into any) bool {
+	decoder := json.NewDecoder(io.LimitReader(r.Body, 64<<10))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(into); err != nil {
+		writeControlError(w, http.StatusBadRequest, "invalid_request", "the body is not the JSON this request takes")
 		return false
 	}
 	return true

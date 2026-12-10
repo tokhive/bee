@@ -75,6 +75,9 @@ type desktopRunner struct {
 	localClaude func(context.Context) (*claudeSource, claudeCredential, error)
 	// drainTimeout bounds how long removing an account waits for its
 	// streams; confirmWindow and confirmPoll bound confirming a new account.
+	// keyListing, set by tests, stands in for the providers' model
+	// listings when a key is checked.
+	keyListing    string
 	drainTimeout  time.Duration
 	confirmWindow time.Duration
 	confirmPoll   time.Duration

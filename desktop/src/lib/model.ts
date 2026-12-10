@@ -1,5 +1,5 @@
 // What the window shows, derived from the shell's snapshot.
-import type { Account, Overview, PlatformId, PlatformState, QuotaWindow, Severity, StatusId, Snapshot } from "./bee";
+import type { Account, ApiKey, ApiKind, Overview, PlatformId, PlatformState, QuotaWindow, Severity, StatusId, Snapshot } from "./bee";
 import type { Messages } from "./i18n";
 
 /** Platforms in the order the window lists them. */
@@ -190,3 +190,59 @@ export const severityTone: Record<Severity, Tone> = {
   warning: "warn",
   error: "bad",
 };
+
+/** The official keys in the order the window lists them. */
+export const API_KINDS: ApiKind[] = ["openai_api", "zhipu_api", "zhipu_coding"];
+
+/** How many OpenAI API keys one Provider may supply. */
+export const MAX_OPENAI_KEYS = 16;
+
+/** Whether another key of kind can be added. */
+export function keyKindOpen(keys: ApiKey[], kind: ApiKind): boolean {
+  const n = keys.filter((k) => k.kind === kind).length;
+  return kind === "openai_api" ? n < MAX_OPENAI_KEYS : n === 0;
+}
+
+/** A key's one status, from the reasons Hive gives for it. */
+export type KeyStatusId = "ready" | "syncing" | "paused" | "throttled" | "exhausted" | "offline" | "invalid" | "credit" | "nomodels" | "banned" | "blocked";
+
+export type KeyStatus = { id: KeyStatusId; severity: Severity; until?: string; reasons: string[] };
+
+const keySeverity: Record<KeyStatusId, Severity> = {
+  ready: "ok",
+  syncing: "info",
+  paused: "info",
+  throttled: "warning",
+  exhausted: "warning",
+  offline: "error",
+  invalid: "error",
+  credit: "error",
+  nomodels: "error",
+  banned: "error",
+  blocked: "warning",
+};
+
+/** A key's status, or null while a global issue hides it or Hive could not be asked. */
+export function keyStatus(key: ApiKey, snapshot: Snapshot | null): KeyStatus | null {
+  if (!snapshot || globalIssue(snapshot) || !key.supply) return null;
+  const { reasons, key_fingerprint, ready, blocked_until } = key.supply;
+  const has = (reason: string) => reasons.includes(reason);
+  let id: KeyStatusId;
+  if (has("banned")) id = "banned";
+  else if (has("api_key_invalid")) id = "invalid";
+  else if (has("api_key_out_of_credit")) id = "credit";
+  else if (has("manually_paused")) id = "paused";
+  else if (!key_fingerprint || has("api_key_not_registered") || has("api_key_unverified")) id = "syncing";
+  else if (has("api_key_no_models")) id = "nomodels";
+  // A Coding Plan key held back is one whose window ran out.
+  else if (has("rate_limited")) id = key.kind === "zhipu_coding" ? "exhausted" : "throttled";
+  else if (has("offline")) id = "offline";
+  else if (ready) id = "ready";
+  else id = "blocked";
+  return { id, severity: keySeverity[id], until: blocked_until, reasons };
+}
+
+/** Whether a key in this status needs the person: listed first and opened. */
+export function keyNeedsPerson(status: KeyStatus | null): boolean {
+  return status?.severity === "error";
+}

@@ -1,7 +1,7 @@
 import * as React from "react";
-import type { PlatformId } from "../../lib/bee";
+import type { ApiKind, PlatformId } from "../../lib/bee";
 import { cn } from "../../lib/utils";
-import { ClaudeLogo, GoogleLogo, OpenAILogo } from "./logos";
+import { ClaudeLogo, GoogleLogo, OpenAILogo, ZhipuLogo } from "./logos";
 
 type Tone = "info" | "warn" | "bad";
 
@@ -29,10 +29,17 @@ export function StateIcon({ tone }: { tone: Tone }) {
   return <span aria-hidden="true">{icons[tone]}</span>;
 }
 
-const logos: Record<string, (props: { size?: number }) => React.ReactNode> = { claude: ClaudeLogo, openai: OpenAILogo, google: GoogleLogo };
+const logos: Record<string, (props: { size?: number }) => React.ReactNode> = {
+  claude: ClaudeLogo,
+  openai: OpenAILogo,
+  google: GoogleLogo,
+  openai_api: OpenAILogo,
+  zhipu_api: ZhipuLogo,
+  zhipu_coding: ZhipuLogo,
+};
 
 /** The platform's own mark on a neutral tile. */
-export function PlatformMark({ platform, size = 30 }: { platform: PlatformId; size?: number }) {
+export function PlatformMark({ platform, size = 30 }: { platform: PlatformId | ApiKind; size?: number }) {
   const Logo = logos[platform];
   return (
     <span

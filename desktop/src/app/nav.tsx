@@ -1,9 +1,9 @@
 import * as React from "react";
-import type { Account, Handover, PlatformId } from "../lib/bee";
+import type { Account, ApiKey, ApiKind, Handover, PlatformId } from "../lib/bee";
 
 export type BindMode = "onboarding" | "switch" | "rebind";
-/** "import" is the method step with the file import open. */
-export type AddStep = "platform" | "method" | "import" | "authorize";
+/** "import" is the method step with the file import open; "kind" picks Zhipu's kind of key and "key" takes the key. */
+export type AddStep = "platform" | "method" | "import" | "authorize" | "kind" | "key";
 
 export type Screen =
   | { name: "welcome" }
@@ -17,7 +17,7 @@ export type Screen =
   | { name: "logs" }
   | { name: "settings" }
   /** replacing is removed once the new account is added; again is signed in again in the browser. */
-  | { name: "add"; step: AddStep; platform?: PlatformId; replacing?: Account; again?: Account };
+  | { name: "add"; step: AddStep; platform?: PlatformId; replacing?: Account; again?: Account; kind?: ApiKind; replacingKey?: ApiKey };
 
 /** The pages the sidebar lists, in order. */
 export const PAGES = ["dashboard", "accounts", "review", "logs", "settings"] as const;

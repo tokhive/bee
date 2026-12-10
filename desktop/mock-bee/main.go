@@ -137,6 +137,8 @@ type world struct {
 	connection                   string
 	problem                      *problem
 	accounts                     []account
+	// apiKeys are the official API keys the app shows (see apikeys.go).
+	apiKeys []apiKey
 	// logins are the official clients' sign-ins on this machine.
 	logins map[string]login
 	// pairWith is how a pairing ends: "confirm" a few seconds after it
@@ -217,9 +219,10 @@ func baseWorld() world {
 			{ID: "acc_openai0001", Platform: "openai", Source: "import", Email: "c.wu@outlook.com", Plan: "plus", Fingerprint: "81d0e7aa" + strings.Repeat("0", 56), AddedAt: added.Add(48 * time.Hour)},
 			{ID: "acc_google0001", Platform: "google", Source: "oauth", Email: "g.zhao@gmail.com", Plan: "pro", Fingerprint: "c41e9b72" + strings.Repeat("0", 56), AddedAt: added.Add(72 * time.Hour)},
 		},
-		state:  map[string][2]string{"claude": {"sharing", ""}, "openai": {"sharing", ""}, "google": {"sharing", ""}},
-		notice: map[string]*beewire.SupplyNotice{},
-		paused: map[string]bool{},
+		apiKeys: baseKeys(),
+		state:   map[string][2]string{"claude": {"sharing", ""}, "openai": {"sharing", ""}, "google": {"sharing", ""}},
+		notice:  map[string]*beewire.SupplyNotice{},
+		paused:  map[string]bool{},
 		quota: map[string][]window{
 			"claude": {{Seconds: 18000, UsedPercent: percent(42), ResetAt: now.Add(2 * time.Hour)}, {Seconds: 604800, UsedPercent: percent(18), ResetAt: now.Add(72 * time.Hour)}, {Scope: "opus", Seconds: 604800, UsedPercent: percent(33), ResetAt: now.Add(72 * time.Hour)}},
 			"openai": {{Seconds: 18000, UsedPercent: percent(10), ResetAt: now.Add(3 * time.Hour)}, {Seconds: 604800, UsedPercent: percent(64), ResetAt: now.Add(96 * time.Hour)}},
@@ -239,8 +242,12 @@ func baseWorld() world {
 
 var scenarios = map[string]func(*world){
 	"sharing":  func(w *world) {},
-	"unpaired": func(w *world) { w.binding, w.connection, w.accounts = "unpaired", "disconnected", nil },
-	"empty":    func(w *world) { w.accounts, w.stats = nil, "zero" },
+	"unpaired": func(w *world) { w.binding, w.connection, w.accounts, w.apiKeys = "unpaired", "disconnected", nil, nil },
+	"empty":    func(w *world) { w.accounts, w.apiKeys, w.stats = nil, nil, "zero" },
+	// Only official API keys, no subscription account.
+	"keysonly": func(w *world) { w.accounts = nil },
+	// No API key yet, to add the first.
+	"nokeys": func(w *world) { w.apiKeys = nil },
 	"syncing": func(w *world) {
 		w.accounts = w.accounts[:1]
 		w.state["claude"] = [2]string{"syncing", "capabilities_unknown"}
@@ -541,6 +548,7 @@ func (m *mock) finishAuthorize(a *authorization) {
 
 func (m *mock) handler() http.Handler {
 	mux := http.NewServeMux()
+	m.apiKeyRoutes(mux)
 	mux.HandleFunc("GET /v1/overview", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, m.overview()) })
 	mux.HandleFunc("GET /v1/platforms/{platform}", func(w http.ResponseWriter, r *http.Request) {
 		if p, ok := m.platform(r.PathValue("platform")); ok {

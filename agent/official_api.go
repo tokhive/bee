@@ -200,7 +200,10 @@ type officialAPISource struct {
 	// takes from one Provider when it last registered this key: 1 for a
 	// Hive that takes only one. refusedUntil is when a key Hive refused for
 	// holding too many is offered again.
-	multi        bool
+	multi bool
+	// everyModel lists every model the key reaches, selected or not: the
+	// desktop app's check of a key it is about to add.
+	everyModel   bool
 	hiveKeys     int
 	refusedUntil time.Time
 	// retired is a key this file no longer supplies whose withdrawal Hive
@@ -667,6 +670,12 @@ func (s *officialAPISource) askModels(ctx context.Context, key string) ([]string
 			return nil, "model listing not understood"
 		}
 		for _, id := range ids {
+			if s.everyModel {
+				if beewire.ValidModelIDs([]string{id}) && !slices.Contains(found, id) {
+					found = append(found, id)
+				}
+				continue
+			}
 			if selected := s.selected(id); selected != "" && !slices.Contains(found, selected) {
 				found = append(found, selected)
 			}

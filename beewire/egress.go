@@ -171,7 +171,13 @@ func ParseEgressHostPort(value string) (string, int, error) {
 	if err != nil || number < 1 || number > 65535 {
 		return "", 0, ErrEgressLeaseMalformed
 	}
-	return strings.ToLower(host), number, nil
+	// A trailing dot is an absolute name. Dropping it keeps a seller's suffix
+	// rule or the destination policy from being bypassed by "example.cn.".
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if host == "" {
+		return "", 0, ErrEgressLeaseMalformed
+	}
+	return host, number, nil
 }
 
 // NumericEgressHost reports whether host is an IP literal or a bare numeric

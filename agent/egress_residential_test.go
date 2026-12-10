@@ -320,3 +320,34 @@ func TestResidentialRuleDeniesStream(t *testing.T) {
 		t.Fatal("a denied host was dialled")
 	}
 }
+
+// A seller's suffix rule must also match the absolute form of a name, or a
+// buyer can evade the block by adding one dot.
+func TestResidentialRuleDeniesAbsoluteName(t *testing.T) {
+	for _, host := range []string{"blocked.test:80", "blocked.test.:80", "BLOCKED.TEST.:80"} {
+		t.Run(host, func(t *testing.T) {
+			plane, key := residentialForTest(t, "127.0.0.1:1", true)
+			plane.rules, _ = residentialRules([]residentialRule{{Suffix: "blocked.test", BPS: 0}})
+			dialled := false
+			plane.dial = func(context.Context, string, string) (net.Conn, error) {
+				dialled = true
+				return nil, errEgressLease
+			}
+			client, server := net.Pipe()
+			defer client.Close()
+			done := make(chan struct{})
+			go func() {
+				plane.serve(context.Background(), server, host, residentialToken(t, key, beewire.EgressLease{}))
+				close(done)
+			}()
+			client.SetReadDeadline(time.Now().Add(2 * time.Second))
+			if n, err := client.Read(make([]byte, 1)); n != 0 || err == nil {
+				t.Fatalf("denied stream read n=%d err=%v", n, err)
+			}
+			<-done
+			if dialled {
+				t.Fatal("a denied host was dialled")
+			}
+		})
+	}
+}

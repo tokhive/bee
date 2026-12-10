@@ -193,3 +193,15 @@ func TestParseEgressHostPort(t *testing.T) {
 		}
 	}
 }
+
+// An absolute name is the same host as the name without its trailing dot, so
+// the parser drops the dot instead of leaving a rule or policy check to miss.
+func TestEgressHostPortDropsAbsoluteNameDot(t *testing.T) {
+	host, port, err := ParseEgressHostPort("Example.CN.:443")
+	if err != nil || host != "example.cn" || port != 443 {
+		t.Fatalf("ParseEgressHostPort = %q, %d, %v", host, port, err)
+	}
+	if _, _, err := ParseEgressHostPort(".:443"); err == nil {
+		t.Fatal("a bare dot was accepted as a host")
+	}
+}

@@ -104,8 +104,9 @@ export function AppProvider({ shell, children }: { shell: Shell; children: React
     setDisconnectedSince((since) => (dropped ? (since ?? now) : null));
   }, [snapshot]);
 
-  // The keys are not in the shell's snapshot: the window asks Bee for them,
-  // whenever the snapshot changes and every few seconds besides.
+  // The keys are not in the shell's snapshot: the window asks Bee for them
+  // whenever the snapshot changes, which a read does not cause, and every
+  // 15 seconds besides, since what Hive says of a key comes with no event.
   const desktop = snapshot?.overview?.mode === "desktop";
   const reloadKeys = React.useCallback(async () => {
     if (!desktop) return setApiKeys(null);
@@ -122,7 +123,7 @@ export function AppProvider({ shell, children }: { shell: Shell; children: React
   }, [reloadKeys, snapshot]);
   React.useEffect(() => {
     if (!desktop) return;
-    const timer = window.setInterval(reloadKeys, 5000);
+    const timer = window.setInterval(reloadKeys, 15000);
     return () => window.clearInterval(timer);
   }, [desktop, reloadKeys]);
 

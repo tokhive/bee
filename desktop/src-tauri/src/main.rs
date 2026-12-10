@@ -308,8 +308,14 @@ async fn bee_request(shared: tauri::State<'_, Arc<Shared>>, method: String, path
         return Err(control::ControlError { status: 400, code: "invalid_path".into(), message: "only /v1/ paths".into() });
     }
     let method = Method::from_bytes(method.as_bytes()).map_err(|_| control::ControlError { status: 400, code: "invalid_method".into(), message: method.clone() })?;
+    // Only a request that changes something is worth a refresh: one after
+    // each read would answer the window's polling with a new snapshot, and
+    // the snapshot with another poll.
+    let changes = method != Method::GET;
     let result = shared.service.control.request(method, &path, body.as_ref()).await;
-    shared.refresh.notify_one();
+    if changes {
+        shared.refresh.notify_one();
+    }
     result
 }
 

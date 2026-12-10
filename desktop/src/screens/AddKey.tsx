@@ -58,8 +58,13 @@ export function KeyKindStep({ onBack, onPick }: { onBack: () => void; onPick: (k
  */
 export function KeyStep({ kind, steps, replacing, onBack }: { kind: ApiKind; steps: number; replacing?: ApiKey; onBack?: () => void }) {
   const { t, shell, explain, toast, reloadKeys } = useApp();
-  const { go, onboarding } = useNav();
+  const { go, onboarding, finishOnboarding } = useNav();
   const k = t.keys;
+  // Settings is outside first-run setup, which ends on the way there.
+  const openSettings = () => {
+    if (onboarding) finishOnboarding();
+    go({ name: "settings" });
+  };
   const names = k.kinds[kind];
   const [key, setKey] = React.useState("");
   const [name, setName] = React.useState("");
@@ -167,7 +172,7 @@ export function KeyStep({ kind, steps, replacing, onBack }: { kind: ApiKind; ste
           {error.network && (
             <>
               {" "}
-              <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-[13px] text-inherit underline" onClick={() => go({ name: "settings" })}>
+              <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-[13px] text-inherit underline" onClick={openSettings}>
                 {k.networkLink}
               </button>
             </>

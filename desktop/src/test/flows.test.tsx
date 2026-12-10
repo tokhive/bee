@@ -65,6 +65,31 @@ describe("first run and linking", () => {
     expect(await screen.findByRole("article", { name: /Claude/ })).toBeInTheDocument();
   });
 
+  it("the network settings a key's check points to end first-run setup", async () => {
+    const shell = show(unpaired());
+    let status: Pairing = pending;
+    shell.answer((method, path) => {
+      if (path === "/v1/pairing") return method === "POST" ? pending : status;
+      if (method === "GET" && path === "/v1/api-keys") return { keys: [] };
+      if (method === "POST" && path === "/v1/api-keys") refuse(502, "api_key_unreachable");
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "开始" }));
+    await userEvent.click(screen.getByRole("button", { name: "登录 TokHive 并绑定这台电脑" }));
+    await screen.findByText("ABCD-EFGH");
+    status = { status: "completed" };
+    shell.push(snapshot({ overview: overview({ accounts: undefined }), platforms: {} }));
+    await screen.findByRole("heading", { name: "添加第一个 AI 账号" }, { timeout: 3000 });
+    await userEvent.click(await screen.findByRole("button", { name: /^OpenAI API/ }));
+    await userEvent.type(screen.getByLabelText("Key"), "net-key");
+    await userEvent.click(screen.getByRole("button", { name: "验证并开始共享" }));
+    await userEvent.click(await screen.findByRole("button", { name: "检查网络设置" }));
+    expect(await screen.findByRole("heading", { name: "设置" })).toBeInTheDocument();
+    // Out of setup: adding opens the dialog over the app.
+    await openAccounts();
+    await userEvent.click(await screen.findByRole("button", { name: /添加/ }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  });
+
   it("not now skips adding an account", async () => {
     const shell = show(unpaired());
     shell.answer((method, path) => (path === "/v1/pairing" ? (method === "POST" ? pending : { status: "completed" }) : {}));

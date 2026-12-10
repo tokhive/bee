@@ -495,3 +495,52 @@ func TestAddingAKeyThatCannotBeRecordedKeepsTheOthers(t *testing.T) {
 		t.Fatalf("the failed key's directory stays: %v", dirs)
 	}
 }
+
+func TestAKeySourceRestartsWhateverElseIsBroken(t *testing.T) {
+	r, _ := newKeysRunner(t)
+	ctx := context.Background()
+	add := func(kind, key string) apiKeyView {
+		t.Helper()
+		view, err := r.addAPIKey(ctx, apiKeyRequest{Kind: kind, Key: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return view
+	}
+	running := func(name string) bool { return slices.Contains(r.egress.sources().names(), name) }
+	zhipu := add("zhipu_api", "good-payg-ZZZZ")
+	lost := add("openai_api", "good-lost-AAAA")
+	gone := add("openai_api", "good-gone-BBBB")
+	if !running("openai_api") || !running("zhipu_api") {
+		t.Fatalf("sources = %v", r.egress.sources().names())
+	}
+
+	// Another kind's lost key does not stop OpenAI from taking a new key.
+	if err := os.Remove(apiKeyFile(r.configPath, zhipu.ID)); err != nil {
+		t.Fatal(err)
+	}
+	add("openai_api", "good-more-CCCC")
+	if !running("openai_api") {
+		t.Fatal("a lost Zhipu key stopped the OpenAI keys")
+	}
+
+	// A lost key of the same kind leaves the running source as it was.
+	if err := os.Remove(apiKeyFile(r.configPath, lost.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.selectAPIKeyModels(ctx, "openai_api", []string{"gpt-6"}); err != nil {
+		t.Fatal(err)
+	}
+	if !running("openai_api") {
+		t.Fatal("choosing models stopped the OpenAI keys")
+	}
+
+	// Removing a key stops the source when none can replace it, so the
+	// removed key is never supplied again.
+	if err := r.removeAPIKey(ctx, gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	if running("openai_api") {
+		t.Fatal("the source with the removed key still runs")
+	}
+}

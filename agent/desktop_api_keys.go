@@ -400,7 +400,7 @@ func (r *desktopRunner) addAPIKey(ctx context.Context, request apiKeyRequest) (a
 		undo()
 		return apiKeyView{}, err
 	}
-	r.reloadKeySource(ctx, request.Kind)
+	r.reloadKeySource(request.Kind, false)
 	slog.Info("API key added", "module", "accounts", "platform", request.Kind, "fingerprint", record.Fingerprint[:12])
 	r.status.publish(controlEvent{Name: "api_keys", Data: map[string]string{"added": record.ID}})
 	added := record.AddedAt
@@ -441,32 +441,75 @@ func subscriptionUpstreamsOf(fields map[string]json.RawMessage) []string {
 	return targets
 }
 
-// reloadKeySource runs kind's source again from the egress configuration, so
-// it supplies the keys the file names now; with no entry left, it stops.
-func (r *desktopRunner) reloadKeySource(ctx context.Context, kind string) {
-	r.egress.sources().remove(kind)
-	path := defaultEgressPath(r.configPath)
-	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-		return
-	}
-	sub, err := readEgress(ctx, path)
-	if err == nil {
-		sub.useStateDirectory(filepath.Dir(r.configPath))
-		err = sub.useDesktopProxy(r.configPath)
-	}
+// reloadKeySource restarts kind's source from its entry in the egress
+// configuration. The running source keeps supplying until its replacement
+// is ready; with stop, as when a key left the entry, it stops either way,
+// so a removed key is never supplied again.
+func (r *desktopRunner) reloadKeySource(kind string, stop bool) {
+	next, err := r.keySource(kind)
 	if err != nil {
+		if stop {
+			r.egress.sources().remove(kind)
+		}
 		slog.Warn("API key source not restarted", "module", "accounts", "platform", kind, "error", err.Error())
 		return
 	}
+	r.egress.sources().remove(kind)
+	if next == nil {
+		return
+	}
+	if err := r.egress.sources().add(*next); err != nil {
+		slog.Warn("API key source not restarted", "module", "accounts", "platform", kind, "error", err.Error())
+	}
+}
+
+// keySource builds kind's source from its own entry, none when it has
+// none. A problem elsewhere in the configuration, such as another kind's
+// lost key file or the reseller's key, does not stop it.
+func (r *desktopRunner) keySource(kind string) (*syncSource, error) {
+	path := defaultEgressPath(r.configPath)
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	sub, err := readEgressShape(path)
+	if err != nil {
+		return nil, err
+	}
+	if !sub.keepOnlyKeySource(kind) {
+		return nil, nil
+	}
+	if err := sub.validate(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	sub.useStateDirectory(filepath.Dir(r.configPath))
+	if err := sub.useDesktopProxy(r.configPath); err != nil {
+		return nil, err
+	}
 	for _, source := range sub.fileSources() {
-		if source.name != kind {
-			continue
-		}
-		source.targets = sub.Targets
-		if err := r.egress.sources().add(source); err != nil {
-			slog.Warn("API key source not restarted", "module", "accounts", "platform", kind, "error", err.Error())
+		if source.name == kind {
+			source.targets = sub.Targets
+			return &source, nil
 		}
 	}
+	return nil, nil
+}
+
+// keepOnlyKeySource drops every key source but kind's, and the reseller's,
+// and says whether kind has one.
+func (cfg *egressConfig) keepOnlyKeySource(kind string) bool {
+	found := false
+	for _, source := range []struct {
+		name  string
+		field **officialAPISource
+	}{{"openai_api", &cfg.OpenAIAPI}, {"claude_api", &cfg.ClaudeAPI}, {"gemini_api", &cfg.GeminiAPI}, {"vertex_api", &cfg.VertexAPI}, {"zhipu_api", &cfg.ZhipuAPI}, {"zhipu_coding", &cfg.ZhipuCoding}} {
+		if source.name == kind {
+			found = *source.field != nil
+		} else {
+			*source.field = nil
+		}
+	}
+	cfg.Reseller = nil
+	return found
 }
 
 // ownKey is the app's own key with id; the caller holds accountsMu.
@@ -542,7 +585,7 @@ func (r *desktopRunner) replaceAPIKey(ctx context.Context, id, key string) (apiK
 	view.Last4, view.KeyFingerprint, view.Supply = checked.Last4, print, nil
 	if view.Problem != nil {
 		// A key Bee could not read kept its source from starting.
-		r.reloadKeySource(ctx, view.Kind)
+		r.reloadKeySource(view.Kind, false)
 	}
 	slog.Info("API key replaced", "module", "accounts", "platform", view.Kind, "fingerprint", print[:12])
 	r.status.publish(controlEvent{Name: "api_keys", Data: map[string]string{"replaced": id}})
@@ -577,7 +620,7 @@ func (r *desktopRunner) selectAPIKeyModels(ctx context.Context, kind string, mod
 	if err := writeKeyEntry(path, kind, &entry); err != nil {
 		return err
 	}
-	r.reloadKeySource(ctx, kind)
+	r.reloadKeySource(kind, false)
 	r.status.publish(controlEvent{Name: "api_keys", Data: map[string]string{"models": kind}})
 	return nil
 }
@@ -662,7 +705,7 @@ func (r *desktopRunner) removeAPIKey(ctx context.Context, id string) error {
 	if err := writeKeyEntry(path, view.Kind, next); err != nil {
 		return err
 	}
-	r.reloadKeySource(ctx, view.Kind)
+	r.reloadKeySource(view.Kind, true)
 	if binding == bindingPaired && view.KeyFingerprint != "" {
 		err := callState(ctx, r.client, state, strings.TrimSuffix(platform.statusPath, "/status")+"/keys/"+view.KeyFingerprint, http.MethodDelete, nil, nil)
 		if err != nil {

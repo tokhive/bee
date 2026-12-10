@@ -93,7 +93,7 @@ func agySignIn(ctx context.Context, agy, proxy string) agyProblem {
 	if !ok || !versionAtLeast(version, agyUsageSince) {
 		return agyProblem{}
 	}
-	command := exec.CommandContext(ctx, agy, "usage", "--output-format", "json")
+	command := withoutTerminal(exec.CommandContext(ctx, agy, "usage", "--output-format", "json"))
 	command.Env = reviewProxyEnv(reviewEnv(beewire.AgentReviewAgy, os.Environ()), proxy)
 	command.WaitDelay = 5 * time.Second
 	var stderr strings.Builder
@@ -130,8 +130,8 @@ func agySandbox(ctx context.Context, agy, proxy string) agyProblem {
 	}
 	defer os.RemoveAll(dir)
 	logFile := filepath.Join(dir, "agy.log")
-	command := exec.CommandContext(ctx, agy, "--input-format", "stream-json", "--output-format", "stream-json",
-		"--settings", agyReviewSettings, "--sandbox", "--log-file", logFile)
+	command := withoutTerminal(exec.CommandContext(ctx, agy, "--input-format", "stream-json", "--output-format", "stream-json",
+		"--settings", agyReviewSettings, "--sandbox", "--log-file", logFile))
 	command.Dir = dir
 	command.Env = reviewProxyEnv(reviewEnv(beewire.AgentReviewAgy, os.Environ()), proxy)
 	command.WaitDelay = 5 * time.Second
@@ -148,7 +148,7 @@ func agySandbox(ctx context.Context, agy, proxy string) agyProblem {
 
 // agyVersion reads `agy --version`, e.g. "1.5.25".
 func agyVersion(ctx context.Context, agy string) ([3]int, bool) {
-	out, err := exec.CommandContext(ctx, agy, "--version").Output()
+	out, err := withoutTerminal(exec.CommandContext(ctx, agy, "--version")).Output()
 	if err != nil {
 		return [3]int{}, false
 	}
@@ -232,7 +232,7 @@ func forgetAgyConversation(ctx context.Context, agy, id string) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, agy, "conversations", "clean", "--yes", id)
+	command := withoutTerminal(exec.CommandContext(ctx, agy, "conversations", "clean", "--yes", id))
 	command.Env = reviewEnv(beewire.AgentReviewAgy, os.Environ())
 	command.WaitDelay = 5 * time.Second
 	if err := command.Run(); err != nil {

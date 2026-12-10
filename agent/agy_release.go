@@ -114,7 +114,7 @@ func localAgyRelease(ctx context.Context) agyRelease {
 func agyReleaseAt(ctx context.Context, path string) string {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, path, "--version")
+	command := withoutTerminal(exec.CommandContext(ctx, path, "--version"))
 	// A wrapper can exit while a descendant retains its output pipes.
 	command.WaitDelay = 100 * time.Millisecond
 	out, err := command.Output()

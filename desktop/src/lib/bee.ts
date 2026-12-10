@@ -192,6 +192,52 @@ export type Review = {
   paused_until?: string;
 };
 
+/** The official API keys the app adds: OpenAI's, and Zhipu's two kinds. */
+export type ApiKind = "openai_api" | "zhipu_api" | "zhipu_coding";
+
+/** What Hive says of one official key, Bee's beewire.OfficialAPISupply. */
+export type OfficialSupply = {
+  platform: string;
+  /** Empty while Hive holds no key with this fingerprint for the Provider. */
+  key_fingerprint: string;
+  ready: boolean;
+  reasons: string[];
+  /** Selected models the key reaches that TokHive sells. */
+  models: string[];
+  /** Models the key reaches that TokHive does not sell. */
+  unsold_models: string[];
+  /** Models the upstream refused the key. */
+  denied_models: string[];
+  max_concurrent: number;
+  /** When an upstream rate limit on the key ends. */
+  blocked_until?: string;
+};
+
+/** An official API key, as GET /v1/api-keys lists it. The key itself never leaves Bee. */
+export type ApiKey = {
+  id: string;
+  kind: ApiKind;
+  name?: string;
+  last4?: string;
+  key_fingerprint?: string;
+  /** desktop: added here, so it can be changed here; egress: written into Bee's configuration by hand. */
+  managed: "desktop" | "egress";
+  added_at?: string;
+  /** The models selected for the key; the OpenAI API keys share theirs. */
+  models: string[];
+  /** Absent while Hive cannot be asked. */
+  supply?: OfficialSupply;
+  /** Why Bee cannot read the key's file. */
+  problem?: Problem;
+  /** The models the key's listing showed when the app added or replaced it; none for a key written by hand. */
+  listed_models?: string[];
+  /** In the answer to adding an OpenAI API key: the models it reaches that the shared selection leaves out. */
+  unselected_models?: string[];
+};
+
+/** What a key's model listing showed: POST /v1/api-keys/check. */
+export type ApiKeyCheck = { kind: ApiKind; models: string[]; last4: string };
+
 export type Detection = {
   platform: PlatformId;
   available: boolean;

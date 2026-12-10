@@ -69,7 +69,9 @@ var antigravityDirectTransport = sync.OnceValue(func() http.RoundTripper { retur
 // beside a device configuration names, or "" when it names none. A command
 // that is not bee run reads it to leave through the same proxy as bee run.
 func deviceConnectProxy(ctx context.Context, directory string) string {
-	if cfg, err := readEgress(ctx, filepath.Join(directory, "egress.json")); err == nil && cfg.ConnectProxy != "" {
+	// Only the proxy is wanted: a key file that cannot be read does not
+	// hide it.
+	if cfg, err := readEgressKeysLater(filepath.Join(directory, "egress.json")); err == nil && cfg.ConnectProxy != "" {
 		if address, err := localConnectProxy(cfg.ConnectProxy); err == nil {
 			return address
 		}

@@ -689,7 +689,7 @@ func (r *desktopRunner) share(records []accountRecord) {
 // restartSource runs platform's source again from the egress configuration,
 // after a removal that did not go through stopped it.
 func (r *desktopRunner) restartSource(ctx context.Context, platform string) {
-	sub, err := readEgress(ctx, defaultEgressPath(r.configPath))
+	sub, err := readEgressKeysLater(defaultEgressPath(r.configPath))
 	if err != nil {
 		slog.Warn("account source not restarted", "module", "accounts", "platform", platform, "error", err.Error())
 		return

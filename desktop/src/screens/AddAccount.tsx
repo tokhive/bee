@@ -1,4 +1,5 @@
-// Adding an AI account, in two steps: choose the provider, then how. Outside
+// Adding an AI account, in two steps: choose the provider, then how; or an
+// official API key (see AddKey.tsx). Outside
 // the setup it is a dialog over the page it opened from; in the setup the same
 // steps fill the window. The ways are a browser sign-in Bee keeps itself, the
 // official client's sign-in on this computer, and, folded away, a credential
@@ -9,12 +10,13 @@ import { useNav, type AddStep, type Screen } from "../app/nav";
 import { Button } from "../components/ui/button";
 import { Callout, PlatformMark } from "../components/ui/bits";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "../components/ui/dialog";
-import { toBeeError, type Account, type Detection, type PlatformId } from "../lib/bee";
+import { toBeeError, type Account, type ApiKey, type ApiKind, type Detection, type PlatformId } from "../lib/bee";
 import { describeError } from "../lib/errors";
 import { localize, maskEmail, planLabel } from "../lib/format";
-import { accountsOf, PLATFORMS } from "../lib/model";
+import { accountsOf, keyKindOpen, PLATFORMS } from "../lib/model";
 import { cn, isMac } from "../lib/utils";
 import { Authorize } from "./Authorize";
+import { KeyKindStep, KeyStep } from "./AddKey";
 import { Flow, FlowTitle, StepLabel } from "./Onboarding";
 
 /** Detection problems that mean "not signed in here". */
@@ -46,7 +48,15 @@ export function AddDialog({ screen, onClose }: { screen: Extract<Screen, { name:
           </button>
         </DialogClose>
         {screen && (
-          <AddAccount key={screen.again?.id ?? screen.replacing?.id ?? "add"} initialStep={screen.step} platform={screen.platform} replacing={screen.replacing} again={screen.again} />
+          <AddAccount
+            key={screen.again?.id ?? screen.replacing?.id ?? screen.replacingKey?.id ?? "add"}
+            initialStep={screen.step}
+            platform={screen.platform}
+            replacing={screen.replacing}
+            again={screen.again}
+            kind={screen.kind}
+            replacingKey={screen.replacingKey}
+          />
         )}
       </DialogContent>
     </Dialog>
@@ -84,12 +94,13 @@ export function AddPanel({ title, sub, children, footer, center }: { title: stri
   );
 }
 
-type Props = { initialStep: AddStep; platform?: PlatformId; replacing?: Account; again?: Account };
+type Props = { initialStep: AddStep; platform?: PlatformId; replacing?: Account; again?: Account; kind?: ApiKind; replacingKey?: ApiKey };
 
-export function AddAccount({ initialStep, platform: initialPlatform, replacing: initialReplacing, again }: Props) {
-  const { t, snapshot, shell, explain, language, toast } = useApp();
+export function AddAccount({ initialStep, platform: initialPlatform, replacing: initialReplacing, again, kind: initialKind, replacingKey }: Props) {
+  const { t, snapshot, shell, explain, language, toast, apiKeys } = useApp();
   const { go, onboarding, behind } = useNav();
-  const [step, setStep] = React.useState<AddStep>(initialPlatform ? initialStep : "platform");
+  const [step, setStep] = React.useState<AddStep>(initialPlatform || initialKind ? initialStep : "platform");
+  const [keyKind, setKeyKind] = React.useState<ApiKind | undefined>(initialKind);
   const [platform, setPlatform] = React.useState<PlatformId | undefined>(initialPlatform);
   // Chosen by the person; until then the best way the detection allows.
   const [chosen, setChosen] = React.useState<Method | null>(initialStep === "import" ? "import" : null);
@@ -134,11 +145,24 @@ export function AddAccount({ initialStep, platform: initialPlatform, replacing: 
     </Button>
   );
 
+  if (step === "kind") return <KeyKindStep onBack={() => setStep("platform")} onPick={(kind) => (setKeyKind(kind), setStep("key"))} />;
+  if (step === "key" && keyKind) {
+    const steps = keyKind === "openai_api" ? 2 : 3;
+    const back = replacingKey ? undefined : () => setStep(keyKind === "openai_api" ? "platform" : "kind");
+    return <KeyStep kind={keyKind} steps={steps} replacing={replacingKey} onBack={back} />;
+  }
+
   if (step === "platform" || !platform || !names) {
+    const keys = apiKeys ?? [];
+    const zhipuOpen = keyKindOpen(keys, "zhipu_api") || keyKindOpen(keys, "zhipu_coding");
+    const keyCards = [
+      { id: "openai", mark: "openai_api" as const, card: t.keys.cards.openai, open: keyKindOpen(keys, "openai_api"), pick: () => (setKeyKind("openai_api"), setStep("key")) },
+      { id: "zhipu", mark: "zhipu_api" as const, card: t.keys.cards.zhipu, open: zhipuOpen, pick: () => setStep("kind") },
+    ];
     return (
       <AddPanel
         title={onboarding ? t.add.first : t.add.title}
-        sub={onboarding ? t.add.pickFirst : t.add.pickPlatform}
+        sub={onboarding ? t.add.pickFirst : apiKeys ? t.add.pickPlatformOrKey : t.add.pickPlatform}
         footer={
           onboarding ? (
             later
@@ -149,6 +173,7 @@ export function AddAccount({ initialStep, platform: initialPlatform, replacing: 
           )
         }
       >
+        {apiKeys && <h3 className="m-0 -mb-1.5 text-xs font-medium text-faint">{t.keys.groups.subscription}</h3>}
         <div className="grid grid-cols-3 gap-2.5">
           {PLATFORMS.map((p) => {
             const taken = accounts.some((a) => a.platform === p);
@@ -178,6 +203,33 @@ export function AddAccount({ initialStep, platform: initialPlatform, replacing: 
             );
           })}
         </div>
+        {apiKeys && (
+          <>
+            <h3 className="m-0 -mb-1.5 text-xs font-medium text-faint">{t.keys.groups.api}</h3>
+            <div className="grid grid-cols-3 gap-2.5">
+              {keyCards.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  aria-disabled={!c.open}
+                  className={cn(
+                    "flex cursor-pointer flex-col items-start gap-2 rounded-xl border border-line-strong bg-card px-3 py-3.5 text-left hover:border-fg2",
+                    !c.open && "cursor-not-allowed opacity-55 hover:border-line-strong",
+                  )}
+                  onClick={() => {
+                    if (!c.open) return;
+                    setError(null);
+                    c.pick();
+                  }}
+                >
+                  <PlatformMark platform={c.mark} />
+                  <span className="font-semibold">{c.card.name}</span>
+                  <span className="text-xs text-muted">{c.open ? c.card.sub : c.card.full}</span>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
       </AddPanel>
     );
   }
@@ -359,7 +411,7 @@ export function GlobeIcon() {
   );
 }
 
-function Option({
+export function Option({
   checked,
   disabled,
   onSelect,

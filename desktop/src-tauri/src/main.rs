@@ -152,6 +152,7 @@ async fn refresh(app: &AppHandle, shared: &Shared) {
     let mut overview = None;
     let mut platforms = BTreeMap::new();
     let mut review = None;
+    let mut keys = Vec::new();
     if matches!(service, ServiceState::Running | ServiceState::External) {
         if let Ok(value) = shared.service.control.get("/v1/overview").await {
             let paired = value["binding"] == "paired" && value["connection"] == "connected";
@@ -165,6 +166,10 @@ async fn refresh(app: &AppHandle, shared: &Shared) {
                     if let Ok(platform) = shared.service.control.get(&format!("/v1/platforms/{name}")).await {
                         platforms.insert(name, platform);
                     }
+                }
+                // A Bee that adds no keys from the app answers 404.
+                if let Ok(answer) = shared.service.control.get("/v1/api-keys").await {
+                    keys = answer["keys"].as_array().cloned().unwrap_or_default();
                 }
             }
             overview = Some(value);
@@ -185,8 +190,8 @@ async fn refresh(app: &AppHandle, shared: &Shared) {
         let settings = shared.settings.lock().unwrap();
         (settings.resolved_language(), settings.prevent_sleep)
     };
-    shared.awake.set(prevent_sleep && power::sharing(&platforms));
-    let mut snapshot = Snapshot::in_language(service, overview, platforms, language);
+    shared.awake.set(prevent_sleep && (power::sharing(&platforms) || power::keys_sharing(&keys)));
+    let mut snapshot = Snapshot::in_language(service, overview, platforms, language).with_keys(keys, language);
     snapshot.review = review;
     // No Bee answers, yet something holds the device configuration: an older
     // Bee that serves no control interface. The app's own Bee cannot start.
@@ -308,8 +313,14 @@ async fn bee_request(shared: tauri::State<'_, Arc<Shared>>, method: String, path
         return Err(control::ControlError { status: 400, code: "invalid_path".into(), message: "only /v1/ paths".into() });
     }
     let method = Method::from_bytes(method.as_bytes()).map_err(|_| control::ControlError { status: 400, code: "invalid_method".into(), message: method.clone() })?;
+    // Only a request that changes something is worth a refresh: one after
+    // each read would answer the window's polling with a new snapshot, and
+    // the snapshot with another poll.
+    let changes = method != Method::GET;
     let result = shared.service.control.request(method, &path, body.as_ref()).await;
-    shared.refresh.notify_one();
+    if changes {
+        shared.refresh.notify_one();
+    }
     result
 }
 

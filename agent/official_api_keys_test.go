@@ -473,3 +473,39 @@ func TestOpenAIAPIReplacedKeyWithdrawalIsRetried(t *testing.T) {
 		t.Fatalf("the new key waited on the withdrawal: %v", hive.registered)
 	}
 }
+
+// The desktop app's Bee starts with key files it cannot read: each such key
+// is paused under its own name and the others are supplied.
+func TestDesktopEgressLeavesUnreadableKeysToTheirSources(t *testing.T) {
+	hive, state, upstream := keysFixture(t, 32)
+	files := openaiKeysConfig(t, upstream, "sk-platform-a", "sk-platform-b", "sk-platform-c").openaiAPIKeys()
+	path := filepath.Join(filepath.Dir(files[0].KeyFile), "egress.json")
+	if err := os.Remove(files[1].KeyFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(files[2].KeyFile, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readEgress(context.Background(), path); err == nil {
+		t.Fatal("bee run reads a configuration whose key files cannot be read")
+	}
+	cfg, err := readEgressKeysLater(path)
+	if err != nil {
+		t.Fatalf("the desktop Bee refuses to start: %v", err)
+	}
+	var out strings.Builder
+	if err := cfg.synchronizeOpenAIAPI(context.Background(), state, "lease-1", &out, false); err != nil {
+		t.Fatalf("an unreadable key stopped the source: %v", err)
+	}
+	if strings.Join(hive.registered, ",") != fingerprint("sk-platform-a") {
+		t.Fatalf("registered %v", hive.registered)
+	}
+	keys := cfg.openaiAPIKeys()
+	if keys[0].lastState != "ready" || keys[1].lastState != "source_unavailable" || keys[2].lastState != "source_unavailable" {
+		t.Fatalf("states %q %q %q", keys[0].lastState, keys[1].lastState, keys[2].lastState)
+	}
+	// Nor does it keep an account source from being added or removed.
+	if err := removeEgressSource(context.Background(), path, "claude"); err != nil {
+		t.Fatalf("editing the configuration: %v", err)
+	}
+}

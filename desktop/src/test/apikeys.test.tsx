@@ -1,0 +1,251 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { App } from "../app/App";
+import type { ApiKey, OfficialSupply, Snapshot } from "../lib/bee";
+import { fakeShell, overview, refuse, snapshot } from "./fakeShell";
+
+const print = (seed: string) => seed.padEnd(64, "0");
+
+function supply(change: Partial<OfficialSupply> = {}): OfficialSupply {
+  return { platform: "openai_api", key_fingerprint: print("a1b2c3d4"), ready: true, reasons: [], models: ["gpt-6", "gpt-6-mini"], unsold_models: ["gpt-image-2"], denied_models: [], max_concurrent: 4, ...change };
+}
+
+const company: ApiKey = {
+  id: "acc_key1",
+  kind: "openai_api",
+  name: "公司账户",
+  last4: "x7Qa",
+  key_fingerprint: print("a1b2c3d4"),
+  managed: "desktop",
+  added_at: "2026-12-09T08:00:00Z",
+  models: ["gpt-6", "gpt-6-mini", "gpt-image-2"],
+  supply: supply(),
+};
+
+const hand: ApiKey = {
+  id: "egress_1",
+  kind: "openai_api",
+  last4: "Q0zd",
+  key_fingerprint: print("e5f6"),
+  managed: "egress",
+  models: ["gpt-6"],
+  supply: supply({ key_fingerprint: print("e5f6") }),
+};
+
+const coding: ApiKey = {
+  id: "acc_key2",
+  kind: "zhipu_coding",
+  last4: "mT3e",
+  key_fingerprint: print("c0d1"),
+  managed: "desktop",
+  models: ["glm-5.4"],
+  supply: supply({ platform: "zhipu_coding", key_fingerprint: print("c0d1"), ready: false, reasons: ["rate_limited"], models: ["glm-5.4"], unsold_models: [], blocked_until: new Date(Date.now() + 2 * 3600e3).toISOString() }),
+};
+
+type Handler = (method: string, path: string, body: unknown) => unknown;
+
+/** The app on the shared accounts page with keys listed by GET /v1/api-keys. */
+async function show(keys: ApiKey[] | "unsupported", handler: Handler = () => undefined, first: Snapshot = snapshot({ overview: overview({ accounts: [] }), platforms: {} })) {
+  const shell = fakeShell(first);
+  let listed = keys;
+  shell.answer((method, path, body) => {
+    if (method === "GET" && path === "/v1/api-keys") {
+      if (listed === "unsupported") refuse(404, "not_found");
+      return { keys: listed };
+    }
+    const answered = handler(method, path, body);
+    if (method === "POST" && path === "/v1/api-keys" && answered && listed !== "unsupported") listed = [...listed, answered as ApiKey];
+    return answered;
+  });
+  render(<App shell={shell} />);
+  await userEvent.click(await screen.findByRole("button", { name: "共享账号" }));
+  return shell;
+}
+
+async function openAdd() {
+  await userEvent.click(await screen.findByRole("button", { name: /添加/ }));
+  return screen.getByRole("dialog");
+}
+
+describe("API keys", () => {
+  it("a key is listed with its plan, quota, status and models", async () => {
+    await show([company, coding]);
+    const row = await screen.findByRole("article", { name: "公司账户 ·x7Qa" });
+    expect(within(row).getByText("OpenAI API")).toBeInTheDocument();
+    expect(within(row).getAllByText("按量").length).toBeGreaterThan(0);
+    expect(within(row).getByText("按量计费")).toBeInTheDocument();
+    expect(within(row).getByText("可接单")).toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "展开详情" }));
+    expect(within(row).getByText("gpt-6-mini")).toBeInTheDocument();
+    expect(within(row).getByText("TokHive 不卖的模型（1）")).toBeInTheDocument();
+    expect(within(row).getByText("a1b2c3d4")).toBeInTheDocument();
+
+    const plan = screen.getByRole("article", { name: "智谱 GLM ·mT3e" });
+    expect(within(plan).getByText("额度用完")).toBeInTheDocument();
+    expect(within(plan).getByText(/^.+ 重置$/)).toBeInTheDocument();
+  });
+
+  it("choose models offers what any key of the kind reached, unselected", async () => {
+    const more: ApiKey = { ...company, id: "acc_key9", name: "", last4: "Zz99", key_fingerprint: print("9999"), listed_models: ["gpt-6", "o5"] };
+    await show([{ ...company, listed_models: ["gpt-6", "gpt-6-mini"] }, more]);
+    const row = await screen.findByRole("article", { name: "公司账户 ·x7Qa" });
+    await userEvent.click(within(row).getByRole("button", { name: "展开详情" }));
+    await userEvent.click(within(row).getByRole("button", { name: "选择模型" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("checkbox", { name: "o5" })).not.toBeChecked();
+    expect(within(dialog).getByRole("checkbox", { name: "gpt-6-mini" })).toBeChecked();
+  });
+
+  it("a key whose file Bee cannot read needs the person, whatever Hive last said", async () => {
+    const lost: ApiKey = { ...company, id: "acc_key8", name: "", last4: "Lo57", key_fingerprint: print("8888"), problem: { code: "BEE-CONFIG-OPENAI-API-KEY", message: "the file does not exist" } };
+    await show([company, lost]);
+    const rows = await screen.findAllByRole("article");
+    expect(rows[0]).toHaveAccessibleName("OpenAI API ·Lo57");
+    expect(within(rows[0]).getByText("读不到 Key 文件")).toBeInTheDocument();
+    expect(within(rows[0]).queryByText("可接单")).not.toBeInTheDocument();
+    expect(within(rows[0]).getByText(/贴回同一把 Key/)).toBeInTheDocument();
+    expect(within(rows[0]).getByRole("button", { name: "更换 Key" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "共享账号" })).toHaveAccessibleDescription("有账号需要处理");
+  });
+
+  it("adds an OpenAI API key: paste, check, then the row", async () => {
+    const shell = await show([], (method, path) => {
+      if (method === "POST" && path === "/v1/api-keys") return { ...company, id: "acc_new", name: "", last4: "9fK2", supply: undefined };
+    });
+    expect(await screen.findByText(/或者 OpenAI、智谱的 API Key/)).toBeInTheDocument();
+    const dialog = await openAdd();
+    expect(within(dialog).getByText("订阅账号")).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^OpenAI API/ }));
+    expect(screen.getByRole("heading", { name: "添加 OpenAI API Key" })).toBeInTheDocument();
+    expect(screen.getByText("第 2 步，共 2 步 · 粘贴 Key")).toBeInTheDocument();
+    const field = screen.getByLabelText("Key");
+    expect(field).toHaveAttribute("type", "password");
+    await userEvent.type(field, "sk-test-9fK2");
+    await userEvent.click(screen.getByRole("button", { name: "验证并开始共享" }));
+    expect(shell.calls).toContainEqual({ method: "POST", path: "/v1/api-keys", body: { kind: "openai_api", key: "sk-test-9fK2" } });
+    expect(await screen.findByRole("article", { name: "OpenAI API ·9fK2" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("a key the provider refuses stays in the field with the reason", async () => {
+    await show([], (method, path) => {
+      if (method === "POST" && path === "/v1/api-keys") refuse(422, "api_key_rejected");
+    });
+    const dialog = await openAdd();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^OpenAI API/ }));
+    await userEvent.type(screen.getByLabelText("Key"), "bad-key");
+    await userEvent.click(screen.getByRole("button", { name: "验证并开始共享" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("厂商拒绝了这把 Key");
+    expect(screen.getByLabelText("Key")).toHaveValue("bad-key");
+  });
+
+  it("a second OpenAI key keeps the selection and names the models it leaves out", async () => {
+    await show([company], (method, path) => {
+      if (method === "POST" && path === "/v1/api-keys") return { ...company, id: "acc_more", name: "", last4: "Zz99", supply: undefined, unselected_models: ["o5"] };
+    });
+    const dialog = await openAdd();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^OpenAI API/ }));
+    await userEvent.type(screen.getByLabelText("Key"), "sk-more-Zz99");
+    await userEvent.click(screen.getByRole("button", { name: "验证并开始共享" }));
+    expect(await screen.findByText("已添加 OpenAI API ·Zz99，正在同步。它还能调用 1 个没选的模型，需要的话在“选择模型”里加上")).toBeInTheDocument();
+  });
+
+  it("an unreachable provider offers the network settings", async () => {
+    await show([], (method, path) => {
+      if (method === "POST" && path === "/v1/api-keys") refuse(502, "api_key_unreachable");
+    });
+    const dialog = await openAdd();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^OpenAI API/ }));
+    await userEvent.type(screen.getByLabelText("Key"), "net-key");
+    await userEvent.click(screen.getByRole("button", { name: "验证并开始共享" }));
+    await userEvent.click(await screen.findByRole("button", { name: "检查网络设置" }));
+    expect(await screen.findByRole("heading", { name: "设置" })).toBeInTheDocument();
+  });
+
+  it("Zhipu asks which kind first, warns of the Coding Plan and offers only what is not added", async () => {
+    const shell = await show([coding], (method, path) => {
+      if (method === "POST" && path === "/v1/api-keys") return { ...coding, id: "acc_payg", kind: "zhipu_api", last4: "Ab12", supply: undefined };
+    });
+    const dialog = await openAdd();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^智谱 GLM/ }));
+    expect(screen.getByText("第 2 步，共 3 步 · 选择 Key 类型")).toBeInTheDocument();
+    const plan = screen.getByRole("radio", { name: "Coding Plan Key" });
+    expect(plan).toHaveAttribute("aria-disabled", "true");
+    expect(within(plan).getByText("已添加")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "按量付费 API Key" })).toHaveAttribute("aria-checked", "true");
+    await userEvent.click(screen.getByRole("button", { name: "下一步" }));
+    expect(screen.getByText("第 3 步，共 3 步 · 粘贴 Key")).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Key"), "zp-key-Ab12");
+    await userEvent.type(screen.getByLabelText("名称（可选）"), "家里");
+    await userEvent.click(screen.getByRole("button", { name: "验证并开始共享" }));
+    expect(shell.calls).toContainEqual({ method: "POST", path: "/v1/api-keys", body: { kind: "zhipu_api", key: "zp-key-Ab12", name: "家里" } });
+  });
+
+  it("the Coding Plan warning shows when it is chosen", async () => {
+    await show([]);
+    const dialog = await openAdd();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^智谱 GLM/ }));
+    expect(screen.queryByText(/添加即表示你接受这个风险/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("radio", { name: "Coding Plan Key" }));
+    expect(screen.getByText(/添加即表示你接受这个风险/)).toBeInTheDocument();
+  });
+
+  it("pauses one key, and a hand-written key can only be paused", async () => {
+    const shell = await show([company, hand], (method, path) => {
+      if (method === "PUT" && path.endsWith("/supply")) return supply({ reasons: ["manually_paused"], ready: false });
+    });
+    const row = await screen.findByRole("article", { name: "公司账户 ·x7Qa" });
+    await userEvent.click(within(row).getByRole("button", { name: "暂停共享" }));
+    expect(shell.calls).toContainEqual({ method: "PUT", path: "/v1/api-keys/acc_key1/supply", body: { paused: true } });
+
+    const written = screen.getByRole("article", { name: "OpenAI API ·Q0zd" });
+    expect(within(written).getAllByText("配置文件").length).toBeGreaterThan(0);
+    await userEvent.click(within(written).getByRole("button", { name: "更多操作" }));
+    expect(screen.queryByRole("menuitem", { name: "移除" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "更换 Key" })).not.toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "复制 Key 编号" })).toBeInTheDocument();
+  });
+
+  it("removes a key after confirming", async () => {
+    const shell = await show([company], () => ({ removed: "acc_key1" }));
+    const row = await screen.findByRole("article", { name: "公司账户 ·x7Qa" });
+    await userEvent.click(within(row).getByRole("button", { name: "更多操作" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "移除" }));
+    const dialog = screen.getByRole("dialog", { name: "移除 公司账户 ·x7Qa？" });
+    expect(within(dialog).getByText(/本机保存的 Key 文件会被删除/)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "移除" }));
+    await waitFor(() => expect(shell.calls).toContainEqual({ method: "DELETE", path: "/v1/api-keys/acc_key1", body: undefined }));
+  });
+
+  it("an invalid key is opened and offers to replace it", async () => {
+    const shell = await show([{ ...company, supply: supply({ ready: false, reasons: ["api_key_invalid"] }) }], (method) => {
+      if (method === "PATCH") return { ...company, last4: "Nw77" };
+    });
+    const row = await screen.findByRole("article", { name: "公司账户 ·x7Qa" });
+    expect(within(row).getByText("Key 无效")).toBeInTheDocument();
+    expect(within(row).getByText(/它可能已被删除或停用/)).toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "更换 Key" }));
+    expect(screen.getByRole("heading", { name: "更换 Key" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("名称（可选）")).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Key"), "sk-new-Nw77");
+    await userEvent.click(screen.getByRole("button", { name: "验证并更换" }));
+    expect(shell.calls).toContainEqual({ method: "PATCH", path: "/v1/api-keys/acc_key1", body: { key: "sk-new-Nw77" } });
+  });
+
+  it("a Bee without API keys in the app offers only subscriptions", async () => {
+    await show("unsupported");
+    const dialog = await openAdd();
+    expect(within(dialog).queryByText("API Key")).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: /^OpenAI API/ })).not.toBeInTheDocument();
+  });
+
+  it("a Hive that cannot pause one key says where to pause it", async () => {
+    await show([company], (method, path) => {
+      if (method === "PUT" && path.endsWith("/supply")) refuse(409, "api_key_pause_unsupported");
+    });
+    const row = await screen.findByRole("article", { name: "公司账户 ·x7Qa" });
+    await userEvent.click(within(row).getByRole("button", { name: "暂停共享" }));
+    expect(await within(row).findByRole("alert")).toHaveTextContent("暂停失败：当前的 TokHive 还不支持从 Bee 单独暂停一把 Key");
+  });
+});

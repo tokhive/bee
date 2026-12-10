@@ -35,7 +35,10 @@ type egressConfig struct {
 	desktopProxy bool
 	// hiveProxy is set when the desktop app's network settings also send
 	// Bee's connections to Hive through that proxy.
-	hiveProxy    bool
+	hiveProxy bool
+	// keysLater leaves each key file to be read when its source
+	// synchronizes, as the desktop app's Bee does (readEgressKeysLater).
+	keysLater    bool
 	Targets      []string           `json:"targets"`
 	InboxKeyID   string             `json:"inbox_key_id"`
 	Credential   tee.Secret         `json:"credential"`
@@ -189,6 +192,36 @@ func (cfg *egressConfig) keyUpstreams() []string {
 }
 
 func readEgress(ctx context.Context, path string) (*egressConfig, error) {
+	cfg, err := readEgressShape(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := cfg.validate(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// readEgressKeysLater is readEgress for the desktop app's Bee: a key file
+// is not read until its source synchronizes, so one that cannot be read
+// pauses that key alone, which the key list shows with its problem, and
+// keeps neither Bee nor the other keys and accounts from running.
+func readEgressKeysLater(path string) (*egressConfig, error) {
+	cfg, err := readEgressShape(path)
+	if err != nil {
+		return nil, err
+	}
+	cfg.keysLater = true
+	if err := cfg.validate(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// readEgressShape reads the egress configuration as private, strict JSON
+// without checking what it names, such as whether each key file can be read:
+// enough to show the keys and to repair one that cannot.
+func readEgressShape(path string) (*egressConfig, error) {
 	info, err := os.Lstat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -217,9 +250,6 @@ func readEgress(ctx context.Context, path string) (*egressConfig, error) {
 	}
 	cfg, err := decodeEgress(raw)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	if err := cfg.validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return cfg, nil
@@ -350,15 +380,19 @@ func (cfg *egressConfig) validate() error {
 		}
 	}
 	for _, source := range cfg.officialAPIs() {
-		if err := source.validate(); err != nil {
+		if err := source.validate(!cfg.keysLater); err != nil {
 			return err
 		}
 	}
-	if err := cfg.distinctOpenAIAPIKeys(); err != nil {
-		return err
+	// Keys read later are told apart when they synchronize, a duplicate
+	// supplied once.
+	if !cfg.keysLater {
+		if err := cfg.distinctOpenAIAPIKeys(); err != nil {
+			return err
+		}
 	}
 	if cfg.Reseller != nil {
-		if err := cfg.Reseller.validate(); err != nil {
+		if err := cfg.Reseller.validate(!cfg.keysLater); err != nil {
 			return err
 		}
 	}

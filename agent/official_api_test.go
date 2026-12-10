@@ -81,7 +81,7 @@ func TestClaudeAPISynchronization(t *testing.T) {
 		ClaudeAPI:  &officialAPISource{KeyFile: writeKey(t, "sk-ant-platform", 0600), Models: []string{"claude-opus-5-5", "claude-haiku-4-5", "claude-sonnet-4-5"}, LocalURL: upstream.URL},
 	}
 	cfg.ClaudeAPI.platform = &claudeAPI
-	if err := cfg.ClaudeAPI.validate(); err != nil {
+	if err := cfg.ClaudeAPI.validate(true); err != nil {
 		t.Fatal(err)
 	}
 	state := localState{Hive: server.URL, Credential: "device-secret", Identity: &beewire.Identity{ID: "device-1"}}
@@ -140,7 +140,7 @@ func TestGeminiAPISynchronization(t *testing.T) {
 		GeminiAPI: &officialAPISource{KeyFile: writeKey(t, "AIza-studio-key", 0600), Models: []string{"gemini-4-neon", "gemini-4-argon", "gemini-4-carbon"}, LocalURL: upstream.URL},
 	}
 	cfg.GeminiAPI.platform = &geminiAPI
-	if err := cfg.GeminiAPI.validate(); err != nil {
+	if err := cfg.GeminiAPI.validate(true); err != nil {
 		t.Fatal(err)
 	}
 	state := localState{Hive: server.URL, Credential: "device-secret", Identity: &beewire.Identity{ID: "device-1"}}
@@ -246,7 +246,7 @@ func TestVertexAPISynchronization(t *testing.T) {
 		VertexAPI: &officialAPISource{KeyFile: writeKey(t, "AQ.vertex-key", 0600), Models: []string{"gemini-4-neon", "gemini-4-argon", "gemini-4-carbon"}, Project: "my-project-123456", LocalURL: upstream.URL},
 	}
 	cfg.VertexAPI.platform = &vertexAPI
-	if err := cfg.VertexAPI.validate(); err != nil {
+	if err := cfg.VertexAPI.validate(true); err != nil {
 		t.Fatal(err)
 	}
 	state := localState{Hive: server.URL, Credential: "device-secret", Identity: &beewire.Identity{ID: "device-1"}}
@@ -352,7 +352,7 @@ func TestVertexAPIProject(t *testing.T) {
 		VertexAPI: &officialAPISource{KeyFile: writeKey(t, "AQ.vertex-key", 0600), Models: []string{"gemini-4-neon", "gemini-4-carbon"}, Project: "my-project-123456", LocalURL: upstream.URL},
 	}
 	cfg.VertexAPI.platform = &vertexAPI
-	if err := cfg.VertexAPI.validate(); err != nil {
+	if err := cfg.VertexAPI.validate(true); err != nil {
 		t.Fatal(err)
 	}
 	state := localState{Hive: server.URL, Credential: "device-secret", Identity: &beewire.Identity{ID: "device-1"}}
@@ -375,18 +375,18 @@ func TestVertexAPIProjectValidation(t *testing.T) {
 	key := writeKey(t, "AQ.vertex-key", 0600)
 	for _, project := range []string{"my-project-123456", "474117881709", "example.com:my-project"} {
 		source := &officialAPISource{KeyFile: key, Models: []string{"gemini-4-neon"}, Project: project, platform: &vertexAPI}
-		if err := source.validate(); err != nil {
+		if err := source.validate(true); err != nil {
 			t.Fatalf("project %q rejected: %v", project, err)
 		}
 	}
 	for _, project := range []string{"", "a/b", "../x", "-x", "x y", strings.Repeat("a", 129)} {
 		source := &officialAPISource{KeyFile: key, Models: []string{"gemini-4-neon"}, Project: project, platform: &vertexAPI}
-		if err := source.validate(); err == nil || !strings.Contains(err.Error(), "BEE-CONFIG-VERTEX-API") {
+		if err := source.validate(true); err == nil || !strings.Contains(err.Error(), "BEE-CONFIG-VERTEX-API") {
 			t.Fatalf("project %q accepted: %v", project, err)
 		}
 	}
 	gemini := &officialAPISource{KeyFile: key, Models: []string{"gemini-4-neon"}, Project: "my-project-123456", platform: &geminiAPI}
-	if err := gemini.validate(); err == nil || !strings.Contains(err.Error(), "BEE-CONFIG-GEMINI-API") {
+	if err := gemini.validate(true); err == nil || !strings.Contains(err.Error(), "BEE-CONFIG-GEMINI-API") {
 		t.Fatalf("a Gemini API key took a project: %v", err)
 	}
 	if (beewire.OfficialAPIKey{KeyFingerprint: fingerprint("k"), Project: "a/b"}).Valid() {
@@ -422,7 +422,7 @@ func TestZhipuSynchronization(t *testing.T) {
 	}
 	cfg.ZhipuAPI.platform, cfg.ZhipuCoding.platform = &zhipuAPI, &zhipuCoding
 	for _, source := range cfg.officialAPIs() {
-		if err := source.validate(); err != nil {
+		if err := source.validate(true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -516,7 +516,7 @@ func TestOfficialAPIListingIsNotAskedOnEveryReseal(t *testing.T) {
 			if platform.probe != nil {
 				source.Project = "my-project-123456"
 			}
-			if err := source.validate(); err != nil {
+			if err := source.validate(true); err != nil {
 				t.Fatal(err)
 			}
 			var logs lockedLog

@@ -1,17 +1,19 @@
 // The shared accounts page: whether Bee is connected and how many accounts
-// share, then one row per account. Rows that need the person come first.
+// share, then one row per account and, after them, one per API key. Rows that
+// need the person come first.
 import { useApp } from "../app/context";
 import { useNav } from "../app/nav";
 import { dotTone, PageHeader, useConnection } from "../app/chrome";
 import { Button } from "../components/ui/button";
 import { Callout } from "../components/ui/bits";
-import { accountsOf, cardStatus, globalIssue, managesAccounts, needsPerson, PLATFORMS, summaryText, taking, type CardStatus } from "../lib/model";
+import { accountsOf, API_KINDS, cardStatus, globalIssue, keyKindOpen, keyNeedsPerson, keyStatus, managesAccounts, needsPerson, PLATFORMS, summaryText, taking, type CardStatus } from "../lib/model";
 import { cn } from "../lib/utils";
 import { AccountRow, ROW_GRID } from "./AccountRow";
+import { ApiKeyRow } from "./ApiKeyRow";
 import { HiveOrphans } from "./HiveOrphans";
 
 export function Home() {
-  const { snapshot, t, syncingSince } = useApp();
+  const { snapshot, t, syncingSince, apiKeys } = useApp();
   const { go } = useNav();
   const connection = useConnection();
   if (!snapshot) return null;
@@ -22,8 +24,17 @@ export function Home() {
   const key = (id: string, platform: string) => id || platform;
   const statuses = new Map<string, CardStatus | null>();
   for (const account of accounts) statuses.set(key(account.id, account.platform), cardStatus(account, snapshot, syncingSince[account.platform]));
-  // One account per platform: once every platform has one, there is nothing to add.
-  const full = PLATFORMS.every((p) => accounts.some((a) => a.platform === p));
+  // One account per platform; up to 16 OpenAI API keys and one of each Zhipu
+  // kind. Once all are there, there is nothing to add.
+  const subscriptionsFull = PLATFORMS.every((p) => accounts.some((a) => a.platform === p));
+  const keys = apiKeys ?? [];
+  const full = subscriptionsFull && (!apiKeys || API_KINDS.every((kind) => !keyKindOpen(keys, kind)));
+  const keyStatuses = new Map(keys.map((k) => [k.id, keyStatus(k, snapshot)]));
+  const sortedKeys = [...keys].sort((a, b) => {
+    const need = Number(keyNeedsPerson(keyStatuses.get(b.id) ?? null)) - Number(keyNeedsPerson(keyStatuses.get(a.id) ?? null));
+    return need || API_KINDS.indexOf(a.kind) - API_KINDS.indexOf(b.kind);
+  });
+  const keysTaking = [...keyStatuses.values()].filter((s) => s?.id === "ready").length;
   const addButton = (big: boolean) =>
     manage && (
       <Button
@@ -43,11 +54,11 @@ export function Home() {
     <p className="m-0 mb-3 flex items-center gap-2 text-[12.5px] text-muted">
       <i className={cn("inline-block size-[7px] rounded-full", dotTone[connection.tone])} aria-hidden="true" />
       Bee {connection.label}
-      {accounts.length > 0 && !blocked && ` · ${t.home.sharingCount(shown.filter((s) => taking(s.id)).length)}`}
+      {accounts.length + keys.length > 0 && !blocked && ` · ${t.home.sharingCount(shown.filter((s) => taking(s.id)).length + keysTaking)}`}
     </p>
   );
 
-  if (!accounts.length && overview) {
+  if (!accounts.length && !keys.length && overview) {
     return (
       <>
         <PageHeader title={t.nav.accounts} />
@@ -92,8 +103,11 @@ export function Home() {
           {sorted.map((account) => (
             <AccountRow key={key(account.id, account.platform)} account={account} status={statuses.get(key(account.id, account.platform)) ?? null} />
           ))}
+          {sortedKeys.map((apiKey) => (
+            <ApiKeyRow key={apiKey.id} apiKey={apiKey} status={keyStatuses.get(apiKey.id) ?? null} />
+          ))}
         </div>
-        {manage && full && <p className="m-0 mt-2.5 text-xs text-muted">{t.home.fullHint}</p>}
+        {manage && subscriptionsFull && <p className="m-0 mt-2.5 text-xs text-muted">{apiKeys ? t.keys.fullHint : t.home.fullHint}</p>}
       </div>
     </>
   );

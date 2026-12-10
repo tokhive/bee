@@ -1,7 +1,7 @@
 // Everything the screens share: the shell, Bee's snapshot, the app's settings,
 // the words to use and Bee's explanations of reason codes.
 import * as React from "react";
-import type { Account, AppInfo, Explanation, Language, Settings, SettingsChange, Shell, Snapshot } from "../lib/bee";
+import { toBeeError, type Account, type ApiKey, type AppInfo, type Explanation, type Language, type Settings, type SettingsChange, type Shell, type Snapshot } from "../lib/bee";
 import { localize } from "../lib/format";
 import { messages, type Messages } from "../lib/i18n";
 import { accountsOf, statusOf } from "../lib/model";
@@ -29,6 +29,13 @@ type AppValue = {
    * never shows a general sentence for a moment before its real words.
    */
   explanationsReady: boolean;
+  /**
+   * The official API keys, from GET /v1/api-keys; null while a desktop-mode
+   * Bee has not listed them, or for a Bee that cannot add them.
+   */
+  apiKeys: ApiKey[] | null;
+  /** Lists the keys again now, after a change. */
+  reloadKeys: () => Promise<void>;
 };
 
 const AppContext = React.createContext<AppValue | null>(null);
@@ -49,6 +56,7 @@ export function AppProvider({ shell, children }: { shell: Shell; children: React
   const [syncingSince, setSyncingSince] = React.useState<Record<string, number>>({});
   const [disconnectedSince, setDisconnectedSince] = React.useState<number | null>(null);
   const toastTimer = React.useRef<number | undefined>(undefined);
+  const [apiKeys, setApiKeys] = React.useState<ApiKey[] | null>(null);
 
   React.useEffect(() => {
     let live = true;
@@ -96,6 +104,29 @@ export function AppProvider({ shell, children }: { shell: Shell; children: React
     setDisconnectedSince((since) => (dropped ? (since ?? now) : null));
   }, [snapshot]);
 
+  // The keys are not in the shell's snapshot: the window asks Bee for them
+  // whenever the snapshot changes, which a read does not cause, and every
+  // 15 seconds besides, since what Hive says of a key comes with no event.
+  const desktop = snapshot?.overview?.mode === "desktop";
+  const reloadKeys = React.useCallback(async () => {
+    if (!desktop) return setApiKeys(null);
+    try {
+      const answer = await shell.request<{ keys?: ApiKey[] } | undefined>("GET", "/v1/api-keys");
+      setApiKeys(Array.isArray(answer?.keys) ? answer.keys : null);
+    } catch (err) {
+      // A Bee from before API keys in the app answers 404.
+      if (toBeeError(err).status === 404) setApiKeys(null);
+    }
+  }, [shell, desktop]);
+  React.useEffect(() => {
+    reloadKeys();
+  }, [reloadKeys, snapshot]);
+  React.useEffect(() => {
+    if (!desktop) return;
+    const timer = window.setInterval(reloadKeys, 15000);
+    return () => window.clearInterval(timer);
+  }, [desktop, reloadKeys]);
+
   const language: Language = settings?.resolved_language ?? (navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en");
   const t = messages[language];
 
@@ -137,6 +168,6 @@ export function AppProvider({ shell, children }: { shell: Shell; children: React
     [shell],
   );
 
-  const value: AppValue = { shell, snapshot, settings, info, language, t, explain, updateSettings, toast, toastText, syncingSince, disconnectedSince, explanationsReady };
+  const value: AppValue = { shell, snapshot, settings, info, language, t, explain, updateSettings, toast, toastText, syncingSince, disconnectedSince, explanationsReady, apiKeys, reloadKeys };
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }

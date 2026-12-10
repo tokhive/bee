@@ -95,9 +95,21 @@ pub fn sharing(platforms: &std::collections::BTreeMap<String, serde_json::Value>
     platforms.values().any(|p| crate::state::taking(crate::state::status_id(p)))
 }
 
+/// Whether any official API key takes work now.
+pub fn keys_sharing(keys: &[serde_json::Value]) -> bool {
+    keys.iter().any(|k| crate::state::key_status(k) == Some("ready"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ready_key_keeps_the_computer_awake() {
+        let key = |ready: bool, reasons: &[&str]| serde_json::json!({"kind": "openai_api", "supply": {"key_fingerprint": "ab12", "reasons": reasons, "ready": ready}});
+        assert!(keys_sharing(&[key(false, &["manually_paused"]), key(true, &[])]));
+        assert!(!keys_sharing(&[key(false, &["manually_paused"]), serde_json::json!({"kind": "openai_api"})]));
+    }
     use serde_json::json;
     use std::collections::BTreeMap;
 

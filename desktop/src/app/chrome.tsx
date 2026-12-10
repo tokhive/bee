@@ -8,7 +8,7 @@ import { BeeGlyph, StateIcon } from "../components/ui/bits";
 import { Term } from "../components/ui/term";
 import { Tooltip } from "../components/ui/tooltip";
 import { maskEmail } from "../lib/format";
-import { accountsOf, cardStatus, globalIssue, managesAccounts, needsPerson, runFromCommandLine, taking } from "../lib/model";
+import { accountsOf, cardStatus, globalIssue, keyNeedsPerson, keyStatus, managesAccounts, needsPerson, runFromCommandLine, taking } from "../lib/model";
 import { cn, isMacOS } from "../lib/utils";
 import { useDiagnostics } from "./useDiagnostics";
 import { useUpdate } from "./useUpdate";
@@ -26,16 +26,17 @@ export function useConnection(): Connection {
   return { tone: "good", label: t.header.connected, hint: t.dashboard.connectedHint };
 }
 
-/** How many accounts share, how many there are and how many need the person. */
+/** How many accounts and API keys share, how many there are and how many need the person. */
 export function useAccountCounts(): { on: number; all: number; need: number } {
-  const { snapshot, syncingSince } = useApp();
+  const { snapshot, syncingSince, apiKeys } = useApp();
   if (!snapshot) return { on: 0, all: 0, need: 0 };
   const accounts = accountsOf(snapshot.overview);
   const statuses = accounts.map((a) => cardStatus(a, snapshot, syncingSince[a.platform]));
+  const keys = (apiKeys ?? []).map((k) => keyStatus(k, snapshot));
   return {
-    all: accounts.length,
-    on: statuses.filter((s) => taking(s?.id)).length,
-    need: statuses.filter(needsPerson).length,
+    all: accounts.length + keys.length,
+    on: statuses.filter((s) => taking(s?.id)).length + keys.filter((s) => s?.id === "ready").length,
+    need: statuses.filter(needsPerson).length + keys.filter(keyNeedsPerson).length,
   };
 }
 

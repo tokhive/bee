@@ -40,3 +40,12 @@ export function GoogleLogo(props: LogoProps) {
     </Svg>
   );
 }
+
+/** Zhipu: a plain Z, standing in for its mark. */
+export function ZhipuLogo(props: LogoProps) {
+  return (
+    <Svg {...props}>
+      <path d="M6 6.5h12L6 17.5h12" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+    </Svg>
+  );
+}

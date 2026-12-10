@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tokhive/bee/agent"
 	"github.com/tokhive/bee/beewire"
@@ -196,14 +198,29 @@ func TestStatusPrintsGoogleNoticeBehindAnotherStatus(t *testing.T) {
 
 // runSupplyStatus runs bee status against hive for a device that supplies
 // OpenAI and Google subscriptions.
+// The Codex sign-in is codexSample's, signed in as provider-openai@example.com.
 func runSupplyStatus(t *testing.T, hive supplyStatusHive) string {
+	t.Helper()
+	sample := codexSample(time.Now().Add(time.Hour))
+	tokens := sample["tokens"].(map[string]any)
+	tokens["id_token"] = codexJWT(map[string]any{"email": "provider-openai@example.com",
+		"https://api.openai.com/auth": map[string]any{"chatgpt_account_id": "synthetic-account", "chatgpt_user_id": "synthetic-user", "chatgpt_plan_type": "plus"}})
+	codexHome := t.TempDir()
+	raw, _ := json.Marshal(sample)
+	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return runSupplyStatusWith(t, hive, codexHome)
+}
+
+func runSupplyStatusWith(t *testing.T, hive supplyStatusHive, codexHome string) string {
 	t.Helper()
 	server := httptest.NewServer(hive)
 	t.Cleanup(server.Close)
 	config := officialStatusFixture(t, server.URL)
 	egress, _ := json.Marshal(map[string]any{
 		"targets": []string{"chatgpt.com:443", "cloudcode-pa.googleapis.com:443", "daily-cloudcode-pa.googleapis.com:443"},
-		"codex":   map[string]any{"home": "/x", "store": "file"}, "antigravity": map[string]any{},
+		"codex":   map[string]any{"home": codexHome, "store": "file"}, "antigravity": map[string]any{},
 	})
 	if err := writePrivateFixture(filepath.Join(filepath.Dir(config), "egress.json"), egress); err != nil {
 		t.Fatal(err)
@@ -213,4 +230,43 @@ func runSupplyStatus(t *testing.T, hive supplyStatusHive) string {
 		t.Fatalf("%v %s", err, out.String())
 	}
 	return out.String()
+}
+
+// bee status names the ChatGPT account the Codex sign-in is for, with the
+// fingerprint Hive records for it, under the openai status.
+func TestStatusNamesOpenAIAccount(t *testing.T) {
+	output := runSupplyStatus(t, supplyStatusHive{
+		"/api/bee/platforms/openai": {Platform: "openai", Ready: true, Reasons: []string{}},
+		"/api/bee/platforms/google": {Platform: beewire.GooglePlatform, Ready: true, Reasons: []string{}},
+	})
+	lines := strings.Split(output, "\n")
+	for i, line := range lines {
+		if fields := strings.Fields(line); len(fields) == 0 || fields[0] != "openai" {
+			continue
+		}
+		if i+2 >= len(lines) || strings.TrimSpace(lines[i+1]) != "Account: provider-openai@example.com, plan plus" ||
+			strings.TrimSpace(lines[i+2]) != "Account fingerprint: "+syntheticCodexFingerprint() {
+			t.Fatalf("account not under the openai status:\n%s", output)
+		}
+		if strings.Contains(output, "synthetic-account") || strings.Contains(output, "synthetic-refresh-secret") {
+			t.Fatalf("raw identity or secret printed:\n%s", output)
+		}
+		return
+	}
+	t.Fatalf("no openai line:\n%s", output)
+}
+
+// A sign-in Bee cannot read leaves the account unknown and the rest of the
+// status printed.
+func TestStatusOpenAIAccountUnreadable(t *testing.T) {
+	output := runSupplyStatusWith(t, supplyStatusHive{
+		"/api/bee/platforms/openai": {Platform: "openai", Ready: true, Reasons: []string{}},
+		"/api/bee/platforms/google": {Platform: beewire.GooglePlatform, Ready: true, Reasons: []string{}},
+	}, t.TempDir())
+	if !strings.Contains(output, "Account: unknown: ") {
+		t.Fatalf("unreadable sign-in not reported:\n%s", output)
+	}
+	if line := statusLine(t, output, "google"); !strings.Contains(line, "Ready") {
+		t.Fatalf("status cut short: %q", line)
+	}
 }

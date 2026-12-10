@@ -229,6 +229,8 @@ export type ApiKey = {
   supply?: OfficialSupply;
   /** Why Bee cannot read the key's file. */
   problem?: Problem;
+  /** The models the key's listing showed when the app added or replaced it; none for a key written by hand. */
+  listed_models?: string[];
   /** In the answer to adding an OpenAI API key: the models it reaches that the shared selection leaves out. */
   unselected_models?: string[];
 };

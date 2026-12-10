@@ -46,6 +46,9 @@ type apiKeyRecord struct {
 	Last4       string    `json:"last4"`
 	Fingerprint string    `json:"fingerprint"`
 	AddedAt     time.Time `json:"added_at"`
+	// Listed are the models the key's listing showed when it was checked,
+	// which Choose models offers even when the selection leaves them out.
+	Listed []string `json:"listed,omitempty"`
 }
 
 type apiKeysFile struct {
@@ -74,6 +77,9 @@ type apiKeyView struct {
 	// Supply is what Hive says of the key, absent while it cannot be asked.
 	Supply  *beewire.OfficialAPISupply `json:"supply,omitempty"`
 	Problem *controlProblem            `json:"problem,omitempty"`
+	// ListedModels are the models the key's listing showed when the app
+	// added or replaced it; a key written by hand has none.
+	ListedModels []string `json:"listed_models,omitempty"`
 	// UnselectedModels, in the answer to adding an OpenAI API key, are
 	// the models it reaches that the selection the keys share leaves out.
 	UnselectedModels []string `json:"unselected_models,omitempty"`
@@ -264,6 +270,7 @@ func (r *desktopRunner) keyViews(ctx context.Context) ([]apiKeyView, error) {
 			if i := slices.IndexFunc(records, func(k apiKeyRecord) bool { return k.Kind == kind && apiKeyFile(r.configPath, k.ID) == file }); i >= 0 {
 				record := records[i]
 				view.ID, view.Name, view.Last4, view.KeyFingerprint, view.Managed = record.ID, record.Name, record.Last4, record.Fingerprint, apiKeyManagedDesktop
+				view.ListedModels = record.Listed
 				added := record.AddedAt
 				view.AddedAt = &added
 			}
@@ -383,7 +390,7 @@ func (r *desktopRunner) addAPIKey(ctx context.Context, request apiKeyRequest) (a
 	if err != nil {
 		return apiKeyView{}, err
 	}
-	record := apiKeyRecord{ID: newAccountID(), Kind: request.Kind, Name: request.Name, Last4: checked.Last4, Fingerprint: fingerprint(request.Key), AddedAt: time.Now().UTC()}
+	record := apiKeyRecord{ID: newAccountID(), Kind: request.Kind, Name: request.Name, Last4: checked.Last4, Fingerprint: fingerprint(request.Key), AddedAt: time.Now().UTC(), Listed: checked.Models}
 	file := apiKeyFile(r.configPath, record.ID)
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		return apiKeyView{}, err
@@ -429,7 +436,7 @@ func (r *desktopRunner) addAPIKey(ctx context.Context, request apiKeyRequest) (a
 	slog.Info("API key added", "module", "accounts", "platform", request.Kind, "fingerprint", record.Fingerprint[:12])
 	r.status.publish(controlEvent{Name: "api_keys", Data: map[string]string{"added": record.ID}})
 	added := record.AddedAt
-	return apiKeyView{ID: record.ID, Kind: record.Kind, Name: record.Name, Last4: record.Last4, KeyFingerprint: record.Fingerprint, Managed: apiKeyManagedDesktop, AddedAt: &added, Models: entry.Models, UnselectedModels: unselected}, nil
+	return apiKeyView{ID: record.ID, Kind: record.Kind, Name: record.Name, Last4: record.Last4, KeyFingerprint: record.Fingerprint, Managed: apiKeyManagedDesktop, AddedAt: &added, Models: entry.Models, ListedModels: record.Listed, UnselectedModels: unselected}, nil
 }
 
 // writeKeyEntry sets kind's entry in the egress configuration, or with nil
@@ -607,11 +614,11 @@ func (r *desktopRunner) replaceAPIKey(ctx context.Context, id, key string) (apiK
 		return apiKeyView{}, err
 	}
 	print := fingerprint(key)
-	if err := r.updateKeyRecord(id, func(k *apiKeyRecord) { k.Last4, k.Fingerprint = checked.Last4, print }); err != nil {
+	if err := r.updateKeyRecord(id, func(k *apiKeyRecord) { k.Last4, k.Fingerprint, k.Listed = checked.Last4, print, checked.Models }); err != nil {
 		return apiKeyView{}, err
 	}
 	// Its source reads the file again on its next cycle.
-	view.Last4, view.KeyFingerprint, view.Supply, view.Problem = checked.Last4, print, nil, nil
+	view.Last4, view.KeyFingerprint, view.Supply, view.Problem, view.ListedModels = checked.Last4, print, nil, nil, checked.Models
 	slog.Info("API key replaced", "module", "accounts", "platform", view.Kind, "fingerprint", print[:12])
 	r.status.publish(controlEvent{Name: "api_keys", Data: map[string]string{"replaced": id}})
 	return view, nil

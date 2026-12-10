@@ -123,7 +123,7 @@ export function ApiKeyRow({ apiKey: key, status }: { apiKey: ApiKey; status: Key
         {t.card.pause}
       </Button>
     );
-  } else if (id === "invalid" && own) {
+  } else if ((id === "invalid" || id === "unreadable") && own) {
     main = (
       <Button size="sm" onClick={() => go({ name: "add", step: "key", kind: key.kind, replacingKey: key })}>
         {k.menu.replace}
@@ -137,7 +137,8 @@ export function ApiKeyRow({ apiKey: key, status }: { apiKey: ApiKey; status: Key
   else if (id === "exhausted" && status?.until) quota = <span className="text-[12.5px] text-warn">{k.quotaOut(resetTime(status.until, t))}</span>;
   else quota = <span className="text-[12.5px] text-faint">{k.noQuota}</span>;
 
-  const fix = id ? k.fix[id] : undefined;
+  // A key written by hand is mended in egress.json, as the note says.
+  const fix = id && !(id === "unreadable" && !own) ? k.fix[id] : undefined;
   const toggle = () => setOpen((was) => !was);
   const hive = snapshot?.overview?.hive?.replace(/\/$/, "");
   return (
@@ -417,16 +418,18 @@ function RemoveKeyDialog({ apiKey: key, label, onClose }: { apiKey: ApiKey; labe
 }
 
 /**
- * The models a kind's keys share. Bee lists only what is selected, so a model
- * taken off comes back by its ID.
+ * The models a kind's keys share: those selected, those each key of the kind
+ * reached when it was checked, and those Hive named. Any other comes back by
+ * its ID.
  */
 function ModelsDialog({ apiKey: key, onClose }: { apiKey: ApiKey; onClose: () => void }) {
-  const { t, shell, toast, explain, reloadKeys } = useApp();
+  const { t, shell, toast, explain, reloadKeys, apiKeys } = useApp();
   const m = t.keys.modelsDialog;
   const known = React.useMemo(() => {
-    const all = [...key.models, ...(key.supply?.unsold_models ?? []), ...(key.supply?.denied_models ?? [])];
+    const kin = (apiKeys ?? []).filter((k) => k.kind === key.kind);
+    const all = [...key.models, ...kin.flatMap((k) => k.listed_models ?? []), ...(key.supply?.unsold_models ?? []), ...(key.supply?.denied_models ?? [])];
     return [...new Set(all)];
-  }, [key]);
+  }, [key, apiKeys]);
   const [options, setOptions] = React.useState(known);
   const [chosen, setChosen] = React.useState(() => new Set(key.models));
   const [extra, setExtra] = React.useState("");

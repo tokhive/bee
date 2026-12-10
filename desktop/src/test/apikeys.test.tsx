@@ -86,6 +86,29 @@ describe("API keys", () => {
     expect(within(plan).getByText(/^.+ 重置$/)).toBeInTheDocument();
   });
 
+  it("choose models offers what any key of the kind reached, unselected", async () => {
+    const more: ApiKey = { ...company, id: "acc_key9", name: "", last4: "Zz99", key_fingerprint: print("9999"), listed_models: ["gpt-6", "o5"] };
+    await show([{ ...company, listed_models: ["gpt-6", "gpt-6-mini"] }, more]);
+    const row = await screen.findByRole("article", { name: "公司账户 ·x7Qa" });
+    await userEvent.click(within(row).getByRole("button", { name: "展开详情" }));
+    await userEvent.click(within(row).getByRole("button", { name: "选择模型" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("checkbox", { name: "o5" })).not.toBeChecked();
+    expect(within(dialog).getByRole("checkbox", { name: "gpt-6-mini" })).toBeChecked();
+  });
+
+  it("a key whose file Bee cannot read needs the person, whatever Hive last said", async () => {
+    const lost: ApiKey = { ...company, id: "acc_key8", name: "", last4: "Lo57", key_fingerprint: print("8888"), problem: { code: "BEE-CONFIG-OPENAI-API-KEY", message: "the file does not exist" } };
+    await show([company, lost]);
+    const rows = await screen.findAllByRole("article");
+    expect(rows[0]).toHaveAccessibleName("OpenAI API ·Lo57");
+    expect(within(rows[0]).getByText("读不到 Key 文件")).toBeInTheDocument();
+    expect(within(rows[0]).queryByText("可接单")).not.toBeInTheDocument();
+    expect(within(rows[0]).getByText(/贴回同一把 Key/)).toBeInTheDocument();
+    expect(within(rows[0]).getByRole("button", { name: "更换 Key" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "共享账号" })).toHaveAccessibleDescription("有账号需要处理");
+  });
+
   it("adds an OpenAI API key: paste, check, then the row", async () => {
     const shell = await show([], (method, path) => {
       if (method === "POST" && path === "/v1/api-keys") return { ...company, id: "acc_new", name: "", last4: "9fK2", supply: undefined };

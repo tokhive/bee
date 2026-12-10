@@ -146,6 +146,11 @@ func TestAddOpenAIAPIKeysSharesThemAndTheirSelection(t *testing.T) {
 	if !slices.Equal(second.Models, []string{"gpt-6"}) || !slices.Equal(second.UnselectedModels, []string{"o5"}) {
 		t.Fatalf("second = models %v, unselected %v", second.Models, second.UnselectedModels)
 	}
+	// Each key keeps what its listing showed, for Choose models to offer.
+	listed, err := r.apiKeys(ctx)
+	if err != nil || len(listed) != 2 || !slices.Equal(listed[0].ListedModels, []string{"gpt-6", "gpt-6-mini"}) || !slices.Equal(listed[1].ListedModels, []string{"gpt-6", "o5"}) {
+		t.Fatalf("listed = %+v %v", listed, err)
+	}
 	fields := egressFields(t, r)
 	entry := fields["openai_api"].(map[string]any)
 	files, _ := entry["key_files"].([]any)
@@ -596,7 +601,7 @@ func TestALostKeyIsRestoredByPastingItAgain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restoring the lost key: %v", err)
 	}
-	if view.Problem != nil || view.KeyFingerprint != lost.KeyFingerprint {
+	if view.Problem != nil || view.KeyFingerprint != lost.KeyFingerprint || len(view.ListedModels) == 0 {
 		t.Fatalf("restored = %+v", view)
 	}
 	keys, err := r.apiKeys(ctx)

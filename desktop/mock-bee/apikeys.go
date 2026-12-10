@@ -26,6 +26,7 @@ type apiKey struct {
 	Models         []string                   `json:"models"`
 	Supply         *beewire.OfficialAPISupply `json:"supply,omitempty"`
 	Problem        *problem                   `json:"problem,omitempty"`
+	ListedModels   []string                   `json:"listed_models,omitempty"`
 	// UnselectedModels is only in the answer to adding an OpenAI API key.
 	UnselectedModels []string `json:"unselected_models,omitempty"`
 }
@@ -72,7 +73,7 @@ func baseKeys() []apiKey {
 	companySupply.DeniedModels = []string{"o5"}
 	companySupply.Models = slices.DeleteFunc(companySupply.Models, func(m string) bool { return m == "o5" })
 	return []apiKey{
-		{ID: "acc_key0001", Kind: "openai_api", Name: "公司账户", Last4: "x7Qa", KeyFingerprint: company, Managed: "desktop", AddedAt: &added, Models: openai, Supply: companySupply},
+		{ID: "acc_key0001", Kind: "openai_api", Name: "公司账户", Last4: "x7Qa", KeyFingerprint: company, Managed: "desktop", AddedAt: &added, Models: openai, ListedModels: keyListings["openai_api"], Supply: companySupply},
 		{ID: "acc_key0002", Kind: "openai_api", Last4: "9fK2", KeyFingerprint: spare, Managed: "desktop", AddedAt: &added, Models: openai, Supply: spareSupply},
 		{ID: "acc_key0003", Kind: "zhipu_coding", Last4: "mT3e", KeyFingerprint: plan, Managed: "desktop", AddedAt: &added, Models: coding, Supply: planSupply},
 		{ID: "egress_7d1c0a99e2b4f310", Kind: "openai_api", Last4: "Q0zd", KeyFingerprint: hand, Managed: "egress", Models: openai, Supply: supplyOf("openai_api", hand, openai)},
@@ -194,7 +195,7 @@ func (m *mock) apiKeyRoutes(mux *http.ServeMux) {
 		}
 		key := strings.TrimSpace(input.Key)
 		added := time.Now().UTC()
-		record := apiKey{ID: fmt.Sprintf("acc_key%d", time.Now().UnixNano()), Kind: input.Kind, Name: strings.TrimSpace(input.Name), Last4: last4(key), KeyFingerprint: keyPrint(key), Managed: "desktop", AddedAt: &added, Models: models}
+		record := apiKey{ID: fmt.Sprintf("acc_key%d", time.Now().UnixNano()), Kind: input.Kind, Name: strings.TrimSpace(input.Name), Last4: last4(key), KeyFingerprint: keyPrint(key), Managed: "desktop", AddedAt: &added, Models: models, ListedModels: models}
 		var unselected []string
 		if i := slices.IndexFunc(m.w.apiKeys, func(k apiKey) bool { return k.Kind == "openai_api" }); input.Kind == "openai_api" && i >= 0 {
 			// The OpenAI API keys share the person's selection, which a
@@ -253,14 +254,14 @@ func (m *mock) apiKeyRoutes(mux *http.ServeMux) {
 		if input.Name != nil {
 			k.Name = strings.TrimSpace(*input.Name)
 		} else {
-			status, code, message, _ := m.keyCheck(k.Kind, *input.Key)
+			status, code, message, listed := m.keyCheck(k.Kind, *input.Key)
 			if status != 200 {
 				m.mu.Unlock()
 				refuse(w, status, code, message)
 				return
 			}
 			key := strings.TrimSpace(*input.Key)
-			k.Last4, k.KeyFingerprint = last4(key), keyPrint(key)
+			k.Last4, k.KeyFingerprint, k.ListedModels = last4(key), keyPrint(key), listed
 			k.Supply = supplyOf(k.Kind, k.KeyFingerprint, k.Models)
 		}
 		view := *k

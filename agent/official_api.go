@@ -405,6 +405,12 @@ func (cfg *egressConfig) synchronizeOpenAIAPIKeys(ctx context.Context, state loc
 	}
 	offered := 0
 	for i, source := range keys {
+		if _, kept := held[source.registeredKey]; prints[i] == "" && kept {
+			// The file is gone or unreadable, but the key it held is
+			// now another file's: that file supplies it, so it is not
+			// withdrawn.
+			source.registeredKey = ""
+		}
 		if print := prints[i]; print != "" {
 			if other := held[print]; other != source.KeyFile {
 				// A file now holding another file's key no longer
@@ -443,6 +449,10 @@ func (cfg *egressConfig) synchronizeOpenAIAPIKeys(ctx context.Context, state loc
 		case errors.Is(err, errInboxIdentity) || errors.As(err, &failure) && (failure.Status == 401 || failure.Status == 403):
 			// These stop every key's synchronization.
 			return err
+		case ctx.Err() != nil:
+			// The connection ended or the Bee is stopping: no key's
+			// synchronization is in doubt.
+			return err
 		default:
 			source.message(out, "sync_unconfirmed", source.keyName()+" synchronization unconfirmed; retrying; Hive will stop dispatching it when its synchronization deadline is reached: "+err.Error())
 		}
@@ -476,10 +486,13 @@ func (s *officialAPISource) synchronize(ctx context.Context, state localState, l
 }
 
 // withdraw reports the key last registered without models, so Hive stops
-// sending it work at once, and forgets it.
+// sending it work at once, and forgets it once Hive has the report: a report
+// that fails is sent again the next cycle, and Hive stops dispatching the key
+// at its synchronization deadline in any case.
 func (s *officialAPISource) withdraw(ctx context.Context, state localState, lease string) {
-	_ = callState(ctx, httpClient(), state, s.spec().statusPath, "POST", beewire.OfficialAPIStatus{Lease: lease, KeyFingerprint: s.registeredKey, Models: []string{}}, nil)
-	s.registeredKey = ""
+	if callState(ctx, httpClient(), state, s.spec().statusPath, "POST", beewire.OfficialAPIStatus{Lease: lease, KeyFingerprint: s.registeredKey, Models: []string{}}, nil) == nil {
+		s.registeredKey = ""
+	}
 }
 
 // sync is synchronize, also reporting whether the key is supplied: its file
@@ -491,7 +504,7 @@ func (s *officialAPISource) sync(ctx context.Context, state localState, lease st
 		// Expire supply immediately when the local file is removed, rather than
 		// waiting for the source lease to time out.
 		if s.registeredKey != "" {
-			_ = callState(ctx, httpClient(), state, p.statusPath, "POST", beewire.OfficialAPIStatus{Lease: lease, KeyFingerprint: s.registeredKey, Models: []string{}}, nil)
+			s.withdraw(ctx, state, lease)
 		}
 		what := p.label + " key file"
 		if s.multi {

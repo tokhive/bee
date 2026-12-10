@@ -336,3 +336,42 @@ func TestOpenAIAPIKeyFileTurnedDuplicateWithdrawsItsKey(t *testing.T) {
 		t.Fatalf("withdrawn %v", hive.withdrawn)
 	}
 }
+
+// Moving one key file over another retires the key that was overwritten; the
+// moved key, now the other file's, is not withdrawn for its old file being
+// gone.
+func TestOpenAIAPIKeyFileMovedOverAnother(t *testing.T) {
+	hive, state, upstream := keysFixture(t, 32)
+	cfg := openaiKeysConfig(t, upstream, "sk-platform-a", "sk-platform-b")
+	var out strings.Builder
+	if err := cfg.synchronizeOpenAIAPI(context.Background(), state, "lease-1", &out, false); err != nil {
+		t.Fatal(err)
+	}
+	keys := cfg.openaiAPIKeys()
+	if err := os.Rename(keys[0].KeyFile, keys[1].KeyFile); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if err := cfg.synchronizeOpenAIAPI(context.Background(), state, "lease-1", &out, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strings.Join(hive.withdrawn, ",") != fingerprint("sk-platform-b") {
+		t.Fatalf("withdrawn %v, want only the overwritten key", hive.withdrawn)
+	}
+}
+
+// A cycle the Bee's stopping cuts short says nothing of the keys it reached.
+func TestOpenAIAPIKeysStoppingIsNotAFailure(t *testing.T) {
+	_, state, upstream := keysFixture(t, 32)
+	cfg := openaiKeysConfig(t, upstream, "sk-platform-a", "sk-platform-b")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var out strings.Builder
+	if err := cfg.synchronizeOpenAIAPI(ctx, state, "lease-1", &out, true); err == nil {
+		t.Fatal("a stopped cycle reported success")
+	}
+	if strings.Contains(out.String(), "unconfirmed") {
+		t.Fatalf("stopping reported as a failure:\n%s", out.String())
+	}
+}

@@ -389,7 +389,8 @@ type egressFile struct {
 // apiKeySetting is an official API key source as the egress file holds it.
 type apiKeySetting struct {
 	LocalURL string   `json:"local_url,omitempty"`
-	KeyFile  string   `json:"key_file"`
+	KeyFile  string   `json:"key_file,omitempty"`
+	KeyFiles []string `json:"key_files,omitempty"`
 	Models   []string `json:"models"`
 	Project  string   `json:"project,omitempty"`
 }
@@ -398,7 +399,7 @@ func keptAPIKey(source *officialAPISource) *apiKeySetting {
 	if source == nil {
 		return nil
 	}
-	return &apiKeySetting{LocalURL: source.LocalURL, KeyFile: source.KeyFile, Models: source.Models, Project: source.Project}
+	return &apiKeySetting{LocalURL: source.LocalURL, KeyFile: source.KeyFile, KeyFiles: source.KeyFiles, Models: source.Models, Project: source.Project}
 }
 
 type resellerSetting struct {

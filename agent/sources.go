@@ -290,7 +290,7 @@ func (cfg *egressConfig) fileSources() []syncSource {
 			wanted: func() { cfg.antigravityCapabilityWanted.Store(true) }})
 	}
 	if cfg.OpenAIAPI != nil {
-		sources = append(sources, syncSource{name: "openai_api", synchronize: cfg.synchronizeOpenAIAPI, report: cfg.OpenAIAPI.message})
+		sources = append(sources, syncSource{name: "openai_api", synchronize: cfg.synchronizeOpenAIAPI, report: cfg.reportOpenAIAPI})
 	}
 	if cfg.ClaudeAPI != nil {
 		sources = append(sources, syncSource{name: "claude_api", synchronize: cfg.synchronizeClaudeAPI, report: cfg.ClaudeAPI.message})

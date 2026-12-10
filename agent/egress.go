@@ -78,6 +78,8 @@ type egressConfig struct {
 	antigravityCapabilityWanted atomic.Bool
 	pacer                       syncPacer
 	failures                    *egressFailures
+	// openaiKeys are the sources of openai_api's key_files (openaiAPIKeys).
+	openaiKeys []*officialAPISource
 	// sourceSet holds the account sources, which can change while connected.
 	sourcesOnce sync.Once
 	sourceSet   *sourceSet
@@ -161,10 +163,11 @@ func (cfg *egressConfig) configures(field string) bool {
 	return false
 }
 
-// officialAPIs lists the official Platform keys this Bee contributes.
+// officialAPIs lists the official Platform keys this Bee contributes, each of
+// several OpenAI API keys on its own.
 func (cfg *egressConfig) officialAPIs() []*officialAPISource {
-	sources := []*officialAPISource{}
-	for _, source := range []*officialAPISource{cfg.OpenAIAPI, cfg.ClaudeAPI, cfg.GeminiAPI, cfg.VertexAPI, cfg.ZhipuAPI, cfg.ZhipuCoding} {
+	sources := cfg.openaiAPIKeys()
+	for _, source := range []*officialAPISource{cfg.ClaudeAPI, cfg.GeminiAPI, cfg.VertexAPI, cfg.ZhipuAPI, cfg.ZhipuCoding} {
 		if source != nil {
 			sources = append(sources, source)
 		}
@@ -338,10 +341,21 @@ func (cfg *egressConfig) validate() error {
 	if cfg.ZhipuCoding != nil {
 		cfg.ZhipuCoding.platform = &zhipuCoding
 	}
+	for _, source := range []*officialAPISource{cfg.OpenAIAPI, cfg.ClaudeAPI, cfg.GeminiAPI, cfg.VertexAPI, cfg.ZhipuAPI, cfg.ZhipuCoding} {
+		if source == nil {
+			continue
+		}
+		if err := source.validateKeyFiles(); err != nil {
+			return err
+		}
+	}
 	for _, source := range cfg.officialAPIs() {
 		if err := source.validate(); err != nil {
 			return err
 		}
+	}
+	if err := cfg.distinctOpenAIAPIKeys(); err != nil {
+		return err
 	}
 	if cfg.Reseller != nil {
 		if err := cfg.Reseller.validate(); err != nil {

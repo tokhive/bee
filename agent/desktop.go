@@ -131,7 +131,7 @@ func runDesktop(ctx context.Context, configPath, egressPath string, out io.Write
 	}
 	egress := &egressConfig{}
 	if egressPath != "" {
-		if egress, err = readEgress(ctx, egressPath); err != nil {
+		if egress, err = readEgressKeysLater(egressPath); err != nil {
 			return err
 		}
 		egress.useStateDirectory(filepath.Dir(configPath))

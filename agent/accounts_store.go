@@ -109,7 +109,9 @@ func platformUpstreams(platform string) []string {
 // field it does not touch. A configuration left with no account source and no
 // target is removed, since an empty one cannot be read back.
 func editEgress(ctx context.Context, path string, edit func(fields map[string]json.RawMessage, targets []string) []string) error {
-	return editEgressChecked(path, func() error { _, err := readEgress(ctx, path); return err }, edit)
+	// A key file that cannot be read keeps no other source from being
+	// added or removed.
+	return editEgressChecked(path, func() error { _, err := readEgressKeysLater(path); return err }, edit)
 }
 
 // editEgressChecked is editEgress with check deciding whether the

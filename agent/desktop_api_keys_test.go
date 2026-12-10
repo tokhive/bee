@@ -524,7 +524,8 @@ func TestAKeySourceRestartsWhateverElseIsBroken(t *testing.T) {
 		t.Fatal("a lost Zhipu key stopped the OpenAI keys")
 	}
 
-	// A lost key of the same kind leaves the running source as it was.
+	// A lost key of the same kind pauses that key alone: the source is
+	// rebuilt with the others.
 	if err := os.Remove(apiKeyFile(r.configPath, lost.ID)); err != nil {
 		t.Fatal(err)
 	}
@@ -535,12 +536,15 @@ func TestAKeySourceRestartsWhateverElseIsBroken(t *testing.T) {
 		t.Fatal("choosing models stopped the OpenAI keys")
 	}
 
-	// Removing a key stops the source when none can replace it, so the
-	// removed key is never supplied again.
+	// Removing another key leaves the readable ones supplied.
 	if err := r.removeAPIKey(ctx, gone.ID); err != nil {
 		t.Fatal(err)
 	}
-	if running("openai_api") {
-		t.Fatal("the source with the removed key still runs")
+	if !running("openai_api") {
+		t.Fatal("removing a key stopped the others")
+	}
+	entry, _ := egressFields(t, r)["openai_api"].(map[string]any)
+	if files := anyStrings(entry["key_files"]); len(files) != 2 || slices.Contains(files, apiKeyFile(r.configPath, gone.ID)) {
+		t.Fatalf("key files after the removal = %v", files)
 	}
 }

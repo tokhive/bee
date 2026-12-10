@@ -475,6 +475,9 @@ func (r *desktopRunner) keySource(kind string) (*syncSource, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A key of this kind that cannot be read is reported under that key
+	// when the source synchronizes; the others are supplied.
+	sub.keysLater = true
 	if !sub.keepOnlyKeySource(kind) {
 		return nil, nil
 	}

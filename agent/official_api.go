@@ -335,7 +335,9 @@ func (cfg *egressConfig) distinctOpenAIAPIKeys() error {
 	return nil
 }
 
-func (s *officialAPISource) validate() error {
+// validate checks the source's settings and, with readKey, that its key
+// file holds a key.
+func (s *officialAPISource) validate(readKey bool) error {
 	code := s.spec().code
 	if s.LocalURL != "" {
 		u, err := url.Parse(s.LocalURL)
@@ -350,6 +352,9 @@ func (s *officialAPISource) validate() error {
 		return fail(code, "project must be the Google Cloud project ID of the Vertex AI key")
 	} else if !vertex && s.Project != "" {
 		return fail(code, "only a Vertex AI key takes a project")
+	}
+	if !readKey {
+		return nil
 	}
 	_, err := s.key()
 	return err

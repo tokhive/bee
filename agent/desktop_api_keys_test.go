@@ -3,6 +3,7 @@ package bee
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -410,5 +411,87 @@ func TestPauseOnAHiveThatCannot(t *testing.T) {
 	}
 	if _, err := os.Stat(defaultEgressPath(r.configPath)); !os.IsNotExist(err) {
 		t.Fatal("the key stays configured")
+	}
+}
+
+func TestAnUnreadableKeyFileCanBeRepaired(t *testing.T) {
+	r, _ := newKeysRunner(t)
+	ctx := context.Background()
+	lost, err := r.addAPIKey(ctx, apiKeyRequest{Kind: "openai_api", Key: "good-lost-AAAA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	loose, err := r.addAPIKey(ctx, apiKeyRequest{Kind: "openai_api", Key: "good-loose-BBBB"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := r.addAPIKey(ctx, apiKeyRequest{Kind: "openai_api", Key: "good-kept-CCCC"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(apiKeyFile(r.configPath, lost.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(apiKeyFile(r.configPath, loose.ID), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := r.apiKeys(ctx)
+	if err != nil || len(keys) != 3 {
+		t.Fatalf("keys = %+v %v", keys, err)
+	}
+	if keys[0].Problem == nil || keys[1].Problem == nil || keys[2].Problem != nil {
+		t.Fatalf("problems = %v %v %v", keys[0].Problem, keys[1].Problem, keys[2].Problem)
+	}
+	// Each keeps the name it was added with.
+	if keys[0].Last4 != "AAAA" || keys[0].KeyFingerprint != lost.KeyFingerprint {
+		t.Fatalf("the lost key = %+v", keys[0])
+	}
+	if _, err := r.replaceAPIKey(ctx, lost.ID, "good-found-DDDD"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.removeAPIKey(ctx, loose.ID); err != nil {
+		t.Fatal(err)
+	}
+	keys, err = r.apiKeys(ctx)
+	if err != nil || len(keys) != 2 || keys[0].Problem != nil || keys[0].Last4 != "DDDD" || keys[1].ID != kept.ID {
+		t.Fatalf("after the repair: %+v %v", keys, err)
+	}
+	// With every file readable again, the source runs.
+	if names := r.egress.sources().names(); !slices.Equal(names, []string{"openai_api"}) {
+		t.Fatalf("sources = %v", names)
+	}
+}
+
+func TestAddingAKeyThatCannotBeRecordedKeepsTheOthers(t *testing.T) {
+	r, _ := newKeysRunner(t)
+	ctx := context.Background()
+	handFile := filepath.Join(filepath.Dir(r.configPath), "hand.key")
+	if err := os.WriteFile(handFile, []byte("good-hand-HHHH\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	egress := `{"targets":["api.openai.com:443"],"openai_api":{"key_file":"` + handFile + `","models":["gpt-6"]}}`
+	if err := os.WriteFile(defaultEgressPath(r.configPath), []byte(egress), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(defaultEgressPath(r.configPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordAPIKeys = func(string, []apiKeyRecord) error { return errors.New("disk full") }
+	t.Cleanup(func() { recordAPIKeys = writeAPIKeys })
+	if _, err := r.addAPIKey(ctx, apiKeyRequest{Kind: "openai_api", Key: "good-more-AAAA"}); err == nil {
+		t.Fatal("added a key that could not be recorded")
+	}
+	fields := egressFields(t, r)
+	entry, _ := fields["openai_api"].(map[string]any)
+	files := anyStrings(entry["key_files"])
+	if entry["key_file"] != nil {
+		files = append(files, entry["key_file"].(string))
+	}
+	if !slices.Equal(files, []string{handFile}) || !slices.Equal(anyStrings(entry["models"]), []string{"gpt-6"}) || !slices.Contains(anyStrings(fields["targets"]), "api.openai.com:443") {
+		t.Fatalf("egress after the failed add = %v (was %s)", fields, before)
+	}
+	if dirs, _ := os.ReadDir(filepath.Join(filepath.Dir(r.configPath), "accounts")); len(dirs) != 0 {
+		t.Fatalf("the failed key's directory stays: %v", dirs)
 	}
 }

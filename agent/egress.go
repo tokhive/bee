@@ -189,6 +189,20 @@ func (cfg *egressConfig) keyUpstreams() []string {
 }
 
 func readEgress(ctx context.Context, path string) (*egressConfig, error) {
+	cfg, err := readEgressShape(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := cfg.validate(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// readEgressShape reads the egress configuration as private, strict JSON
+// without checking what it names, such as whether each key file can be read:
+// enough to show the keys and to repair one that cannot.
+func readEgressShape(path string) (*egressConfig, error) {
 	info, err := os.Lstat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -217,9 +231,6 @@ func readEgress(ctx context.Context, path string) (*egressConfig, error) {
 	}
 	cfg, err := decodeEgress(raw)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	if err := cfg.validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return cfg, nil

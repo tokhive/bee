@@ -109,9 +109,15 @@ func platformUpstreams(platform string) []string {
 // field it does not touch. A configuration left with no account source and no
 // target is removed, since an empty one cannot be read back.
 func editEgress(ctx context.Context, path string, edit func(fields map[string]json.RawMessage, targets []string) []string) error {
+	return editEgressChecked(path, func() error { _, err := readEgress(ctx, path); return err }, edit)
+}
+
+// editEgressChecked is editEgress with check deciding whether the
+// configuration there now may be rewritten.
+func editEgressChecked(path string, check func() error, edit func(fields map[string]json.RawMessage, targets []string) []string) error {
 	fields := map[string]json.RawMessage{}
 	if _, err := os.Lstat(path); err == nil {
-		if _, err := readEgress(ctx, path); err != nil {
+		if err := check(); err != nil {
 			return err
 		}
 		raw, err := os.ReadFile(path)

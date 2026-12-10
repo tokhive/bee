@@ -133,6 +133,9 @@ func readAPIKeys(configPath string) ([]apiKeyRecord, error) {
 	return stored.Keys, nil
 }
 
+// recordAPIKeys is how adding a key records it; a test fails it.
+var recordAPIKeys = writeAPIKeys
+
 func writeAPIKeys(configPath string, records []apiKeyRecord) error {
 	raw, err := json.MarshalIndent(apiKeysFile{Keys: records}, "", "  ")
 	if err != nil {
@@ -170,13 +173,15 @@ func (e keyEntry) files() []string {
 }
 
 // keyEntries reads each kind's entry from the egress configuration, none
-// when there is no configuration.
-func keyEntries(ctx context.Context, path string) (map[string]keyEntry, error) {
+// when there is no configuration. A key file that cannot be read does not
+// stop it: that key is shown with its problem, and can be replaced or
+// removed.
+func keyEntries(path string) (map[string]keyEntry, error) {
 	entries := map[string]keyEntry{}
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		return entries, nil
 	}
-	if _, err := readEgress(ctx, path); err != nil {
+	if _, err := readEgressShape(path); err != nil {
 		return nil, err
 	}
 	raw, err := os.ReadFile(path)
@@ -229,7 +234,7 @@ func (r *desktopRunner) keyViews(ctx context.Context) ([]apiKeyView, error) {
 	if err != nil {
 		return nil, err
 	}
-	entries, err := keyEntries(ctx, defaultEgressPath(r.configPath))
+	entries, err := keyEntries(defaultEgressPath(r.configPath))
 	if err != nil {
 		return nil, err
 	}
@@ -342,7 +347,7 @@ func (r *desktopRunner) addAPIKey(ctx context.Context, request apiKeyRequest) (a
 	}
 	platform := apiKeyPlatforms[request.Kind]
 	path := defaultEgressPath(r.configPath)
-	entries, err := keyEntries(ctx, path)
+	entries, err := keyEntries(path)
 	if err != nil {
 		return apiKeyView{}, err
 	}
@@ -363,12 +368,14 @@ func (r *desktopRunner) addAPIKey(ctx context.Context, request apiKeyRequest) (a
 		return apiKeyView{}, err
 	}
 	undo := func() { os.RemoveAll(filepath.Dir(file)) }
+	// The entry as it was, to put back if the key cannot be recorded.
+	before := keyEntry{KeyFile: entry.KeyFile, KeyFiles: slices.Clone(entry.KeyFiles), Models: slices.Clone(entry.Models)}
 	if err := writePrivateFile(file, []byte(request.Key+"\n"), ".key-*"); err != nil {
 		undo()
 		return apiKeyView{}, err
 	}
 	if request.Kind == "openai_api" && exists {
-		entry.KeyFiles = append(entry.files(), file)
+		entry.KeyFiles = append(slices.Clone(entry.files()), file)
 		entry.KeyFile = ""
 		for _, model := range checked.Models {
 			if !slices.Contains(entry.Models, model) && len(entry.Models) < 512 {
@@ -380,12 +387,16 @@ func (r *desktopRunner) addAPIKey(ctx context.Context, request apiKeyRequest) (a
 	} else {
 		entry = keyEntry{KeyFile: file, Models: checked.Models}
 	}
-	if err := writeKeyEntry(ctx, path, request.Kind, &entry); err != nil {
+	if err := writeKeyEntry(path, request.Kind, &entry); err != nil {
 		undo()
 		return apiKeyView{}, err
 	}
-	if err := writeAPIKeys(r.configPath, append(records, record)); err != nil {
-		writeKeyEntry(ctx, path, request.Kind, nil)
+	if err := recordAPIKeys(r.configPath, append(records, record)); err != nil {
+		if exists {
+			writeKeyEntry(path, request.Kind, &before)
+		} else {
+			writeKeyEntry(path, request.Kind, nil)
+		}
 		undo()
 		return apiKeyView{}, err
 	}
@@ -398,9 +409,10 @@ func (r *desktopRunner) addAPIKey(ctx context.Context, request apiKeyRequest) (a
 
 // writeKeyEntry sets kind's entry in the egress configuration, or with nil
 // removes it, adding or dropping the key's upstream with it.
-func writeKeyEntry(ctx context.Context, path, kind string, entry *keyEntry) error {
+func writeKeyEntry(path, kind string, entry *keyEntry) error {
 	target := apiKeyPlatforms[kind].target
-	return editEgress(ctx, path, func(fields map[string]json.RawMessage, targets []string) []string {
+	check := func() error { _, err := readEgressShape(path); return err }
+	return editEgressChecked(path, check, func(fields map[string]json.RawMessage, targets []string) []string {
 		if entry == nil {
 			delete(fields, kind)
 			if slices.Contains(keyUpstreamsOf(fields), target) || slices.Contains(subscriptionUpstreamsOf(fields), target) {
@@ -528,6 +540,10 @@ func (r *desktopRunner) replaceAPIKey(ctx context.Context, id, key string) (apiK
 		return apiKeyView{}, err
 	}
 	view.Last4, view.KeyFingerprint, view.Supply = checked.Last4, print, nil
+	if view.Problem != nil {
+		// A key Bee could not read kept its source from starting.
+		r.reloadKeySource(ctx, view.Kind)
+	}
 	slog.Info("API key replaced", "module", "accounts", "platform", view.Kind, "fingerprint", print[:12])
 	r.status.publish(controlEvent{Name: "api_keys", Data: map[string]string{"replaced": id}})
 	return view, nil
@@ -552,13 +568,13 @@ func (r *desktopRunner) selectAPIKeyModels(ctx context.Context, kind string, mod
 		return refuse(http.StatusConflict, "api_key_in_egress", "these keys are written in the egress configuration; change their models there")
 	}
 	path := defaultEgressPath(r.configPath)
-	entries, err := keyEntries(ctx, path)
+	entries, err := keyEntries(path)
 	if err != nil {
 		return err
 	}
 	entry := entries[kind]
 	entry.Models = models
-	if err := writeKeyEntry(ctx, path, kind, &entry); err != nil {
+	if err := writeKeyEntry(path, kind, &entry); err != nil {
 		return err
 	}
 	r.reloadKeySource(ctx, kind)
@@ -632,7 +648,7 @@ func (r *desktopRunner) removeAPIKey(ctx context.Context, id string) error {
 		}
 	}
 	path := defaultEgressPath(r.configPath)
-	entries, err := keyEntries(ctx, path)
+	entries, err := keyEntries(path)
 	if err != nil {
 		return err
 	}
@@ -643,7 +659,7 @@ func (r *desktopRunner) removeAPIKey(ctx context.Context, id string) error {
 		entry.KeyFile, entry.KeyFiles = "", files
 		next = &entry
 	}
-	if err := writeKeyEntry(ctx, path, view.Kind, next); err != nil {
+	if err := writeKeyEntry(path, view.Kind, next); err != nil {
 		return err
 	}
 	r.reloadKeySource(ctx, view.Kind)

@@ -3,11 +3,14 @@ package bee
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -190,11 +193,42 @@ type officialAPISource struct {
 	registeredLease, registeredKey string
 	reportedAt                     time.Time
 	lastState                      string
-	// probed is the last probe's answer for the key probedKey, kept for a
-	// minute.
-	probed    []string
-	probedKey string
-	probedAt  time.Time
+	// listed is what the key listedKey's listing, or a Vertex AI key's
+	// probes, last showed: the selected models, or nil with listFailure
+	// saying why. It is reported again until listedUntil
+	// (officialListingWait); listFailures counts the key's listings that
+	// failed one after another.
+	listed       []string
+	listedKey    string
+	listedUntil  time.Time
+	listFailure  string
+	listFailures int
+}
+
+// The key is re-sealed every 10 seconds, and each re-seal reports the models
+// the key reaches. Asking the provider that often would page a whole listing,
+// or probe every selected model, every 10 seconds, so the answer is reused for
+// officialListingReuse. A listing that failed is not asked again for
+// officialListingRetry, and for twice as long after each further failure, up
+// to officialListingRetryMax: a provider that keeps failing is asked less and
+// less often.
+const (
+	officialListingReuse    = time.Minute
+	officialListingRetry    = 30 * time.Second
+	officialListingRetryMax = 10 * time.Minute
+)
+
+// officialListingWait is how long a listing is reused after that many
+// listings of one key failed in a row; none is an answer.
+func officialListingWait(failures int) time.Duration {
+	if failures <= 0 {
+		return officialListingReuse
+	}
+	wait := officialListingRetry
+	for ; failures > 1 && wait < officialListingRetryMax; failures-- {
+		wait *= 2
+	}
+	return min(wait, officialListingRetryMax)
 }
 
 // openaiAPISource is the name the OpenAI source was first introduced under.
@@ -294,7 +328,8 @@ func (s *officialAPISource) synchronize(ctx context.Context, state localState, l
 		return err
 	}
 	s.registeredLease, s.registeredKey = lease, print
-	report := beewire.OfficialAPIStatus{Lease: lease, KeyFingerprint: print, Models: s.listModels(ctx, key)}
+	models, failure := s.listModels(ctx, key, force)
+	report := beewire.OfficialAPIStatus{Lease: lease, KeyFingerprint: print, Models: models}
 	report.Ready = report.Models != nil
 	if report.Models == nil {
 		report.Models = []string{}
@@ -306,17 +341,45 @@ func (s *officialAPISource) synchronize(ctx context.Context, state localState, l
 	if report.Ready {
 		s.message(out, "ready", p.label+" key synchronized")
 	} else {
-		s.message(out, "source_unavailable", p.label+" model access unavailable; supply paused")
+		s.message(out, "source_unavailable", p.label+" model access unavailable ("+failure+"); supply paused")
 	}
 	return nil
 }
 
-// listModels returns the selected models the key's official listing shows,
-// or nil when the listing cannot be read. The Claude and Gemini listings are
+// listModels returns the selected models the key reaches, or nil and why not.
+// The answer the key last had is returned again until it is due to be asked
+// for again (officialListingWait); a new key, or force, asks at once.
+func (s *officialAPISource) listModels(ctx context.Context, key string, force bool) ([]string, string) {
+	print := fingerprint(key)
+	if !force && s.listedKey == print && time.Now().Before(s.listedUntil) {
+		return s.listed, s.listFailure
+	}
+	models, failure := s.askModels(ctx, key)
+	if ctx.Err() != nil {
+		// The cycle is ending, not the provider failing.
+		return models, failure
+	}
+	if s.listedKey != print || failure == "" {
+		s.listFailures = 0
+	}
+	if failure != "" {
+		s.listFailures++
+	}
+	wait := officialListingWait(s.listFailures)
+	s.listed, s.listedKey, s.listFailure, s.listedUntil = models, print, failure, time.Now().Add(wait)
+	if failure != "" {
+		slog.Warn("official API key's models could not be read", "module", "sync", "platform", s.spec().name, "cause", failure, "failures", s.listFailures, "retry_in", wait.String())
+	}
+	return models, failure
+}
+
+// askModels returns the selected models the key's official listing shows, or
+// nil and why the listing could not be read: the status it answered with, or
+// that it was unreachable or timed out. The Claude and Gemini listings are
 // paged; a listing may name an unpinned alias by its dated snapshot, which
 // counts as the alias the Provider selected. A Vertex AI key, which may not
 // read a listing, probes the selected models instead.
-func (s *officialAPISource) listModels(ctx context.Context, key string) []string {
+func (s *officialAPISource) askModels(ctx context.Context, key string) ([]string, string) {
 	p := s.spec()
 	observe, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -335,17 +398,19 @@ func (s *officialAPISource) listModels(ctx context.Context, key string) []string
 		p.listing(req, key)
 		res, err := client.Do(req)
 		if err != nil {
-			return nil
+			return nil, unanswered("model listing", err)
 		}
-		var ids []string
-		var next string
-		ok := res.StatusCode == 200
-		if ok {
-			ids, next, ok = p.read(io.LimitReader(res.Body, 2<<20))
+		if res.StatusCode != http.StatusOK {
+			res.Body.Close()
+			return nil, "model listing answered HTTP " + strconv.Itoa(res.StatusCode)
 		}
+		ids, next, ok := p.read(io.LimitReader(res.Body, 2<<20))
 		res.Body.Close()
+		if !ok && observe.Err() != nil {
+			return nil, unanswered("model listing", observe.Err())
+		}
 		if !ok {
-			return nil
+			return nil, "model listing not understood"
 		}
 		for _, id := range ids {
 			if selected := s.selected(id); selected != "" && !slices.Contains(found, selected) {
@@ -353,47 +418,54 @@ func (s *officialAPISource) listModels(ctx context.Context, key string) []string
 			}
 		}
 		if next == "" || next == cursor {
-			return found
+			return found, ""
 		}
 		cursor = next
 	}
-	return found
+	return found, ""
+}
+
+// unanswered says why a request to the provider got no answer: it ran out of
+// time, or the provider could not be reached.
+func unanswered(what string, err error) string {
+	var timeout net.Error
+	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout() {
+		return what + " timed out"
+	}
+	return what + " unreachable"
 }
 
 // probeRequest is the request a probe counts the tokens of.
 const probeRequest = `{"contents":[{"role":"user","parts":[{"text":"ping"}]}]}`
 
 // probeModels returns the selected models that count probeRequest's tokens
-// for the key, or nil when none does. A rate-limited model counts: the limit
-// is the key's quota, not a refusal of the model, and Hive reads it when the
-// key serves. The answer is kept for a minute so the probes do not run on
-// every cycle; a probe that cannot reach Google is not kept.
-func (s *officialAPISource) probeModels(ctx context.Context, client *http.Client, origin, key string) []string {
+// for the key, or nil and why when none does: the statuses the probes answered
+// with, or that one was unreachable or timed out. A rate-limited model counts:
+// the limit is the key's quota, not a refusal of the model, and Hive reads it
+// when the key serves.
+func (s *officialAPISource) probeModels(ctx context.Context, client *http.Client, origin, key string) ([]string, string) {
 	p := s.spec()
-	print := fingerprint(key)
-	if s.probedKey == print && time.Since(s.probedAt) < time.Minute {
-		return s.probed
-	}
-	found := []string{}
+	found, refused := []string{}, []string{}
 	for _, model := range s.Models {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, p.probe(origin, s.Project, model), strings.NewReader(probeRequest))
 		req.Header.Set("Content-Type", "application/json")
 		p.listing(req, key)
 		res, err := client.Do(req)
 		if err != nil {
-			return nil
+			return nil, unanswered("model check", err)
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
 		res.Body.Close()
 		if res.StatusCode == http.StatusOK || res.StatusCode == http.StatusTooManyRequests {
 			found = append(found, model)
+		} else if status := strconv.Itoa(res.StatusCode); !slices.Contains(refused, status) {
+			refused = append(refused, status)
 		}
 	}
 	if len(found) == 0 {
-		found = nil
+		return nil, "model check answered HTTP " + strings.Join(refused, ", ")
 	}
-	s.probed, s.probedKey, s.probedAt = found, print, time.Now()
-	return found
+	return found, ""
 }
 
 // selected maps a listed model to the Provider's selection: the same name, or

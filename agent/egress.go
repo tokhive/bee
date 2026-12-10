@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -123,7 +122,7 @@ func (cfg *egressConfig) useStateDirectory(directory string) {
 	if cfg == nil || directory == "" {
 		return
 	}
-	cooldown := cooldownStore{path: filepath.Join(directory, "capability-cooldown.json")}
+	cooldown := cooldownStoreIn(directory)
 	if cfg.Claude != nil {
 		cfg.Claude.capabilities.cooldown = cooldown
 	}

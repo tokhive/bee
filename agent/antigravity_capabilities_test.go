@@ -312,6 +312,51 @@ func TestAntigravityCapabilitiesHonourGooglesCooldown(t *testing.T) {
 	}
 }
 
+// bee account-status --capabilities, bee antigravity-status --capabilities and
+// the menu's check share the running Bee's cooldown for the account: they do
+// not ask Google while the Bee is waiting one out, and a 429 they meet is one
+// the Bee then waits out too.
+func TestAntigravityCapabilityCheckSharesTheRunningBeesCooldown(t *testing.T) {
+	limited := `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"300s"}]}}`
+	credential := antigravitySample(time.Now().Add(time.Hour))
+	// running is the Google source of a Bee started with this directory.
+	running := func(directory string) *antigravitySource {
+		cfg := &egressConfig{Antigravity: &antigravitySource{Capabilities: true}}
+		cfg.useStateDirectory(directory)
+		return cfg.Antigravity
+	}
+
+	// The running Bee is told to wait; the check does not ask Google.
+	directory, store := antigravityFixture(t, credential)
+	google := antigravityCapabilityGoogle(t, googleDaily)
+	google.answer[googleDaily+"retrieveUserQuotaSummary"] = googleAnswer(429, limited)
+	bee := running(directory)
+	if snapshot := bee.capabilities.observe(context.Background(), credential, 1, google); snapshot.Status != "rate_limited" {
+		t.Fatal(snapshot.Status, bee.capabilities.failure)
+	}
+	asked := len(google.calls)
+	if _, err := readAntigravityCapabilities(context.Background(), store, google); err == nil || !strings.Contains(err.Error(), "Google is limiting account queries; try again after") {
+		t.Fatal("the check ignored the running Bee's cooldown:", err)
+	}
+	if len(google.calls) != asked {
+		t.Fatalf("the check asked Google during the cooldown: %v", google.calls[asked:])
+	}
+
+	// The check is told to wait; a Bee started afterwards does not ask Google.
+	directory, store = antigravityFixture(t, credential)
+	google = antigravityCapabilityGoogle(t, googleDaily)
+	google.answer[googleDaily+"retrieveUserQuotaSummary"] = googleAnswer(429, limited)
+	if _, err := readAntigravityCapabilities(context.Background(), store, google); err == nil || !strings.Contains(err.Error(), "Google is limiting account queries; try again after") {
+		t.Fatal("the check did not report Google's limit:", err)
+	}
+	asked = len(google.calls)
+	bee = running(directory)
+	snapshot := bee.capabilities.observe(context.Background(), credential, 1, google)
+	if snapshot.Status != "rate_limited" || snapshot.RetryAt == nil || time.Until(*snapshot.RetryAt) < 4*time.Minute || len(google.calls) != asked {
+		t.Fatalf("the Bee did not serve the cooldown the check met: %s, asked %v", snapshot.Status, google.calls[asked:])
+	}
+}
+
 func TestAntigravityCapabilitiesNameWhyGoogleRefusesTheAccount(t *testing.T) {
 	credential := antigravitySample(time.Now().Add(time.Hour))
 	for name, test := range map[string]struct {

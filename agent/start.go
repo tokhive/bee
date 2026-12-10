@@ -164,11 +164,33 @@ func status(ctx context.Context, client *http.Client, configPath string, state l
 			supply.Platform = platform
 		}
 		printSupplyStatus(out, platform, supply, beewire.SupplyStatusOf(supply, nil, time.Now()))
+		if platform == "openai" {
+			printCodexAccount(ctx, cfg, out)
+		}
 	}
 	for _, source := range cfg.officialAPIs() {
 		officialAPIStatus(ctx, client, state, source, out)
 	}
 	return nil
+}
+
+// printCodexAccount names the ChatGPT account this Bee supplies, as the
+// Codex sign-in states it, so the Provider can tell which account Hive holds
+// for them. The fingerprint is the one Hive records for the account. An
+// expired sign-in still names its account.
+func printCodexAccount(ctx context.Context, cfg *egressConfig, out io.Writer) {
+	indent := strings.Repeat(" ", 13)
+	credential, err := codexAccountSource(cfg, accountSourceFlags{}).readForMaintenance(ctx)
+	if err != nil {
+		fmt.Fprintf(out, "%sAccount: unknown: %v\n", indent, err)
+		return
+	}
+	email := credential.email
+	if email == "" {
+		email = "email not in the sign-in"
+	}
+	fmt.Fprintf(out, "%sAccount: %s, plan %s\n", indent, email, credential.Plan)
+	fmt.Fprintf(out, "%sAccount fingerprint: %s\n", indent, credential.metadata().AccountFingerprint)
 }
 
 // printSupplyStatus prints a platform's one status, what it means and, when

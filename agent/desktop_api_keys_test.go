@@ -11,7 +11,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/tokhive/bee/beewire"
 )
@@ -26,6 +28,10 @@ type appKeysHive struct {
 	// old answers as a Hive without per-key pause; unknown as one that
 	// holds no such key.
 	old, unknown bool
+	// statusDelay slows each status answer; asking and peak count the
+	// status requests in flight and the most at once.
+	statusDelay  time.Duration
+	asking, peak atomic.Int32
 }
 
 func (h *appKeysHive) recorded() []string {
@@ -44,6 +50,13 @@ func newAppKeysHive(t *testing.T) *appKeysHive {
 		}
 		slug, tail, _ := strings.Cut(rest, "/")
 		platform := strings.ReplaceAll(slug, "-", "_")
+		if r.Method == http.MethodGet && tail == "status" && h.statusDelay > 0 {
+			now := h.asking.Add(1)
+			for peak := h.peak.Load(); now > peak && !h.peak.CompareAndSwap(peak, now); peak = h.peak.Load() {
+			}
+			time.Sleep(h.statusDelay)
+			h.asking.Add(-1)
+		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		switch {
@@ -546,5 +559,67 @@ func TestAKeySourceRestartsWhateverElseIsBroken(t *testing.T) {
 	entry, _ := egressFields(t, r)["openai_api"].(map[string]any)
 	if files := anyStrings(entry["key_files"]); len(files) != 2 || slices.Contains(files, apiKeyFile(r.configPath, gone.ID)) {
 		t.Fatalf("key files after the removal = %v", files)
+	}
+}
+
+func TestALostKeyIsRestoredByPastingItAgain(t *testing.T) {
+	r, _ := newKeysRunner(t)
+	ctx := context.Background()
+	lost, err := r.addAPIKey(ctx, apiKeyRequest{Kind: "zhipu_api", Key: "good-same-AAAA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.addAPIKey(ctx, apiKeyRequest{Kind: "openai_api", Key: "good-other-BBBB"}); err != nil {
+		t.Fatal(err)
+	}
+	// While its file is readable, the same key is already added.
+	if _, err := r.replaceAPIKey(ctx, lost.ID, "good-same-AAAA"); refusalCode(err) != "api_key_exists" {
+		t.Fatalf("replacing a readable key with itself: %v", err)
+	}
+	if err := os.Remove(apiKeyFile(r.configPath, lost.ID)); err != nil {
+		t.Fatal(err)
+	}
+	// Another key's is still refused.
+	if _, err := r.replaceAPIKey(ctx, lost.ID, "good-other-BBBB"); refusalCode(err) != "api_key_exists" {
+		t.Fatalf("replacing with another added key: %v", err)
+	}
+	view, err := r.replaceAPIKey(ctx, lost.ID, "good-same-AAAA")
+	if err != nil {
+		t.Fatalf("restoring the lost key: %v", err)
+	}
+	if view.Problem != nil || view.KeyFingerprint != lost.KeyFingerprint {
+		t.Fatalf("restored = %+v", view)
+	}
+	keys, err := r.apiKeys(ctx)
+	if err != nil || len(keys) != 2 {
+		t.Fatalf("keys = %+v %v", keys, err)
+	}
+	for _, k := range keys {
+		if k.Problem != nil {
+			t.Fatalf("%s still has a problem: %v", k.ID, k.Problem)
+		}
+	}
+}
+
+func TestKeyStatusesAreAskedAFewAtATime(t *testing.T) {
+	r, hive := newKeysRunner(t)
+	ctx := context.Background()
+	for _, key := range []string{"good-a-AAAA", "good-b-BBBB", "good-c-CCCC", "good-d-DDDD", "good-e-EEEE", "good-f-FFFF", "good-g-GGGG", "good-h-HHHH"} {
+		if _, err := r.addAPIKey(ctx, apiKeyRequest{Kind: "openai_api", Key: key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hive.statusDelay = 100 * time.Millisecond
+	keys, err := r.apiKeys(ctx)
+	if err != nil || len(keys) != 8 {
+		t.Fatalf("keys = %d %v", len(keys), err)
+	}
+	for _, k := range keys {
+		if k.Supply == nil {
+			t.Fatalf("%s has no status", k.Last4)
+		}
+	}
+	if peak := hive.peak.Load(); peak < 2 || peak > 4 {
+		t.Fatalf("at most %d status requests at once, want 2 to 4", peak)
 	}
 }

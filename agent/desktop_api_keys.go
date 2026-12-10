@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -215,16 +216,24 @@ func (r *desktopRunner) apiKeys(ctx context.Context) ([]apiKeyView, error) {
 	if binding != bindingPaired || r.status.currentConnection() != connectionConnected {
 		return views, nil
 	}
+	// Up to 18 keys: asked a few at a time, each answer kept in its view.
+	var wait sync.WaitGroup
+	slots := make(chan struct{}, 4)
 	for i := range views {
 		if views[i].KeyFingerprint == "" {
 			continue
 		}
-		var supply beewire.OfficialAPISupply
-		path := apiKeyPlatforms[views[i].Kind].statusPath + "?key_fingerprint=" + views[i].KeyFingerprint
-		if err := callState(ctx, r.client, state, path, http.MethodGet, nil, &supply); err == nil && supply.Platform == views[i].Kind {
-			views[i].Supply = &supply
-		}
+		wait.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			var supply beewire.OfficialAPISupply
+			path := apiKeyPlatforms[views[i].Kind].statusPath + "?key_fingerprint=" + views[i].KeyFingerprint
+			if err := callState(ctx, r.client, state, path, http.MethodGet, nil, &supply); err == nil && supply.Platform == views[i].Kind {
+				views[i].Supply = &supply
+			}
+		})
 	}
+	wait.Wait()
 	return views, nil
 }
 
@@ -288,6 +297,13 @@ func (r *desktopRunner) keyTransport() http.RoundTripper {
 // checkAPIKey reads the key's model listing, which costs nothing, and says
 // which models it reaches, or why it cannot be added. It keeps nothing.
 func (r *desktopRunner) checkAPIKey(ctx context.Context, kind, key string) (apiKeyCheck, error) {
+	return r.checkKeyReplacing(ctx, kind, key, "")
+}
+
+// checkKeyReplacing is checkAPIKey for a key to go in place of replacing's.
+// A key Bee cannot read may be replaced by the same key, which is how its
+// file is restored.
+func (r *desktopRunner) checkKeyReplacing(ctx context.Context, kind, key, replacing string) (apiKeyCheck, error) {
 	platform, ok := apiKeyPlatforms[kind]
 	if !ok {
 		return apiKeyCheck{}, refuse(http.StatusBadRequest, "invalid_request", "kind must be openai_api, zhipu_api or zhipu_coding")
@@ -301,7 +317,9 @@ func (r *desktopRunner) checkAPIKey(ctx context.Context, kind, key string) (apiK
 		return apiKeyCheck{}, err
 	}
 	print := fingerprint(key)
-	if i := slices.IndexFunc(views, func(v apiKeyView) bool { return v.KeyFingerprint == print }); i >= 0 {
+	if i := slices.IndexFunc(views, func(v apiKeyView) bool {
+		return v.KeyFingerprint == print && !(v.ID == replacing && v.Problem != nil)
+	}); i >= 0 {
 		return apiKeyCheck{}, refuse(http.StatusConflict, "api_key_exists", "this key is already added: "+keyLabel(views[i]))
 	}
 	source := &officialAPISource{platform: platform, transport: r.keyTransport(), everyModel: true, LocalURL: r.keyListing}
@@ -574,7 +592,7 @@ func (r *desktopRunner) replaceAPIKey(ctx context.Context, id, key string) (apiK
 		return apiKeyView{}, err
 	}
 	key = strings.TrimSpace(key)
-	checked, err := r.checkAPIKey(ctx, view.Kind, key)
+	checked, err := r.checkKeyReplacing(ctx, view.Kind, key, id)
 	if err != nil {
 		return apiKeyView{}, err
 	}
@@ -585,11 +603,8 @@ func (r *desktopRunner) replaceAPIKey(ctx context.Context, id, key string) (apiK
 	if err := r.updateKeyRecord(id, func(k *apiKeyRecord) { k.Last4, k.Fingerprint = checked.Last4, print }); err != nil {
 		return apiKeyView{}, err
 	}
-	view.Last4, view.KeyFingerprint, view.Supply = checked.Last4, print, nil
-	if view.Problem != nil {
-		// A key Bee could not read kept its source from starting.
-		r.reloadKeySource(view.Kind, false)
-	}
+	// Its source reads the file again on its next cycle.
+	view.Last4, view.KeyFingerprint, view.Supply, view.Problem = checked.Last4, print, nil, nil
 	slog.Info("API key replaced", "module", "accounts", "platform", view.Kind, "fingerprint", print[:12])
 	r.status.publish(controlEvent{Name: "api_keys", Data: map[string]string{"replaced": id}})
 	return view, nil

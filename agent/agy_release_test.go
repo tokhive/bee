@@ -179,7 +179,8 @@ func forgetAgyRelease(t *testing.T) {
 }
 
 func TestGoogleAccountIsSentAndReportedAsTheLocalAgy(t *testing.T) {
-	installedAgy = func(context.Context) agyRelease { return agyRelease{"1.5.25", "1036773067"} }
+	current := agyRelease{"1.5.25", "1036773067"}
+	installedAgy = func(context.Context) agyRelease { return current }
 	t.Cleanup(func() { installedAgy = func(context.Context) agyRelease { return agyRelease{} } })
 	credential := antigravitySample(time.Now().Add(time.Hour))
 	directory, _ := antigravityFixture(t, credential)
@@ -208,5 +209,15 @@ func TestGoogleAccountIsSentAndReportedAsTheLocalAgy(t *testing.T) {
 	cfg.Antigravity.lastCapabilityAttempt = time.Now().Add(-11 * time.Second)
 	if err := cfg.Antigravity.synchronize(context.Background(), hive.state(), "lease", &output, false); err != nil || len(reports) != 2 || !reports[1].ReuseMetadata || reports[1].ClientVersion != "" || reports[1].ClientBuild != "" {
 		t.Fatalf("reused report: %v %+v", err, reports)
+	}
+	// Once agy updates itself, Bee's own calls go as the new release, and
+	// the next report gives Hive the metadata again with it rather than
+	// reusing what was reported as the old one.
+	current = agyRelease{"1.5.27", "1039158183"}
+	cfg.control(beewire.Control{Control: beewire.ControlCapabilities, Platform: beewire.GooglePlatform})
+	cfg.Antigravity.lastCapabilityAttempt = time.Now().Add(-11 * time.Second)
+	if err := cfg.Antigravity.synchronize(context.Background(), hive.state(), "lease", &output, false); err != nil || len(reports) != 3 || reports[2].ReuseMetadata ||
+		reports[2].ClientVersion != "1.5.27" || reports[2].ClientBuild != "1039158183" || len(reports[2].Models) == 0 || !reports[2].ValidFor(beewire.GooglePlatform, time.Now()) {
+		t.Fatalf("report after agy updated: %v %+v", err, reports)
 	}
 }

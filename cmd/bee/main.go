@@ -25,7 +25,13 @@ func main() {
 	if defaultHive != "" {
 		bee.DefaultHive = defaultHive
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	stopSignals := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	// A hangup of the terminal stops Bee the same way, so what it runs in
+	// sessions of its own (agy) is ended too. Under nohup it stays ignored.
+	if !signal.Ignored(syscall.SIGHUP) {
+		stopSignals = append(stopSignals, syscall.SIGHUP)
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), stopSignals...)
 	defer cancel()
 	if err := runCommand(ctx, os.Args[1:]); err != nil && !(ctx.Err() != nil && errors.Is(err, ctx.Err())) {
 		if errors.Is(err, bee.ErrInstallHandoffCancelled) {

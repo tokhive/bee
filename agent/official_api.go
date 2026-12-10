@@ -377,9 +377,10 @@ func (cfg *egressConfig) synchronizeOpenAIAPI(ctx context.Context, state localSt
 
 // synchronizeOpenAIAPIKeys registers and reports each of several OpenAI API
 // keys. A Hive that takes one key from a Provider would hold only the last
-// registered, each replacing the one before: so until Hive says it takes more
-// (hiveKeys), only the first readable key is offered, and on a Hive that
-// takes one, only that one, even in a cycle where offering it failed. Hive
+// registered, each replacing the one before: so until Hive says how many it
+// takes (hiveKeys), keys are offered one at a time, the next only when Hive
+// refused the one before; and on a Hive that takes one, only the first
+// readable key, even in a cycle where offering it failed. Hive
 // refuses a key past the most it holds for one Provider, across their Bees;
 // such a key is offered again a minute later. A key's failure is reported
 // under that key alone and does not keep the others from synchronizing; only
@@ -424,7 +425,8 @@ func (cfg *egressConfig) synchronizeOpenAIAPIKeys(ctx context.Context, state loc
 			}
 			switch {
 			case offered > 0 && takes == 0:
-				// Wait for the first key to say how many Hive takes.
+				// A key offered this cycle registered without saying
+				// how many keys Hive takes: offer no more until it does.
 				continue
 			case offered > 0 && takes == 1:
 				source.message(out, "unsupported", "this Hive takes one OpenAI API key from a Provider; "+source.keyName()+" is not supplied")
@@ -455,6 +457,12 @@ func (cfg *egressConfig) synchronizeOpenAIAPIKeys(ctx context.Context, state loc
 			return err
 		default:
 			source.message(out, "sync_unconfirmed", source.keyName()+" synchronization unconfirmed; retrying; Hive will stop dispatching it when its synchronization deadline is reached: "+err.Error())
+		}
+		if takes == 0 && err != nil && prints[i] != "" {
+			// Hive refused this key before saying how many it takes, so
+			// it holds none of these keys for this lease that the next
+			// could replace: the next readable key is offered instead.
+			offered--
 		}
 	}
 	return nil

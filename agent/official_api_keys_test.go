@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -406,6 +407,34 @@ func TestOpenAIAPIKeysRewrittenAcrossFiles(t *testing.T) {
 			}
 			if strings.Join(hive.withdrawn, ",") != c.withdrawn {
 				t.Fatalf("withdrawn %v, want %q", hive.withdrawn, c.withdrawn)
+			}
+		})
+	}
+}
+
+// A first key Hive keeps refusing does not keep the others from being
+// offered, and on a Hive that takes one, the next key is the one supplied.
+func TestOpenAIAPIFirstKeyRefusedFromTheStart(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		maxKeys    int
+		registered string
+	}{
+		{"several", 32, fingerprint("sk-platform-b") + "," + fingerprint("sk-platform-c")},
+		{"one", 0, fingerprint("sk-platform-b")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			hive, state, upstream := keysFixture(t, c.maxKeys)
+			hive.failing[fingerprint("sk-platform-a")] = true
+			cfg := openaiKeysConfig(t, upstream, "sk-platform-a", "sk-platform-b", "sk-platform-c")
+			var out strings.Builder
+			for range 2 {
+				if err := cfg.synchronizeOpenAIAPI(context.Background(), state, "lease-1", &out, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := strings.Join(slices.Compact(hive.registered), ","); got != c.registered {
+				t.Fatalf("registered %v", hive.registered)
 			}
 		})
 	}

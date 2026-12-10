@@ -74,7 +74,9 @@ describe("API keys", () => {
     const row = await screen.findByRole("article", { name: "公司账户 ·x7Qa" });
     expect(within(row).getByText("OpenAI API")).toBeInTheDocument();
     expect(within(row).getAllByText("按量").length).toBeGreaterThan(0);
-    expect(within(row).getByText("按量计费")).toBeInTheDocument();
+    // The quota column says there is no window instead of repeating the plan.
+    expect(within(row).getByText("无额度窗口")).toBeInTheDocument();
+    expect(within(row).queryByText(/按量计费/)).not.toBeInTheDocument();
     expect(within(row).getByText("可接单")).toBeInTheDocument();
     await userEvent.click(within(row).getByRole("button", { name: "展开详情" }));
     expect(within(row).getByText("gpt-6-mini")).toBeInTheDocument();

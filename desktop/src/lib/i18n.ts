@@ -638,7 +638,7 @@ const zh = {
     label: (name: string, last4?: string) => (last4 ? `${name} ·${last4}` : name),
     apiKey: "API Key",
     egress: "配置文件",
-    payg: "按量计费",
+    payg: "无额度窗口",
     noQuota: "智谱不提供额度查询",
     quotaOut: (when: string) => `${when} 重置`,
     status: {
@@ -1302,8 +1302,8 @@ const en: Messages = {
   keys: {
     groups: { subscription: "Subscriptions", api: "API keys" },
     kinds: {
-      openai_api: { name: "OpenAI API", plan: "Pay as you go", where: "Create one on the API keys page of platform.openai.com." },
-      zhipu_api: { name: "Zhipu GLM", plan: "Pay as you go", where: "Create one on the API Keys page of open.bigmodel.cn." },
+      openai_api: { name: "OpenAI API", plan: "Metered", where: "Create one on the API keys page of platform.openai.com." },
+      zhipu_api: { name: "Zhipu GLM", plan: "Metered", where: "Create one on the API Keys page of open.bigmodel.cn." },
       zhipu_coding: { name: "Zhipu GLM", plan: "Coding Plan", where: "Find the plan's key on Zhipu's Coding Plan page." },
     } satisfies Record<ApiKind, KeyKind>,
     cards: {
@@ -1352,7 +1352,7 @@ const en: Messages = {
     label: (name: string, last4?: string) => (last4 ? `${name} ·${last4}` : name),
     apiKey: "API key",
     egress: "Configuration file",
-    payg: "Pay as you go",
+    payg: "No quota window",
     noQuota: "Zhipu does not report the quota",
     quotaOut: (when: string) => `Resets ${when}`,
     status: {

@@ -131,9 +131,10 @@ export function ApiKeyRow({ apiKey: key, status }: { apiKey: ApiKey; status: Key
     );
   }
 
-  // The quota column: Zhipu's Coding Plan has one, but does not report it.
+  // The quota column: a pay-as-you-go key has no quota window, which the plan
+  // column already says; Zhipu's Coding Plan has one, but does not report it.
   let quota: React.ReactNode;
-  if (key.kind !== "zhipu_coding") quota = <span className="text-[12.5px] text-muted">{k.payg}</span>;
+  if (key.kind !== "zhipu_coding") quota = <span className="text-[12.5px] text-faint">{k.payg}</span>;
   else if (id === "exhausted" && status?.until) quota = <span className="text-[12.5px] text-warn">{k.quotaOut(resetTime(status.until, t))}</span>;
   else quota = <span className="text-[12.5px] text-faint">{k.noQuota}</span>;
 
@@ -161,7 +162,7 @@ export function ApiKeyRow({ apiKey: key, status }: { apiKey: ApiKey; status: Key
           </div>
         </div>
         <div className="hidden @min-[760px]:block">
-          <span className="inline-block rounded-md border border-line-strong px-[7px] py-px text-xs whitespace-nowrap text-fg2">{kind.plan}</span>
+          <span className="inline-block max-w-full truncate rounded-md border border-line-strong px-[7px] py-px align-middle text-xs whitespace-nowrap text-fg2" title={kind.plan}>{kind.plan}</span>
         </div>
         <div className="min-w-0 truncate">{quota}</div>
         <div>{status && <KeyPill status={status} />}</div>

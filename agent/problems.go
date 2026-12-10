@@ -98,11 +98,11 @@ var problems = map[string]problem{
 	},
 	"BEE-CONFIG-OPENAI-API": {
 		"official OpenAI API supply configuration is invalid",
-		"select 1 to 512 distinct model IDs; local_url is only for loopback test fixtures",
+		"select 1 to 512 distinct model IDs; set key_file, or key_files naming 1 to 16 files that hold different keys, not both; local_url is only for loopback test fixtures",
 	},
 	"BEE-CONFIG-OPENAI-API-KEY": {
 		"the official API key file is missing, unreadable, open to other users or does not hold a single key",
-		"set openai_api.key_file to an absolute path holding only the key, with permissions 600",
+		"set openai_api.key_file, or each of openai_api.key_files, to an absolute path holding only the key, with permissions 600",
 	},
 	"BEE-CONFIG-CLAUDE-API": {
 		"official Claude API supply configuration is invalid",

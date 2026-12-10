@@ -408,11 +408,11 @@ Anthropic rejected the account's authorization. Sign in to Claude Code again.
 
 ### BEE-CONFIG-OPENAI-API
 
-官方 OpenAI API 供给配置无效。`openai_api.models` 必须选择 1–512 个不重复的模型 ID；`local_url` 仅用于全部目标均为 loopback 的本地测试。
+官方 OpenAI API 供给配置无效。`openai_api.models` 必须选择 1–512 个不重复的模型 ID；Key 文件用 `key_file` 写一个，或用 `key_files` 列出 1–16 个不重复的文件（各放一个不同的 Key，共用 `models`），两者不能同时写；`local_url` 仅用于全部目标均为 loopback 的本地测试。
 
 ### BEE-CONFIG-OPENAI-API-KEY
 
-官方 API Key 文件不可读取或内容无效。`openai_api.key_file` 必须是普通文件的绝对路径、仅当前用户可读写（`chmod 600`），内容为单个 Key。Key 不应写入配置文件、日志或命令参数。
+官方 API Key 文件不可读取或内容无效。`openai_api.key_file`（或 `openai_api.key_files` 里的每个文件）必须是普通文件的绝对路径、仅当前用户可读写（`chmod 600`），内容为单个 Key。Key 不应写入配置文件、日志或命令参数。
 
 ### BEE-CONFIG-CLAUDE-API
 

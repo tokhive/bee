@@ -181,8 +181,12 @@ func readGeminiListing(body io.Reader) ([]string, string, bool) {
 // 0037, 0050, 0051).
 // The key file is read again on every cycle, so replacing it needs no restart.
 type officialAPISource struct {
-	LocalURL string   `json:"local_url,omitempty"`
-	KeyFile  string   `json:"key_file"`
+	LocalURL string `json:"local_url,omitempty"`
+	KeyFile  string `json:"key_file,omitempty"`
+	// KeyFiles, in place of KeyFile, names several key files, each holding
+	// one OpenAI API key that shares Models: only openai_api takes it. The
+	// Bee supplies each key as a source of its own (openaiAPIKeys).
+	KeyFiles []string `json:"key_files,omitempty"`
 	Models   []string `json:"models"`
 	// Project is the Google Cloud project a Vertex AI key's calls name, at
 	// its global location: required for a Vertex AI key, refused for any
@@ -191,8 +195,16 @@ type officialAPISource struct {
 	platform                       *officialAPIPlatform
 	transport                      http.RoundTripper
 	registeredLease, registeredKey string
-	reportedAt                     time.Time
-	lastState                      string
+	// multi is one of several OpenAI API keys, named by its file in what
+	// the Bee prints. hiveKeys is how many OpenAI API keys Hive said it
+	// takes from one Provider when it last registered this key: 1 for a
+	// Hive that takes only one. refusedUntil is when a key Hive refused for
+	// holding too many is offered again.
+	multi        bool
+	hiveKeys     int
+	refusedUntil time.Time
+	reportedAt   time.Time
+	lastState    string
 	// listed is what the key listedKey's listing, or a Vertex AI key's
 	// probes, last showed: the selected models, or nil with listFailure
 	// saying why. It is reported again until listedUntil
@@ -245,6 +257,77 @@ func (s *officialAPISource) key() (string, error) {
 	return readStaticKeyFile(s.KeyFile, s.spec().code+"-KEY")
 }
 
+// keyName names the key in what the Bee prints, by its file when it is one of
+// several OpenAI API keys.
+func (s *officialAPISource) keyName() string {
+	if s.multi {
+		return s.spec().label + " key in " + s.KeyFile
+	}
+	return s.spec().label + " key"
+}
+
+// maxOpenAIAPIKeys is how many OpenAI API keys one Bee may supply.
+const maxOpenAIAPIKeys = 16
+
+// validateKeyFiles checks key_files, which only openai_api takes, in place of
+// key_file. Each file is then checked as a source of its own.
+func (s *officialAPISource) validateKeyFiles() error {
+	if s.KeyFiles == nil {
+		return nil
+	}
+	code := s.spec().code
+	if s.spec() != &openaiAPI {
+		return fail(code, "only openai_api takes key_files")
+	}
+	if s.KeyFile != "" {
+		return fail(code, "set key_file or key_files, not both")
+	}
+	if len(s.KeyFiles) == 0 || len(s.KeyFiles) > maxOpenAIAPIKeys {
+		return fail(code, "key_files must name 1 to 16 key files")
+	}
+	for i, file := range s.KeyFiles {
+		if slices.Contains(s.KeyFiles[:i], file) {
+			return fail(code, "key_files names "+file+" twice")
+		}
+	}
+	return nil
+}
+
+// openaiAPIKeys are the OpenAI API keys this Bee supplies, a source each:
+// openai_api's key_file, or each of its key_files with the models they share.
+func (cfg *egressConfig) openaiAPIKeys() []*officialAPISource {
+	base := cfg.OpenAIAPI
+	if base == nil {
+		return nil
+	}
+	if len(base.KeyFiles) == 0 {
+		return []*officialAPISource{base}
+	}
+	if cfg.openaiKeys == nil {
+		for _, file := range base.KeyFiles {
+			cfg.openaiKeys = append(cfg.openaiKeys, &officialAPISource{LocalURL: base.LocalURL, KeyFile: file, Models: base.Models, platform: &openaiAPI, transport: base.transport, multi: len(base.KeyFiles) > 1})
+		}
+	}
+	return cfg.openaiKeys
+}
+
+// distinctOpenAIAPIKeys refuses key files holding the same key, which Hive
+// would hold as one.
+func (cfg *egressConfig) distinctOpenAIAPIKeys() error {
+	seen := map[string]string{}
+	for _, source := range cfg.openaiAPIKeys() {
+		key, err := source.key()
+		if err != nil {
+			return err
+		}
+		if other, ok := seen[fingerprint(key)]; ok {
+			return fail(openaiAPI.code, source.KeyFile+" holds the same key as "+other)
+		}
+		seen[fingerprint(key)] = source.KeyFile
+	}
+	return nil
+}
+
 func (s *officialAPISource) validate() error {
 	code := s.spec().code
 	if s.LocalURL != "" {
@@ -267,13 +350,86 @@ func (s *officialAPISource) validate() error {
 
 func (s *officialAPISource) message(out io.Writer, state, message string) {
 	if s.lastState != state {
-		notify(out, supplyStateLevel(state), "sync", message, "platform", s.spec().name, "state", state)
+		attrs := []any{"platform", s.spec().name, "state", state}
+		if s.multi {
+			attrs = append(attrs, "key_file", s.KeyFile)
+		}
+		notify(out, supplyStateLevel(state), "sync", message, attrs...)
 		s.lastState = state
 	}
 }
 
+// reportOpenAIAPI reports a synchronization failure of the OpenAI API keys
+// under each of them.
+func (cfg *egressConfig) reportOpenAIAPI(out io.Writer, state, message string) {
+	for _, source := range cfg.openaiAPIKeys() {
+		source.message(out, state, message)
+	}
+}
+
 func (cfg *egressConfig) synchronizeOpenAIAPI(ctx context.Context, state localState, lease string, out io.Writer, force bool) error {
-	return cfg.OpenAIAPI.synchronize(ctx, state, lease, out, force, cfg.InboxKeyID)
+	keys := cfg.openaiAPIKeys()
+	if len(keys) == 1 {
+		return keys[0].synchronize(ctx, state, lease, out, force, cfg.InboxKeyID)
+	}
+	return cfg.synchronizeOpenAIAPIKeys(ctx, state, lease, out, force, keys)
+}
+
+// synchronizeOpenAIAPIKeys registers and reports each of several OpenAI API
+// keys. A Hive that takes one key from a Provider would hold only the last
+// registered, each replacing the one before: so until Hive says it takes more
+// (hiveKeys), only the first readable key is offered, and on a Hive that
+// takes one, only that one. Hive refuses a key past the most it holds for one
+// Provider, across their Bees; such a key is offered again a minute later. A
+// failure of one key does not keep the others from synchronizing.
+func (cfg *egressConfig) synchronizeOpenAIAPIKeys(ctx context.Context, state localState, lease string, out io.Writer, force bool, keys []*officialAPISource) error {
+	takes := 0
+	for _, source := range keys {
+		if source.registeredLease == lease && source.hiveKeys > 0 {
+			takes = source.hiveKeys
+			break
+		}
+	}
+	seen := map[string]string{}
+	supplied := 0
+	var failed error
+	for _, source := range keys {
+		if key, err := source.key(); err == nil {
+			print := fingerprint(key)
+			if other, ok := seen[print]; ok {
+				source.message(out, "duplicate_key", source.keyName()+" holds the same key as "+other+"; it is supplied once")
+				continue
+			}
+			seen[print] = source.KeyFile
+			switch {
+			case supplied > 0 && takes == 0:
+				// Wait for the first registration to say how many Hive takes.
+				continue
+			case supplied > 0 && takes == 1:
+				source.message(out, "unsupported", "this Hive takes one OpenAI API key from a Provider; "+source.keyName()+" is not supplied")
+				continue
+			case time.Now().Before(source.refusedUntil) && !force:
+				continue
+			}
+		}
+		active, err := source.sync(ctx, state, lease, out, force, cfg.InboxKeyID)
+		var failure *apiFailure
+		if errors.As(err, &failure) && failure.Code == "too_many_official_api_keys" {
+			source.refusedUntil = time.Now().Add(time.Minute)
+			source.message(out, "too_many_keys", "Hive holds the most OpenAI API keys one Provider may supply; "+source.keyName()+" is not supplied")
+			continue
+		}
+		if err != nil && failed == nil {
+			failed = err
+		}
+		if active {
+			supplied++
+		}
+		if takes == 0 && source.registeredLease == lease {
+			takes = source.hiveKeys
+		}
+	}
+	return failed
 }
 
 func (cfg *egressConfig) synchronizeClaudeAPI(ctx context.Context, state localState, lease string, out io.Writer, force bool) error {
@@ -297,6 +453,13 @@ func (cfg *egressConfig) synchronizeZhipuCoding(ctx context.Context, state local
 }
 
 func (s *officialAPISource) synchronize(ctx context.Context, state localState, lease string, out io.Writer, force bool, inboxKeyID string) error {
+	_, err := s.sync(ctx, state, lease, out, force, inboxKeyID)
+	return err
+}
+
+// sync is synchronize, also reporting whether the key is supplied: its file
+// holds a key, which Hive took on this lease.
+func (s *officialAPISource) sync(ctx context.Context, state localState, lease string, out io.Writer, force bool, inboxKeyID string) (bool, error) {
 	p := s.spec()
 	key, err := s.key()
 	if err != nil {
@@ -305,29 +468,37 @@ func (s *officialAPISource) synchronize(ctx context.Context, state localState, l
 		if s.registeredKey != "" {
 			_ = callState(ctx, httpClient(), state, p.statusPath, "POST", beewire.OfficialAPIStatus{Lease: lease, KeyFingerprint: s.registeredKey, Models: []string{}}, nil)
 		}
-		s.message(out, "source_unavailable", p.label+" key file unavailable; supply paused")
-		return nil
+		what := p.label + " key file"
+		if s.multi {
+			what = s.keyName()
+		}
+		s.message(out, "source_unavailable", what+" unavailable; supply paused")
+		return false, nil
 	}
 	print := fingerprint(key)
 	// Re-seal periodically as well as on rotation, so TEE inbox rotation does
 	// not leave a long-lived static key bound to an obsolete recipient.
 	if !(force || s.registeredLease != lease || s.registeredKey != print || time.Since(s.reportedAt) >= 10*time.Second) {
-		return nil
+		return true, nil
 	}
 	inbox, err := fetchInboxKey(ctx, state, inboxKeyID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	envelope, err := tee.EncryptCredential(inbox, beewire.ProviderID(state.Identity.ID), p.secret(key))
 	if err != nil {
-		return errInboxIdentity
+		return false, errInboxIdentity
 	}
 	registration := beewire.CredentialRegistration{Lease: lease, Envelope: envelope}
 	p.register(&registration, &beewire.OfficialAPIKey{KeyFingerprint: print, Project: s.Project})
-	if err = callState(ctx, httpClient(), state, "/api/bee/credentials", "POST", registration, nil); err != nil {
-		return err
+	// A Hive that holds several OpenAI API keys for a Provider says how many.
+	var registered struct {
+		MaxKeys int `json:"max_keys"`
 	}
-	s.registeredLease, s.registeredKey = lease, print
+	if err = callState(ctx, httpClient(), state, "/api/bee/credentials", "POST", registration, &registered); err != nil {
+		return false, err
+	}
+	s.registeredLease, s.registeredKey, s.hiveKeys = lease, print, max(registered.MaxKeys, 1)
 	models, failure := s.listModels(ctx, key, force)
 	report := beewire.OfficialAPIStatus{Lease: lease, KeyFingerprint: print, Models: models}
 	report.Ready = report.Models != nil
@@ -335,15 +506,19 @@ func (s *officialAPISource) synchronize(ctx context.Context, state localState, l
 		report.Models = []string{}
 	}
 	if err = callState(ctx, httpClient(), state, p.statusPath, "POST", report, nil); err != nil {
-		return err
+		return true, err
 	}
 	s.reportedAt = time.Now()
 	if report.Ready {
-		s.message(out, "ready", p.label+" key synchronized")
+		s.message(out, "ready", s.keyName()+" synchronized")
 	} else {
-		s.message(out, "source_unavailable", p.label+" model access unavailable ("+failure+"); supply paused")
+		subject := p.label
+		if s.multi {
+			subject = s.keyName() + ":"
+		}
+		s.message(out, "source_unavailable", subject+" model access unavailable ("+failure+"); supply paused")
 	}
-	return nil
+	return true, nil
 }
 
 // listModels returns the selected models the key reaches, or nil and why not.

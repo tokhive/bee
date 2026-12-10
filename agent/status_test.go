@@ -270,3 +270,53 @@ func TestStatusOpenAIAccountUnreadable(t *testing.T) {
 		t.Fatalf("status cut short: %q", line)
 	}
 }
+
+// bee status reports each of several OpenAI API keys on its own: its file and
+// fingerprint, and what Hive says of that key.
+func TestStatusReportsEachOpenAIAPIKey(t *testing.T) {
+	keys := map[string]beewire.OfficialAPISupply{
+		keyFingerprint("sk-platform-one"): {Platform: "openai_api", KeyFingerprint: keyFingerprint("sk-platform-one"), Ready: true, Reasons: []string{}, Models: []string{"gpt-6-sol"}},
+		keyFingerprint("sk-platform-two"): {Platform: "openai_api", KeyFingerprint: keyFingerprint("sk-platform-two"), Reasons: []string{beewire.ReasonManuallyPaused}, Models: []string{}},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/bee/identity":
+			json.NewEncoder(w).Encode(beewire.Identity{ID: "device-1", Name: "status", OwnerEmail: "provider@example.com"})
+		case "/api/bee/openai-api/status":
+			json.NewEncoder(w).Encode(keys[r.URL.Query().Get("key_fingerprint")])
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer server.Close()
+	directory := t.TempDir()
+	config := filepath.Join(directory, "bee.json")
+	state, _ := json.Marshal(map[string]any{
+		"hive": server.URL, "name": "status", "credential": "bee_" + strings.Repeat("A", 43),
+		"identity": beewire.Identity{ID: "device-1", Name: "status", OwnerEmail: "provider@example.com"},
+	})
+	one, two := filepath.Join(directory, "openai-one"), filepath.Join(directory, "openai-two")
+	egress, _ := json.Marshal(map[string]any{
+		"targets":    []string{"api.openai.com:443"},
+		"openai_api": map[string]any{"key_files": []string{one, two}, "models": []string{"gpt-6-sol"}},
+	})
+	for path, raw := range map[string][]byte{config: state, filepath.Join(directory, "egress.json"): egress, one: []byte("sk-platform-one\n"), two: []byte("sk-platform-two\n")} {
+		if err := writePrivateFixture(path, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	if err := bee.Run(context.Background(), []string{"status", "--config", config}, &out); err != nil {
+		t.Fatalf("%v %s", err, out.String())
+	}
+	output := out.String()
+	if !strings.Contains(output, "Supply:  openai_api (2 keys) (egress.json)") {
+		t.Fatalf("supply line:\n%s", output)
+	}
+	first := strings.Index(output, "key "+one+" (fingerprint "+keyFingerprint("sk-platform-one")[:12]+"…)")
+	second := strings.Index(output, "key "+two+" (fingerprint "+keyFingerprint("sk-platform-two")[:12]+"…)")
+	ready, paused := strings.Index(output, "taking new work: gpt-6-sol"), strings.Index(output, "not taking work: paused in the console")
+	if first < 0 || second < 0 || !(first < ready && ready < second && second < paused) {
+		t.Fatalf("each key and its state:\n%s", output)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -151,7 +152,13 @@ func status(ctx context.Context, client *http.Client, configPath string, state l
 	platforms := configuredPlatforms(cfg)
 	names := append([]string(nil), platforms...)
 	for _, source := range cfg.officialAPIs() {
-		names = append(names, source.spec().name)
+		if !slices.Contains(names, source.spec().name) {
+			names = append(names, source.spec().name)
+		}
+	}
+	if keys := cfg.openaiAPIKeys(); len(keys) > 1 {
+		i := slices.Index(names, openaiAPI.name)
+		names[i] += fmt.Sprintf(" (%d keys)", len(keys))
 	}
 	fmt.Fprintf(out, "Supply:  %s (%s)\n", strings.Join(names, ", "), filepath.Base(egressPath))
 	for _, platform := range platforms {
@@ -240,8 +247,22 @@ var officialReasonLabels = map[string]string{
 // Bee contributes, and which models it serves.
 func officialAPIStatus(ctx context.Context, client *http.Client, state localState, source *officialAPISource, out io.Writer) {
 	p := source.spec()
+	key, keyErr := source.key()
+	if source.multi {
+		where := source.KeyFile
+		if keyErr == nil {
+			where += " (fingerprint " + fingerprint(key)[:12] + "…)"
+		}
+		fmt.Fprintf(out, "  %-10s key %s\n", p.name, where)
+	}
+	// Hive answers for the key named, among the OpenAI API keys it holds for
+	// the Provider; a Hive that holds one answers for that one.
+	path := p.statusPath
+	if keyErr == nil && p == &openaiAPI {
+		path += "?key_fingerprint=" + fingerprint(key)
+	}
 	var supply beewire.OfficialAPISupply
-	if err := callState(ctx, client, state, p.statusPath, "GET", nil, &supply); err != nil {
+	if err := callState(ctx, client, state, path, "GET", nil, &supply); err != nil {
 		var failure *apiFailure
 		if errors.As(err, &failure) && (failure.Status == http.StatusNotFound || failure.Status == http.StatusMethodNotAllowed) {
 			fmt.Fprintf(out, "  %-10s state unknown: this Hive does not report official API keys; see the console's Bee Device page\n", p.name)
@@ -257,7 +278,7 @@ func officialAPIStatus(ctx context.Context, client *http.Client, state localStat
 	var reasons []string
 	// The key file was readable when the configuration was read; a key Hive
 	// does not hold yet is one bee run has not registered.
-	if key, err := source.key(); err == nil && supply.KeyFingerprint != "" && supply.KeyFingerprint != fingerprint(key) {
+	if keyErr == nil && supply.KeyFingerprint != "" && supply.KeyFingerprint != fingerprint(key) {
 		reasons = append(reasons, "Hive holds a different key; bee run registers this one when it next synchronizes")
 	}
 	for _, reason := range supply.Reasons {

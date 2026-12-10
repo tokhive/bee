@@ -1,0 +1,236 @@
+package bee
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tokhive/bee/beewire"
+	"github.com/tokhive/tee/tee"
+)
+
+// keysHive records the OpenAI API keys a Bee registers and reports. maxKeys
+// is how many it says it takes, none for a Hive that takes one; refused are
+// fingerprints it refuses as one too many.
+type keysHive struct {
+	mu         sync.Mutex
+	inbox      tee.InboxPublic
+	maxKeys    int
+	refused    map[string]bool
+	registered []string
+	reported   []string
+}
+
+func (h *keysHive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch r.URL.Path {
+	case "/api/bee/credential-key":
+		json.NewEncoder(w).Encode(h.inbox)
+	case "/api/bee/credentials":
+		var input beewire.CredentialRegistration
+		json.NewDecoder(r.Body).Decode(&input)
+		if h.refused[input.OpenAIAPI.KeyFingerprint] {
+			w.WriteHeader(http.StatusConflict)
+			io.WriteString(w, `{"error":{"code":"too_many_official_api_keys","message":"too many"}}`)
+			return
+		}
+		h.registered = append(h.registered, input.OpenAIAPI.KeyFingerprint)
+		w.WriteHeader(http.StatusCreated)
+		if h.maxKeys > 0 {
+			json.NewEncoder(w).Encode(map[string]any{"status": "registered", "max_keys": h.maxKeys})
+		} else {
+			io.WriteString(w, `{"status":"registered"}`)
+		}
+	case "/api/bee/openai-api/status":
+		var input beewire.OfficialAPIStatus
+		json.NewDecoder(r.Body).Decode(&input)
+		h.reported = append(h.reported, input.KeyFingerprint)
+		io.WriteString(w, `{"status":"reported"}`)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// openaiKeysConfig writes an egress file whose openai_api names a key file
+// for each key, and reads it.
+func openaiKeysConfig(t *testing.T, upstream string, keys ...string) *egressConfig {
+	t.Helper()
+	directory := t.TempDir()
+	var files []string
+	for i, key := range keys {
+		file := filepath.Join(directory, "openai-key-"+string(rune('a'+i)))
+		if err := os.WriteFile(file, []byte(key+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, file)
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"targets":    []string{"127.0.0.1:1"},
+		"openai_api": map[string]any{"key_files": files, "models": []string{"gpt-6-sol"}, "local_url": upstream},
+	})
+	path := filepath.Join(directory, "egress.json")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := readEgress(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func keysFixture(t *testing.T, maxKeys int) (*keysHive, localState, string) {
+	t.Helper()
+	inbox, err := tee.GenerateInboxKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hive := &keysHive{inbox: inbox.Public(), maxKeys: maxKeys, refused: map[string]bool{}}
+	server := httptest.NewServer(hive)
+	t.Cleanup(server.Close)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"data":[{"id":"gpt-6-sol"}]}`)
+	}))
+	t.Cleanup(upstream.Close)
+	return hive, localState{Hive: server.URL, Credential: "device-secret", Identity: &beewire.Identity{ID: "device-1"}}, upstream.URL
+}
+
+// Each of openai_api's key_files is a key of its own, with the models they
+// share, registered and reported under its own fingerprint.
+func TestOpenAIAPIKeyFilesAreEachSupplied(t *testing.T) {
+	hive, state, upstream := keysFixture(t, 32)
+	cfg := openaiKeysConfig(t, upstream, "sk-platform-a", "sk-platform-b", "sk-platform-c")
+	keys := cfg.officialAPIs()
+	if len(keys) != 3 || keys[1].KeyFile == keys[0].KeyFile || strings.Join(keys[2].Models, ",") != "gpt-6-sol" || !keys[0].multi {
+		t.Fatalf("sources: %+v", keys)
+	}
+	var out strings.Builder
+	// The first cycle learns from the first registration that Hive takes
+	// several keys, and goes on to the rest.
+	if err := cfg.synchronizeOpenAIAPI(context.Background(), state, "lease-1", &out, false); err != nil {
+		t.Fatal(err)
+	}
+	want := fingerprint("sk-platform-a") + "," + fingerprint("sk-platform-b") + "," + fingerprint("sk-platform-c")
+	if strings.Join(hive.registered, ",") != want || strings.Join(hive.reported, ",") != want {
+		t.Fatalf("registered %v reported %v", hive.registered, hive.reported)
+	}
+	if !strings.Contains(out.String(), "OpenAI API key in "+keys[1].KeyFile+" synchronized") {
+		t.Fatalf("output names each key:\n%s", out.String())
+	}
+}
+
+// A Hive that takes one OpenAI API key from a Provider would hold only the
+// last one registered; so only the first is offered to it.
+func TestOpenAIAPIKeyFilesOnAHiveThatTakesOne(t *testing.T) {
+	hive, state, upstream := keysFixture(t, 0)
+	cfg := openaiKeysConfig(t, upstream, "sk-platform-a", "sk-platform-b")
+	var out strings.Builder
+	for range 2 {
+		if err := cfg.synchronizeOpenAIAPI(context.Background(), state, "lease-1", &out, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, print := range hive.registered {
+		if print != fingerprint("sk-platform-a") {
+			t.Fatalf("registered %v", hive.registered)
+		}
+	}
+	if len(hive.registered) != 2 || !strings.Contains(out.String(), "this Hive takes one OpenAI API key from a Provider") {
+		t.Fatalf("registered %v:\n%s", hive.registered, out.String())
+	}
+}
+
+// A key Hive refuses as one too many for the Provider leaves the others
+// supplied, and is not offered again at once.
+func TestOpenAIAPIKeyRefusedAsTooMany(t *testing.T) {
+	hive, state, upstream := keysFixture(t, 32)
+	hive.refused[fingerprint("sk-platform-b")] = true
+	cfg := openaiKeysConfig(t, upstream, "sk-platform-a", "sk-platform-b", "sk-platform-c")
+	var out strings.Builder
+	if err := cfg.synchronizeOpenAIAPI(context.Background(), state, "lease-1", &out, false); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(hive.registered, ",") != fingerprint("sk-platform-a")+","+fingerprint("sk-platform-c") {
+		t.Fatalf("registered %v", hive.registered)
+	}
+	if !strings.Contains(out.String(), "Hive holds the most OpenAI API keys one Provider may supply") {
+		t.Fatalf("refusal not said:\n%s", out.String())
+	}
+	delete(hive.refused, fingerprint("sk-platform-b"))
+	// The next cycle, past the re-seal interval, re-seals the others only.
+	for _, key := range cfg.openaiAPIKeys() {
+		key.reportedAt = key.reportedAt.Add(-11 * time.Second)
+	}
+	if err := cfg.synchronizeOpenAIAPI(context.Background(), state, "lease-1", &out, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, print := range hive.registered {
+		if print == fingerprint("sk-platform-b") {
+			t.Fatal("a refused key was offered again within the minute")
+		}
+	}
+}
+
+// Two key files holding the same key are one key, refused when the
+// configuration is read; key_files is for openai_api alone, in place of
+// key_file, and names at most 16 distinct files.
+func TestOpenAIAPIKeyFilesRules(t *testing.T) {
+	directory := t.TempDir()
+	write := func(name, key string) string {
+		path := filepath.Join(directory, name)
+		if err := os.WriteFile(path, []byte(key), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	a, b, same := write("a", "sk-platform-a"), write("b", "sk-platform-b"), write("same", "sk-platform-a")
+	many := []string{}
+	for i := range 17 {
+		many = append(many, write("k"+string(rune('a'+i)), "sk-platform-many-"+string(rune('a'+i))))
+	}
+	for name, test := range map[string]struct {
+		field  string
+		source map[string]any
+		want   string
+	}{
+		"both":      {"openai_api", map[string]any{"key_file": a, "key_files": []string{b}, "models": []string{"m"}}, "not both"},
+		"repeated":  {"openai_api", map[string]any{"key_files": []string{a, a}, "models": []string{"m"}}, "twice"},
+		"same key":  {"openai_api", map[string]any{"key_files": []string{a, same}, "models": []string{"m"}}, "holds the same key as"},
+		"too many":  {"openai_api", map[string]any{"key_files": many, "models": []string{"m"}}, "1 to 16"},
+		"empty":     {"openai_api", map[string]any{"key_files": []string{}, "models": []string{"m"}}, "1 to 16"},
+		"claude":    {"claude_api", map[string]any{"key_files": []string{a}, "models": []string{"m"}}, "only openai_api takes key_files"},
+		"key wrong": {"openai_api", map[string]any{"key_files": []string{a, filepath.Join(directory, "missing")}, "models": []string{"m"}}, "does not exist"},
+	} {
+		raw, _ := json.Marshal(map[string]any{"targets": []string{"127.0.0.1:1"}, test.field: test.source})
+		path := filepath.Join(t.TempDir(), "egress.json")
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readEgress(context.Background(), path); err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// One key_files entry is one key, printed as a single key is.
+	raw, _ := json.Marshal(map[string]any{"targets": []string{"127.0.0.1:1"}, "openai_api": map[string]any{"key_files": []string{a}, "models": []string{"m"}}})
+	path := filepath.Join(t.TempDir(), "egress.json")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := readEgress(context.Background(), path)
+	if err != nil || len(cfg.officialAPIs()) != 1 || cfg.officialAPIs()[0].multi || cfg.officialAPIs()[0].KeyFile != a {
+		t.Fatalf("one key file: %v", err)
+	}
+	// Setup keeps key_files as they are.
+	if kept := keptAPIKey(cfg.OpenAIAPI); kept.KeyFile != "" || len(kept.KeyFiles) != 1 || kept.KeyFiles[0] != a {
+		t.Fatalf("setup kept %+v", kept)
+	}
+}

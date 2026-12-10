@@ -27,22 +27,24 @@ func TestAgyBuildInReadsTheBuildStamp(t *testing.T) {
 	// A stamp that one read of the file cuts in two is still found: the
 	// first read ends in the middle of its number.
 	straddling := write("straddling", bytes.Repeat([]byte{0}, 1<<20-len("changelist 10391")), stamp)
-	if got := agyBuildIn(straddling); got != "1039158183" {
-		t.Fatalf("stamp across reads = %q", got)
+	if got, complete := agyBuildIn(straddling); got != "1039158183" || !complete {
+		t.Fatalf("stamp across reads = %q %v", got, complete)
 	}
 	// Other text that starts the same way is passed over: another word,
 	// a change and baseline that differ, a number too short or too long.
 	decoys := write("decoys",
 		[]byte("changelist of the day\x00changelist 1033592175 with baseline 1033592170\x00changelist 12345 with baseline 12345\x00changelist 12345678901234 with baseline 12345678901234\x00"),
 		stamp)
-	if got := agyBuildIn(decoys); got != "1039158183" {
-		t.Fatalf("stamp after decoys = %q", got)
+	if got, complete := agyBuildIn(decoys); got != "1039158183" || !complete {
+		t.Fatalf("stamp after decoys = %q %v", got, complete)
 	}
-	if got := agyBuildIn(write("none", []byte("an agy built some other way, cl/1012564305"))); got != "" {
-		t.Fatalf("file without a stamp = %q", got)
+	// A file read to its end without a stamp has none; one that could not be
+	// read says nothing.
+	if got, complete := agyBuildIn(write("none", []byte("an agy built some other way, cl/1012564305"))); got != "" || !complete {
+		t.Fatalf("file without a stamp = %q %v", got, complete)
 	}
-	if got := agyBuildIn(filepath.Join(directory, "missing")); got != "" {
-		t.Fatalf("missing file = %q", got)
+	if got, complete := agyBuildIn(filepath.Join(directory, "missing")); got != "" || complete {
+		t.Fatalf("missing file = %q %v", got, complete)
 	}
 }
 
@@ -50,13 +52,9 @@ func TestLocalAgyReleaseReadsTheInstalledAgy(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake agy is a shell script")
 	}
-	saved, recheck := agyReleaseCache.release, agyRecheck
-	t.Cleanup(func() {
-		agyReleaseCache.Lock()
-		agyReleaseCache.path, agyReleaseCache.checked, agyReleaseCache.release = "", time.Time{}, saved
-		agyReleaseCache.Unlock()
-		agyRecheck = recheck
-	})
+	forgetAgyRelease(t)
+	recheck := agyRecheck
+	t.Cleanup(func() { agyRecheck = recheck })
 	agyRecheck = 0
 	directory := t.TempDir()
 	agy := filepath.Join(directory, "agy")
@@ -101,15 +99,7 @@ func TestLocalAgyReleaseLooksAtMostOnceAMinute(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake agy is a shell script")
 	}
-	saved := agyReleaseCache.release
-	t.Cleanup(func() {
-		agyReleaseCache.Lock()
-		agyReleaseCache.path, agyReleaseCache.checked, agyReleaseCache.release = "", time.Time{}, saved
-		agyReleaseCache.Unlock()
-	})
-	agyReleaseCache.Lock()
-	agyReleaseCache.path, agyReleaseCache.checked = "", time.Time{}
-	agyReleaseCache.Unlock()
+	forgetAgyRelease(t)
 	directory := t.TempDir()
 	agy := filepath.Join(directory, "agy")
 	runs := filepath.Join(directory, "runs")
@@ -126,6 +116,66 @@ func TestLocalAgyReleaseLooksAtMostOnceAMinute(t *testing.T) {
 	if raw, _ := os.ReadFile(runs); strings.Count(string(raw), "run") != 1 {
 		t.Fatalf("agy was run %d times within a minute", strings.Count(string(raw), "run"))
 	}
+}
+
+func TestLocalAgyReleaseRetriesAFailedRun(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake agy is a shell script")
+	}
+	forgetAgyRelease(t)
+	recheck := agyRecheck
+	t.Cleanup(func() { agyRecheck = recheck })
+	agyRecheck = 0
+	directory := t.TempDir()
+	agy := filepath.Join(directory, "agy")
+	runs := filepath.Join(directory, "runs")
+	// The first run fails, as one that times out while agy updates itself
+	// would; the file stays the same.
+	script := "#!/bin/sh\necho run >> '" + runs + "'\n[ \"$(wc -l < '" + runs + "')\" -gt 1 ] || exit 1\nprintf '1.5.27\\n'\nexit 0\n# changelist 1039158183 with baseline 1039158183\n"
+	if err := os.WriteFile(agy, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BEE_AGY_BIN", agy)
+	if got := localAgyRelease(context.Background()); got != (agyRelease{}) {
+		t.Fatalf("failed run = %+v", got)
+	}
+	if got := localAgyRelease(context.Background()); got != (agyRelease{"1.5.27", "1039158183"}) {
+		t.Fatalf("next look = %+v", got)
+	}
+	// Once read, the release is kept until the file changes.
+	if got := localAgyRelease(context.Background()); got != (agyRelease{"1.5.27", "1039158183"}) {
+		t.Fatalf("third look = %+v", got)
+	}
+	if raw, _ := os.ReadFile(runs); strings.Count(string(raw), "run") != 2 {
+		t.Fatalf("agy was run %d times", strings.Count(string(raw), "run"))
+	}
+	// An agy without a stamp is not run: there is no build to send with it.
+	stampless := filepath.Join(directory, "stampless")
+	if err := os.WriteFile(stampless, []byte("#!/bin/sh\necho run >> '"+runs+"'\nprintf '1.5.27\\n'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BEE_AGY_BIN", stampless)
+	for range 2 {
+		if got := localAgyRelease(context.Background()); got != (agyRelease{}) {
+			t.Fatalf("agy without a stamp = %+v", got)
+		}
+	}
+	if raw, _ := os.ReadFile(runs); strings.Count(string(raw), "run") != 2 {
+		t.Fatalf("agy without a stamp was run")
+	}
+}
+
+// forgetAgyRelease empties the cache of the installed agy for a test and
+// again after it.
+func forgetAgyRelease(t *testing.T) {
+	t.Helper()
+	forget := func() {
+		agyReleaseCache.Lock()
+		agyReleaseCache.file, agyReleaseCache.checked = agyFile{}, time.Time{}
+		agyReleaseCache.Unlock()
+	}
+	forget()
+	t.Cleanup(forget)
 }
 
 func TestGoogleAccountIsSentAndReportedAsTheLocalAgy(t *testing.T) {

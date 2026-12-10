@@ -3,6 +3,7 @@ package bee
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -34,15 +35,37 @@ var installedAgy = localAgyRelease
 //	changelist 1039158183 with baseline 1039158183 in a mint client based on //depot/google3
 //
 // which agy 1.5.27 sent as cl=1039158183 (captured 2026-12-09). Reading it
-// means scanning a binary of some 300 MB, so what was read is kept until the
-// file changes, and the file is looked at again at most once a minute.
+// means scanning a binary of some 300 MB, so the file is scanned once and
+// looked at again at most once a minute, to see whether it changed. Running
+// `agy --version` is cheap but can fail for a moment, timing out under load
+// or while agy updates itself, so a run that printed no release is tried
+// again at the next look rather than kept until agy changes.
 var agyReleaseCache struct {
 	sync.Mutex
+	file    agyFile
+	checked time.Time
+}
+
+// agyFile is what was read of one agy binary, named by its path, size and
+// modification time.
+type agyFile struct {
 	path    string
 	size    int64
 	modTime time.Time
-	release agyRelease
-	checked time.Time
+	// build is the stamp's build; scanned says the scan read the whole file,
+	// so that an empty build means it has none rather than a read failed.
+	build   string
+	scanned bool
+	// version is the release the file printed, empty until it printed one.
+	version string
+}
+
+// release is the file's release and build, zero unless both were read.
+func (f agyFile) release() agyRelease {
+	if f.version == "" || f.build == "" {
+		return agyRelease{}
+	}
+	return agyRelease{version: f.version, build: f.build}
 }
 
 // agyRecheck is how often Bee looks whether the installed agy changed.
@@ -59,28 +82,31 @@ func localAgyRelease(ctx context.Context) agyRelease {
 	defer cache.Unlock()
 	now := time.Now()
 	if !cache.checked.IsZero() && now.Sub(cache.checked) < agyRecheck {
-		return cache.release
+		return cache.file.release()
 	}
 	cache.checked = now
 	path := reviewCLI("agy", "BEE_AGY_BIN")
 	if path == "" {
-		cache.path, cache.release = "", agyRelease{}
-		return cache.release
+		cache.file = agyFile{}
+		return agyRelease{}
 	}
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
-		cache.path, cache.release = "", agyRelease{}
-		return cache.release
+		cache.file = agyFile{}
+		return agyRelease{}
 	}
-	if path == cache.path && info.Size() == cache.size && info.ModTime().Equal(cache.modTime) {
-		return cache.release
+	file := &cache.file
+	if path != file.path || info.Size() != file.size || !info.ModTime().Equal(file.modTime) {
+		*file = agyFile{path: path, size: info.Size(), modTime: info.ModTime()}
 	}
-	release := agyRelease{version: agyReleaseAt(ctx, path), build: agyBuildIn(path)}
-	if release.version == "" || release.build == "" {
-		release = agyRelease{}
+	if !file.scanned {
+		file.build, file.scanned = agyBuildIn(path)
 	}
-	cache.path, cache.size, cache.modTime, cache.release = path, info.Size(), info.ModTime(), release
-	return release
+	// A release without a build is not sent, so agy is not run for one.
+	if file.version == "" && file.build != "" {
+		file.version = agyReleaseAt(ctx, path)
+	}
+	return file.release()
 }
 
 // agyReleaseAt asks the agy at path for its release ("1.5.27"), empty when it
@@ -117,11 +143,12 @@ const agyBuildLimit = 1 << 30
 // the file has none. The stamp names the changelist twice, as the change and
 // as its baseline, and only a stamp where the two agree is taken: that is the
 // shape agy's releases have, and a stamp of another shape is not known to be
-// the build its User-Agent names.
-func agyBuildIn(path string) string {
+// the build its User-Agent names. complete is false when the file could not
+// be read to the end, so that an empty build says nothing about it.
+func agyBuildIn(path string) (build string, complete bool) {
 	file, err := os.Open(path)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	defer file.Close()
 	const chunk = 1 << 20
@@ -135,15 +162,15 @@ func agyBuildIn(path string) string {
 		read += n
 		window := buffer[:kept+n]
 		if build := agyBuildInWindow(window); build != "" {
-			return build
+			return build, true
 		}
 		if err != nil {
 			// The end of the file without a stamp, or a read that failed.
-			return ""
+			return "", errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 		}
 		kept = copy(buffer, window[len(window)-overlap:])
 	}
-	return ""
+	return "", true
 }
 
 // agyBuildInWindow finds a whole stamp in window: "changelist <n> with

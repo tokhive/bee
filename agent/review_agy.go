@@ -61,7 +61,7 @@ func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.
 		return reviewFailure(nil, err.Error())
 	}
 	logFile := filepath.Join(filepath.Dir(repo), "agy.log")
-	command := exec.CommandContext(run.ctx, agy, append(agyArguments(task), "--log-file", logFile)...)
+	command := withoutTerminal(exec.CommandContext(run.ctx, agy, append(agyArguments(task), "--log-file", logFile)...))
 	command.Dir = repo
 	command.Env = reviewProxyEnv(reviewEnv(beewire.AgentReviewAgy, os.Environ()), w.proxy)
 	command.Stdin = strings.NewReader(string(input))

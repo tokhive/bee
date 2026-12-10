@@ -22,13 +22,15 @@ import (
 // is how many it says it takes, none for a Hive that takes one; refused are
 // fingerprints it refuses as one too many.
 type keysHive struct {
-	mu         sync.Mutex
-	inbox      tee.InboxPublic
-	maxKeys    int
-	refused    map[string]bool
-	failing    map[string]bool
-	registered []string
-	reported   []string
+	mu      sync.Mutex
+	inbox   tee.InboxPublic
+	maxKeys int
+	refused map[string]bool
+	failing map[string]bool
+	// statusFailures are how many more status reports of a key fail.
+	statusFailures map[string]int
+	registered     []string
+	reported       []string
 	// withdrawn are keys reported without models.
 	withdrawn []string
 }
@@ -62,6 +64,12 @@ func (h *keysHive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/bee/openai-api/status":
 		var input beewire.OfficialAPIStatus
 		json.NewDecoder(r.Body).Decode(&input)
+		if h.statusFailures[input.KeyFingerprint] > 0 {
+			h.statusFailures[input.KeyFingerprint]--
+			w.WriteHeader(http.StatusServiceUnavailable)
+			io.WriteString(w, `{"error":{"code":"unavailable","message":"status unconfirmed"}}`)
+			return
+		}
 		h.reported = append(h.reported, input.KeyFingerprint)
 		if len(input.Models) == 0 {
 			h.withdrawn = append(h.withdrawn, input.KeyFingerprint)
@@ -106,7 +114,7 @@ func keysFixture(t *testing.T, maxKeys int) (*keysHive, localState, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hive := &keysHive{inbox: inbox.Public(), maxKeys: maxKeys, refused: map[string]bool{}, failing: map[string]bool{}}
+	hive := &keysHive{inbox: inbox.Public(), maxKeys: maxKeys, refused: map[string]bool{}, failing: map[string]bool{}, statusFailures: map[string]int{}}
 	server := httptest.NewServer(hive)
 	t.Cleanup(server.Close)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -437,5 +445,31 @@ func TestOpenAIAPIFirstKeyRefusedFromTheStart(t *testing.T) {
 				t.Fatalf("registered %v", hive.registered)
 			}
 		})
+	}
+}
+
+// A replaced key's withdrawal Hive did not take is sent again, though the
+// new key in its file registered meanwhile.
+func TestOpenAIAPIReplacedKeyWithdrawalIsRetried(t *testing.T) {
+	hive, state, upstream := keysFixture(t, 32)
+	cfg := openaiKeysConfig(t, upstream, "sk-platform-a", "sk-platform-b")
+	var out strings.Builder
+	if err := cfg.synchronizeOpenAIAPI(context.Background(), state, "lease-1", &out, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg.openaiAPIKeys()[1].KeyFile, []byte("sk-platform-c"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hive.statusFailures[fingerprint("sk-platform-b")] = 1
+	for range 2 {
+		if err := cfg.synchronizeOpenAIAPI(context.Background(), state, "lease-1", &out, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strings.Join(hive.withdrawn, ",") != fingerprint("sk-platform-b") {
+		t.Fatalf("withdrawn %v", hive.withdrawn)
+	}
+	if !slices.Contains(hive.registered, fingerprint("sk-platform-c")) {
+		t.Fatalf("the new key waited on the withdrawal: %v", hive.registered)
 	}
 }

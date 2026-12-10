@@ -203,8 +203,12 @@ type officialAPISource struct {
 	multi        bool
 	hiveKeys     int
 	refusedUntil time.Time
-	reportedAt   time.Time
-	lastState    string
+	// retired is a key this file no longer supplies whose withdrawal Hive
+	// has not confirmed, and retiredAt when it was retired.
+	retired    string
+	retiredAt  time.Time
+	reportedAt time.Time
+	lastState  string
 	// listed is what the key listedKey's listing, or a Vertex AI key's
 	// probes, last showed: the selected models, or nil with listFailure
 	// saying why. It is reported again until listedUntil
@@ -412,6 +416,10 @@ func (cfg *egressConfig) synchronizeOpenAIAPIKeys(ctx context.Context, state loc
 			// so it is not withdrawn.
 			source.registeredKey = ""
 		}
+		if _, kept := held[source.retired]; kept {
+			source.retired = ""
+		}
+		source.retryWithdrawal(ctx, state, lease)
 		if print := prints[i]; print != "" {
 			if other := held[print]; other != source.KeyFile {
 				// A file now holding another file's key no longer
@@ -494,12 +502,26 @@ func (s *officialAPISource) synchronize(ctx context.Context, state localState, l
 }
 
 // withdraw reports the key last registered without models, so Hive stops
-// sending it work at once, and forgets it once Hive has the report: a report
-// that fails is sent again the next cycle, and Hive stops dispatching the key
-// at its synchronization deadline in any case.
+// sending it work at once, and forgets it. A report Hive does not take is
+// sent again in later cycles (retryWithdrawal), whatever this file registers
+// meanwhile.
 func (s *officialAPISource) withdraw(ctx context.Context, state localState, lease string) {
-	if callState(ctx, httpClient(), state, s.spec().statusPath, "POST", beewire.OfficialAPIStatus{Lease: lease, KeyFingerprint: s.registeredKey, Models: []string{}}, nil) == nil {
-		s.registeredKey = ""
+	s.retired, s.retiredAt, s.registeredKey = s.registeredKey, time.Now(), ""
+	s.retryWithdrawal(ctx, state, lease)
+}
+
+// retiredKeyDeadline is how long a retired key's withdrawal is retried: past
+// it Hive no longer dispatches the key anyway, its reports having stopped.
+const retiredKeyDeadline = 45 * time.Second
+
+// retryWithdrawal reports the retired key without models again, until Hive
+// takes the report or the key's synchronization deadline has passed.
+func (s *officialAPISource) retryWithdrawal(ctx context.Context, state localState, lease string) {
+	if s.retired == "" {
+		return
+	}
+	if time.Since(s.retiredAt) > retiredKeyDeadline || callState(ctx, httpClient(), state, s.spec().statusPath, "POST", beewire.OfficialAPIStatus{Lease: lease, KeyFingerprint: s.retired, Models: []string{}}, nil) == nil {
+		s.retired = ""
 	}
 }
 
@@ -507,6 +529,11 @@ func (s *officialAPISource) withdraw(ctx context.Context, state localState, leas
 // holds a key, which Hive took on this lease.
 func (s *officialAPISource) sync(ctx context.Context, state localState, lease string, out io.Writer, force bool, inboxKeyID string) (bool, error) {
 	p := s.spec()
+	if !s.multi {
+		// Several keys' withdrawals are retried by their loop, which
+		// knows the keys the other files hold.
+		s.retryWithdrawal(ctx, state, lease)
+	}
 	key, err := s.key()
 	if err != nil {
 		// Expire supply immediately when the local file is removed, rather than

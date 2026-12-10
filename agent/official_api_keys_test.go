@@ -25,8 +25,11 @@ type keysHive struct {
 	inbox      tee.InboxPublic
 	maxKeys    int
 	refused    map[string]bool
+	failing    map[string]bool
 	registered []string
 	reported   []string
+	// withdrawn are keys reported without models.
+	withdrawn []string
 }
 
 func (h *keysHive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -38,6 +41,11 @@ func (h *keysHive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/bee/credentials":
 		var input beewire.CredentialRegistration
 		json.NewDecoder(r.Body).Decode(&input)
+		if h.failing[input.OpenAIAPI.KeyFingerprint] {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			io.WriteString(w, `{"error":{"code":"unavailable","message":"key registration unconfirmed"}}`)
+			return
+		}
 		if h.refused[input.OpenAIAPI.KeyFingerprint] {
 			w.WriteHeader(http.StatusConflict)
 			io.WriteString(w, `{"error":{"code":"too_many_official_api_keys","message":"too many"}}`)
@@ -54,6 +62,9 @@ func (h *keysHive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var input beewire.OfficialAPIStatus
 		json.NewDecoder(r.Body).Decode(&input)
 		h.reported = append(h.reported, input.KeyFingerprint)
+		if len(input.Models) == 0 {
+			h.withdrawn = append(h.withdrawn, input.KeyFingerprint)
+		}
 		io.WriteString(w, `{"status":"reported"}`)
 	default:
 		http.NotFound(w, r)
@@ -94,7 +105,7 @@ func keysFixture(t *testing.T, maxKeys int) (*keysHive, localState, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hive := &keysHive{inbox: inbox.Public(), maxKeys: maxKeys, refused: map[string]bool{}}
+	hive := &keysHive{inbox: inbox.Public(), maxKeys: maxKeys, refused: map[string]bool{}, failing: map[string]bool{}}
 	server := httptest.NewServer(hive)
 	t.Cleanup(server.Close)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -254,5 +265,74 @@ func TestOpenAIAPIReplacedKeyStopsAtOnce(t *testing.T) {
 	}
 	if len(hive.reported) < 2 || hive.reported[0] != fingerprint("sk-platform-a") || hive.reported[1] != fingerprint("sk-platform-c") {
 		t.Fatalf("reported %v", hive.reported)
+	}
+}
+
+// On a Hive that takes one key, a cycle in which offering the first key
+// failed does not offer the second, which would replace the first.
+func TestOpenAIAPIOneKeyHiveKeepsTheFirstThroughAFailure(t *testing.T) {
+	hive, state, upstream := keysFixture(t, 0)
+	cfg := openaiKeysConfig(t, upstream, "sk-platform-a", "sk-platform-b")
+	var out strings.Builder
+	if err := cfg.synchronizeOpenAIAPI(context.Background(), state, "lease-1", &out, true); err != nil {
+		t.Fatal(err)
+	}
+	hive.failing[fingerprint("sk-platform-a")] = true
+	if err := cfg.synchronizeOpenAIAPI(context.Background(), state, "lease-1", &out, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, print := range hive.registered {
+		if print == fingerprint("sk-platform-b") {
+			t.Fatalf("the second key was offered to a one-key Hive: %v", hive.registered)
+		}
+	}
+}
+
+// One key's failure is said under that key alone, and the others go on.
+func TestOpenAIAPIKeyFailureIsReportedUnderThatKey(t *testing.T) {
+	hive, state, upstream := keysFixture(t, 32)
+	hive.failing[fingerprint("sk-platform-b")] = true
+	cfg := openaiKeysConfig(t, upstream, "sk-platform-a", "sk-platform-b", "sk-platform-c")
+	var out strings.Builder
+	if err := cfg.synchronizeOpenAIAPI(context.Background(), state, "lease-1", &out, false); err != nil {
+		t.Fatalf("a key's failure stopped the source: %v", err)
+	}
+	if strings.Join(hive.registered, ",") != fingerprint("sk-platform-a")+","+fingerprint("sk-platform-c") {
+		t.Fatalf("registered %v", hive.registered)
+	}
+	keys := cfg.openaiAPIKeys()
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.Contains(line, "unconfirmed") && !strings.Contains(line, keys[1].KeyFile) {
+			t.Fatalf("failure reported under another key: %q", line)
+		}
+	}
+	if keys[0].lastState != "ready" || keys[1].lastState != "sync_unconfirmed" || keys[2].lastState != "ready" {
+		t.Fatalf("states %q %q %q", keys[0].lastState, keys[1].lastState, keys[2].lastState)
+	}
+}
+
+// A file changed to hold another file's key withdraws the key it held.
+func TestOpenAIAPIKeyFileTurnedDuplicateWithdrawsItsKey(t *testing.T) {
+	hive, state, upstream := keysFixture(t, 32)
+	cfg := openaiKeysConfig(t, upstream, "sk-platform-a", "sk-platform-b")
+	var out strings.Builder
+	if err := cfg.synchronizeOpenAIAPI(context.Background(), state, "lease-1", &out, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg.openaiAPIKeys()[1].KeyFile, []byte("sk-platform-a"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.synchronizeOpenAIAPI(context.Background(), state, "lease-1", &out, false); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(hive.withdrawn, ",") != fingerprint("sk-platform-b") {
+		t.Fatalf("withdrawn %v", hive.withdrawn)
+	}
+	// Withdrawn once, not on every cycle.
+	if err := cfg.synchronizeOpenAIAPI(context.Background(), state, "lease-1", &out, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(hive.withdrawn) != 1 {
+		t.Fatalf("withdrawn %v", hive.withdrawn)
 	}
 }

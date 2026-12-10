@@ -320,3 +320,45 @@ func TestStatusReportsEachOpenAIAPIKey(t *testing.T) {
 		t.Fatalf("each key and its state:\n%s", output)
 	}
 }
+
+// A Hive that takes one OpenAI API key answers for that key whichever is asked
+// about; bee status says the others are not supplied there, not that bee run
+// will register them.
+func TestStatusOpenAIAPIKeysOnAHiveThatTakesOne(t *testing.T) {
+	held := beewire.OfficialAPISupply{Platform: "openai_api", KeyFingerprint: keyFingerprint("sk-platform-one"), Ready: true, Reasons: []string{}, Models: []string{"gpt-6-sol"}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/bee/identity":
+			json.NewEncoder(w).Encode(beewire.Identity{ID: "device-1", Name: "status", OwnerEmail: "provider@example.com"})
+		case "/api/bee/openai-api/status":
+			json.NewEncoder(w).Encode(held)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer server.Close()
+	directory := t.TempDir()
+	config := filepath.Join(directory, "bee.json")
+	state, _ := json.Marshal(map[string]any{
+		"hive": server.URL, "name": "status", "credential": "bee_" + strings.Repeat("A", 43),
+		"identity": beewire.Identity{ID: "device-1", Name: "status", OwnerEmail: "provider@example.com"},
+	})
+	one, two := filepath.Join(directory, "openai-one"), filepath.Join(directory, "openai-two")
+	egress, _ := json.Marshal(map[string]any{
+		"targets":    []string{"api.openai.com:443"},
+		"openai_api": map[string]any{"key_files": []string{one, two}, "models": []string{"gpt-6-sol"}},
+	})
+	for path, raw := range map[string][]byte{config: state, filepath.Join(directory, "egress.json"): egress, one: []byte("sk-platform-one\n"), two: []byte("sk-platform-two\n")} {
+		if err := writePrivateFixture(path, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	if err := bee.Run(context.Background(), []string{"status", "--config", config}, &out); err != nil {
+		t.Fatalf("%v %s", err, out.String())
+	}
+	output := out.String()
+	if !strings.Contains(output, "this Hive holds another of your OpenAI API keys and takes one per Provider; this key is not supplied") || strings.Contains(output, "bee run registers this one") {
+		t.Fatalf("advice for the second key:\n%s", output)
+	}
+}

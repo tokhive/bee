@@ -379,9 +379,11 @@ func (cfg *egressConfig) synchronizeOpenAIAPI(ctx context.Context, state localSt
 // keys. A Hive that takes one key from a Provider would hold only the last
 // registered, each replacing the one before: so until Hive says it takes more
 // (hiveKeys), only the first readable key is offered, and on a Hive that
-// takes one, only that one. Hive refuses a key past the most it holds for one
-// Provider, across their Bees; such a key is offered again a minute later. A
-// failure of one key does not keep the others from synchronizing.
+// takes one, only that one, even in a cycle where offering it failed. Hive
+// refuses a key past the most it holds for one Provider, across their Bees;
+// such a key is offered again a minute later. A key's failure is reported
+// under that key alone and does not keep the others from synchronizing; only
+// a failure that stops the source is returned.
 func (cfg *egressConfig) synchronizeOpenAIAPIKeys(ctx context.Context, state localState, lease string, out io.Writer, force bool, keys []*officialAPISource) error {
 	takes := 0
 	for _, source := range keys {
@@ -390,46 +392,62 @@ func (cfg *egressConfig) synchronizeOpenAIAPIKeys(ctx context.Context, state loc
 			break
 		}
 	}
-	seen := map[string]string{}
-	supplied := 0
-	var failed error
-	for _, source := range keys {
+	// held is the file each key now read first appears in.
+	prints := make([]string, len(keys))
+	held := map[string]string{}
+	for i, source := range keys {
 		if key, err := source.key(); err == nil {
-			print := fingerprint(key)
-			if other, ok := seen[print]; ok {
+			prints[i] = fingerprint(key)
+			if _, ok := held[prints[i]]; !ok {
+				held[prints[i]] = source.KeyFile
+			}
+		}
+	}
+	offered := 0
+	for i, source := range keys {
+		if print := prints[i]; print != "" {
+			if other := held[print]; other != source.KeyFile {
+				// A file now holding another file's key no longer
+				// holds the key it had: withdraw that one at once,
+				// unless another file still holds it.
+				if _, kept := held[source.registeredKey]; source.registeredKey != "" && source.registeredKey != print && !kept {
+					source.withdraw(ctx, state, lease)
+				}
 				source.message(out, "duplicate_key", source.keyName()+" holds the same key as "+other+"; it is supplied once")
 				continue
 			}
-			seen[print] = source.KeyFile
 			switch {
-			case supplied > 0 && takes == 0:
-				// Wait for the first registration to say how many Hive takes.
+			case offered > 0 && takes == 0:
+				// Wait for the first key to say how many Hive takes.
 				continue
-			case supplied > 0 && takes == 1:
+			case offered > 0 && takes == 1:
 				source.message(out, "unsupported", "this Hive takes one OpenAI API key from a Provider; "+source.keyName()+" is not supplied")
 				continue
 			case time.Now().Before(source.refusedUntil) && !force:
 				continue
 			}
+			offered++
 		}
-		active, err := source.sync(ctx, state, lease, out, force, cfg.InboxKeyID)
-		var failure *apiFailure
-		if errors.As(err, &failure) && failure.Code == "too_many_official_api_keys" {
-			source.refusedUntil = time.Now().Add(time.Minute)
-			source.message(out, "too_many_keys", "Hive holds the most OpenAI API keys one Provider may supply; "+source.keyName()+" is not supplied")
-			continue
-		}
-		if err != nil && failed == nil {
-			failed = err
-		}
-		if active {
-			supplied++
-		}
+		_, err := source.sync(ctx, state, lease, out, force, cfg.InboxKeyID)
 		if takes == 0 && source.registeredLease == lease {
 			takes = source.hiveKeys
 		}
+		var failure *apiFailure
+		switch {
+		case err == nil:
+		case errors.As(err, &failure) && failure.Code == "too_many_official_api_keys":
+			// Only a Hive that holds several keys refuses one as too many.
+			takes = max(takes, 2)
+			source.refusedUntil = time.Now().Add(time.Minute)
+			source.message(out, "too_many_keys", "Hive holds the most OpenAI API keys one Provider may supply; "+source.keyName()+" is not supplied")
+		case errors.Is(err, errInboxIdentity) || errors.As(err, &failure) && (failure.Status == 401 || failure.Status == 403):
+			// These stop every key's synchronization.
+			return err
+		default:
+			source.message(out, "sync_unconfirmed", source.keyName()+" synchronization unconfirmed; retrying; Hive will stop dispatching it when its synchronization deadline is reached: "+err.Error())
+		}
 	}
-	return failed
+	return nil
 }
 
 func (cfg *egressConfig) synchronizeClaudeAPI(ctx context.Context, state localState, lease string, out io.Writer, force bool) error {
@@ -455,6 +473,13 @@ func (cfg *egressConfig) synchronizeZhipuCoding(ctx context.Context, state local
 func (s *officialAPISource) synchronize(ctx context.Context, state localState, lease string, out io.Writer, force bool, inboxKeyID string) error {
 	_, err := s.sync(ctx, state, lease, out, force, inboxKeyID)
 	return err
+}
+
+// withdraw reports the key last registered without models, so Hive stops
+// sending it work at once, and forgets it.
+func (s *officialAPISource) withdraw(ctx context.Context, state localState, lease string) {
+	_ = callState(ctx, httpClient(), state, s.spec().statusPath, "POST", beewire.OfficialAPIStatus{Lease: lease, KeyFingerprint: s.registeredKey, Models: []string{}}, nil)
+	s.registeredKey = ""
 }
 
 // sync is synchronize, also reporting whether the key is supplied: its file
@@ -485,7 +510,7 @@ func (s *officialAPISource) sync(ctx context.Context, state localState, lease st
 	// Hive holds a Provider's OpenAI keys side by side, so it keeps the old
 	// key beside the new one rather than replacing it, as it does other keys.
 	if p == &openaiAPI && s.registeredKey != "" && s.registeredKey != print {
-		_ = callState(ctx, httpClient(), state, p.statusPath, "POST", beewire.OfficialAPIStatus{Lease: lease, KeyFingerprint: s.registeredKey, Models: []string{}}, nil)
+		s.withdraw(ctx, state, lease)
 	}
 	inbox, err := fetchInboxKey(ctx, state, inboxKeyID)
 	if err != nil {

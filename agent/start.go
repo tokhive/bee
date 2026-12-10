@@ -279,7 +279,13 @@ func officialAPIStatus(ctx context.Context, client *http.Client, state localStat
 	// The key file was readable when the configuration was read; a key Hive
 	// does not hold yet is one bee run has not registered.
 	if keyErr == nil && supply.KeyFingerprint != "" && supply.KeyFingerprint != fingerprint(key) {
-		reasons = append(reasons, "Hive holds a different key; bee run registers this one when it next synchronizes")
+		if source.multi {
+			// Only a Hive that takes one OpenAI API key from a Provider
+			// answers for another key than the one asked about.
+			reasons = append(reasons, "this Hive holds another of your OpenAI API keys and takes one per Provider; this key is not supplied")
+		} else {
+			reasons = append(reasons, "Hive holds a different key; bee run registers this one when it next synchronizes")
+		}
 	}
 	for _, reason := range supply.Reasons {
 		label, ok := officialReasonLabels[reason]

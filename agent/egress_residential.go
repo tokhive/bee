@@ -155,7 +155,17 @@ func (r *residential) serve(ctx context.Context, stream io.ReadWriteCloser, host
 		residentialReject(hostport, "destination", errEgressLease)
 		return
 	}
-	state, ok := r.admit(lease)
+	// The buyer paid for lease.BPS and the seller's rule may only tighten it.
+	// The rate belongs to the lease, not to one stream: eight parallel streams
+	// must share the ceiling the buyer paid for instead of each getting it.
+	bps := lease.BPS
+	if ruleBPS > 0 && (bps <= 0 || ruleBPS < bps) {
+		bps = ruleBPS
+	}
+	if r.maxBPS > 0 && (bps <= 0 || bps > r.maxBPS) {
+		bps = r.maxBPS
+	}
+	state, ok := r.admit(lease, bps)
 	if !ok {
 		residentialReject(hostport, "admission", errEgressLease)
 		return
@@ -169,19 +179,11 @@ func (r *residential) serve(ctx context.Context, stream io.ReadWriteCloser, host
 	}
 	defer upstream.Close()
 
-	// The buyer paid for lease.BPS and the seller's rule may only tighten it.
-	bps := lease.BPS
-	if ruleBPS > 0 && (bps <= 0 || ruleBPS < bps) {
-		bps = ruleBPS
-	}
-	if r.maxBPS > 0 && (bps <= 0 || bps > r.maxBPS) {
-		bps = r.maxBPS
-	}
 	meter := &egressMeter{
 		Conn:   upstream,
 		limit:  lease.ByteCap,
 		used:   &state.used,
-		bucket: newEgressBucket(bps),
+		bucket: state.bucket,
 		ctx:    ctx,
 	}
 	egressDebug("residential stream opened for %q via %s", hostport, target)
@@ -244,15 +246,17 @@ func (r *residential) destination(addresses []netip.Addr, family string) (netip.
 
 // admit reserves one stream slot and refuses an expired, exhausted or
 // over-subscribed lease. Bytes are charged by the meter and survive the
-// stream, so closing and reopening does not reset the cap.
-func (r *residential) admit(lease beewire.EgressLease) (*residentialLease, bool) {
+// stream, so closing and reopening does not reset the cap. The rate bucket is
+// created once per lease for the same reason: the ceiling is the lease's, and
+// every stream of it draws from the same budget.
+func (r *residential) admit(lease beewire.EgressLease, bps int64) (*residentialLease, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
 	r.cleanupLocked(now)
 	state := r.leases[lease.ID]
 	if state == nil {
-		state = &residentialLease{expires: time.Unix(lease.Expires, 0)}
+		state = &residentialLease{expires: time.Unix(lease.Expires, 0), bucket: newEgressBucket(bps)}
 		r.leases[lease.ID] = state
 	}
 	if !now.Before(state.expires) || state.used.Load() >= lease.ByteCap ||

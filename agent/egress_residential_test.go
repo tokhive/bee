@@ -221,20 +221,28 @@ func TestResidentialAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := plane.admit(lease); !ok {
+	if _, ok := plane.admit(lease, 8_000_000); !ok {
 		t.Fatal("first stream refused")
 	}
-	if _, ok := plane.admit(lease); ok {
+	if _, ok := plane.admit(lease, 8_000_000); ok {
 		t.Fatal("second stream admitted past MaxStreams")
 	}
 	plane.release(lease.ID)
-	if _, ok := plane.admit(lease); !ok {
+	state, ok := plane.admit(lease, 8_000_000)
+	if !ok {
 		t.Fatal("stream slot not released")
+	}
+	// The rate is the lease's, so a second stream draws on the same bucket.
+	if state.bucket == nil {
+		t.Fatal("a paid rate produced no bucket")
+	}
+	if other := plane.leases[lease.ID]; other.bucket != state.bucket {
+		t.Fatal("each stream got its own rate bucket")
 	}
 	plane.mu.Lock()
 	plane.leases[lease.ID].used.Store(10)
 	plane.mu.Unlock()
-	if _, ok := plane.admit(lease); ok {
+	if _, ok := plane.admit(lease, 8_000_000); ok {
 		t.Fatal("exhausted lease admitted")
 	}
 }

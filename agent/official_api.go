@@ -405,10 +405,10 @@ func (cfg *egressConfig) synchronizeOpenAIAPIKeys(ctx context.Context, state loc
 	}
 	offered := 0
 	for i, source := range keys {
-		if _, kept := held[source.registeredKey]; prints[i] == "" && kept {
-			// The file is gone or unreadable, but the key it held is
-			// now another file's: that file supplies it, so it is not
-			// withdrawn.
+		if _, kept := held[source.registeredKey]; kept && prints[i] != source.registeredKey {
+			// The key this file held is now another file's, whether this
+			// file is gone or holds another key: that file supplies it,
+			// so it is not withdrawn.
 			source.registeredKey = ""
 		}
 		if print := prints[i]; print != "" {

@@ -375,3 +375,38 @@ func TestOpenAIAPIKeysStoppingIsNotAFailure(t *testing.T) {
 		t.Fatalf("stopping reported as a failure:\n%s", out.String())
 	}
 }
+
+// Keys moved between files that are still read are not withdrawn while
+// another file supplies them: rewriting a=A, b=B as a=B, b=C retires only A,
+// and swapping two files retires nothing.
+func TestOpenAIAPIKeysRewrittenAcrossFiles(t *testing.T) {
+	for _, c := range []struct {
+		name, a, b, withdrawn string
+	}{
+		{"shifted", "sk-platform-b", "sk-platform-c", fingerprint("sk-platform-a")},
+		{"swapped", "sk-platform-b", "sk-platform-a", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			hive, state, upstream := keysFixture(t, 32)
+			cfg := openaiKeysConfig(t, upstream, "sk-platform-a", "sk-platform-b")
+			var out strings.Builder
+			if err := cfg.synchronizeOpenAIAPI(context.Background(), state, "lease-1", &out, false); err != nil {
+				t.Fatal(err)
+			}
+			keys := cfg.openaiAPIKeys()
+			for path, key := range map[string]string{keys[0].KeyFile: c.a, keys[1].KeyFile: c.b} {
+				if err := os.WriteFile(path, []byte(key), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 3 {
+				if err := cfg.synchronizeOpenAIAPI(context.Background(), state, "lease-1", &out, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if strings.Join(hive.withdrawn, ",") != c.withdrawn {
+				t.Fatalf("withdrawn %v, want %q", hive.withdrawn, c.withdrawn)
+			}
+		})
+	}
+}

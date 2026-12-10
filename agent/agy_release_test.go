@@ -25,8 +25,9 @@ func TestAgyBuildInReadsTheBuildStamp(t *testing.T) {
 	}
 	stamp := []byte("changelist 1039158183 with baseline 1039158183 in a mint client based on //depot/google3")
 	// A stamp that one read of the file cuts in two is still found: the
-	// first read ends in the middle of its number.
-	straddling := write("straddling", bytes.Repeat([]byte{0}, 1<<20-len("changelist 10391")), stamp)
+	// first read, of the overlap and a chunk, ends in the middle of its
+	// number.
+	straddling := write("straddling", bytes.Repeat([]byte{0}, 1<<20+96-len("changelist 10391")), stamp)
 	if got, complete := agyBuildIn(straddling); got != "1039158183" || !complete {
 		t.Fatalf("stamp across reads = %q %v", got, complete)
 	}

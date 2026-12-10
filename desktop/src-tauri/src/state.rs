@@ -34,6 +34,9 @@ pub struct Snapshot {
     pub occupied: Option<crate::occupied::Occupied>,
     /// GET /v1/review, the PR review tasks, when Bee answered.
     pub review: Option<Value>,
+    /// The official API keys, GET /v1/api-keys, while the device is
+    /// connected: they share as accounts do.
+    pub keys: Vec<Value>,
 }
 
 impl Snapshot {
@@ -45,7 +48,15 @@ impl Snapshot {
     /// A snapshot with the tray's words in language, "zh" or "en".
     pub fn in_language(service: ServiceState, overview: Option<Value>, platforms: BTreeMap<String, Value>, language: &str) -> Self {
         let (tray, summary) = summarise(service, overview.as_ref(), &platforms, language);
-        Self { service, overview, platforms, tray, summary, occupied: None, review: None }
+        Self { service, overview, platforms, tray, summary, occupied: None, review: None, keys: Vec::new() }
+    }
+
+    /// The snapshot with the official API keys, which the tray counts with
+    /// the accounts.
+    pub fn with_keys(mut self, keys: Vec<Value>, language: &str) -> Self {
+        (self.tray, self.summary) = summarise_with_keys(self.service, self.overview.as_ref(), &self.platforms, &keys, language);
+        self.keys = keys;
+        self
     }
 }
 
@@ -90,13 +101,59 @@ pub fn taking(status: &str) -> bool {
     matches!(status, "ready" | "busy")
 }
 
-/// Whether the person must fix an account in this status, as the app marks it.
+/// Whether the person must fix an account or key in this status, as the app
+/// marks it.
 pub fn needs_person(status: &str) -> bool {
-    matches!(status, "offline" | "expired" | "rejected" | "unconfirmed" | "claimed" | "unverified" | "unsupported" | "suspended")
+    matches!(
+        status,
+        "offline" | "expired" | "rejected" | "unconfirmed" | "claimed" | "unverified" | "unsupported" | "suspended" | "invalid" | "credit" | "nomodels" | "banned" | "unreadable"
+    )
+}
+
+/// An official API key's status, as the window names it (keyStatus in
+/// model.ts), or None while Hive has not been asked. A key whose file Bee
+/// cannot read is "unreadable" whatever Hive says of it.
+pub fn key_status(key: &Value) -> Option<&'static str> {
+    if !key["problem"].is_null() {
+        return Some("unreadable");
+    }
+    let supply = &key["supply"];
+    if supply.is_null() {
+        return None;
+    }
+    let reasons: Vec<&str> = supply["reasons"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let has = |reason: &str| reasons.contains(&reason);
+    Some(if has("banned") {
+        "banned"
+    } else if has("api_key_invalid") {
+        "invalid"
+    } else if has("api_key_out_of_credit") {
+        "credit"
+    } else if has("manually_paused") {
+        "paused"
+    } else if supply["key_fingerprint"].as_str().unwrap_or("").is_empty() || has("api_key_not_registered") || has("api_key_unverified") {
+        "syncing"
+    } else if has("api_key_no_models") {
+        "nomodels"
+    } else if has("rate_limited") {
+        // A Coding Plan key held back is one whose window ran out.
+        if key["kind"] == "zhipu_coding" { "exhausted" } else { "throttled" }
+    } else if has("offline") {
+        "offline"
+    } else if supply["ready"] == true {
+        "ready"
+    } else {
+        "blocked"
+    })
 }
 
 /// Decides the tray icon and the one line its menu shows.
 pub fn summarise(service: ServiceState, overview: Option<&Value>, platforms: &BTreeMap<String, Value>, language: &str) -> (TrayState, String) {
+    summarise_with_keys(service, overview, platforms, &[], language)
+}
+
+/// summarise, counting the official API keys with the accounts.
+pub fn summarise_with_keys(service: ServiceState, overview: Option<&Value>, platforms: &BTreeMap<String, Value>, keys: &[Value], language: &str) -> (TrayState, String) {
     match service {
         ServiceState::Starting => return (TrayState::Off, say(language, "正在启动后台服务…", "Starting the background service…")),
         ServiceState::Stopped => return (TrayState::Off, say(language, "后台服务没有运行", "The background service is not running")),
@@ -114,10 +171,15 @@ pub fn summarise(service: ServiceState, overview: Option<&Value>, platforms: &BT
     if overview["connection"].as_str() != Some("connected") {
         return (TrayState::Off, say(language, "正在连接 TokHive…", "Connecting to TokHive…"));
     }
-    let states: Vec<&str> = platforms.values().map(status_id).collect();
-    let accounts = overview["accounts"].as_array().map(|a| a.len()).unwrap_or(states.len());
+    let mut states: Vec<&str> = platforms.values().map(status_id).collect();
+    let accounts = overview["accounts"].as_array().map(|a| a.len()).unwrap_or(states.len()) + keys.len();
+    states.extend(keys.iter().filter_map(|k| key_status(k).map(|s| -> &str { s })));
     if accounts == 0 {
         return (TrayState::Good, say(language, "还没有添加 AI 账号", "No AI accounts yet"));
+    }
+    if states.is_empty() {
+        // Added, but Hive has not said how any of them is yet.
+        return (TrayState::Good, if language == "en" { format!("{accounts} syncing") } else { format!("{accounts} 个正在同步") });
     }
     let count = |test: fn(&str) -> bool| states.iter().filter(|s| test(s)).count();
     let attention = count(needs_person);
@@ -158,6 +220,37 @@ mod tests {
 
     fn paired(accounts: usize) -> Value {
         json!({"binding": "paired", "connection": "connected", "accounts": vec![json!({}); accounts]})
+    }
+
+    fn key(kind: &str, reasons: &[&str], ready: bool) -> Value {
+        json!({"id": "acc_k", "kind": kind, "last4": "x7Qa", "supply": {"key_fingerprint": "ab12", "reasons": reasons, "ready": ready}})
+    }
+
+    #[test]
+    fn a_key_reads_as_the_window_shows_it() {
+        assert_eq!(key_status(&key("openai_api", &[], true)), Some("ready"));
+        assert_eq!(key_status(&key("openai_api", &["api_key_invalid", "manually_paused"], false)), Some("invalid"));
+        assert_eq!(key_status(&key("openai_api", &["api_key_out_of_credit"], false)), Some("credit"));
+        assert_eq!(key_status(&key("openai_api", &["manually_paused"], false)), Some("paused"));
+        assert_eq!(key_status(&key("openai_api", &["api_key_not_registered"], false)), Some("syncing"));
+        assert_eq!(key_status(&key("openai_api", &["rate_limited"], false)), Some("throttled"));
+        assert_eq!(key_status(&key("zhipu_coding", &["rate_limited"], false)), Some("exhausted"));
+        assert_eq!(key_status(&key("openai_api", &["api_key_no_models"], false)), Some("nomodels"));
+        assert_eq!(key_status(&json!({"kind": "openai_api"})), None, "Hive not asked");
+        assert_eq!(key_status(&json!({"kind": "openai_api", "problem": {"code": "BEE-CONFIG-OPENAI-API-KEY"}})), Some("unreadable"));
+    }
+
+    #[test]
+    fn keys_count_with_the_accounts() {
+        let keys = |k: Vec<Value>| summarise_with_keys(ServiceState::Running, Some(&paired(0)), &platforms(&[]), &k, "zh");
+        assert_eq!(keys(vec![key("openai_api", &[], true)]), (TrayState::Good, "1 个账号共享中".into()));
+        assert_eq!(keys(vec![key("openai_api", &[], true), key("zhipu_api", &["api_key_invalid"], false)]).0, TrayState::Attention);
+        assert_eq!(keys(vec![key("openai_api", &["manually_paused"], false)]).0, TrayState::Paused);
+        // Listed, though Hive has not said how it is yet.
+        assert_eq!(keys(vec![json!({"kind": "openai_api"})]).1, "1 个正在同步");
+        assert_eq!(keys(vec![]).1, "还没有添加 AI 账号");
+        let both = summarise_with_keys(ServiceState::Running, Some(&paired(1)), &platforms(&["ready"]), &[key("openai_api", &[], true)], "en");
+        assert_eq!(both, (TrayState::Good, "2 sharing".into()));
     }
 
     #[test]

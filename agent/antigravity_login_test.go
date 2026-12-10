@@ -52,7 +52,7 @@ func newAntigravityLogin(t *testing.T) *antigravityLoginFixture {
 			return 200, `{"id":"` + antigravityTestUser + `","email":"provider@example.test","verified_email":true}`
 		},
 		googleProd + "loadCodeAssist": func(r *http.Request, body string) (int, string) {
-			if r.Header.Get("Authorization") != "Bearer "+antigravityTestAccess || r.Header.Get("Content-Type") != "application/json" || r.Header.Get("User-Agent") != beewire.AntigravityUserAgent(beewire.AntigravityClientVersion) {
+			if r.Header.Get("Authorization") != "Bearer "+antigravityTestAccess || r.Header.Get("Content-Type") != "application/json" || r.Header.Get("User-Agent") != beewire.AntigravityUserAgent("", "") {
 				t.Error("loadCodeAssist headers", r.Header)
 			}
 			if body != `{"metadata":{"ideType":"ANTIGRAVITY"}}` {

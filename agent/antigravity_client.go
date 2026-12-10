@@ -91,7 +91,9 @@ func (c antigravityCall) post(ctx context.Context, transport http.RoundTripper, 
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", beewire.AntigravityUserAgent(beewire.AntigravityClientVersion))
+	// The account is used as the agy on this machine, as Hive uses it.
+	agy := installedAgy(ctx)
+	req.Header.Set("User-Agent", beewire.AntigravityUserAgent(agy.version, agy.build))
 	res, err := antigravityHTTP(transport, c.timeout).Do(req)
 	if err != nil {
 		return &antigravityFailure{call: c.name, detail: safeText(capabilityTransportFailure(err), token)}

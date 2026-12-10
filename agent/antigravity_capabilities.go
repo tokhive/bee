@@ -36,8 +36,14 @@ type antigravityCapabilitySource struct {
 	// reported is the one Google names, which a sign-in stored before a
 	// change of subscription does not show until its next refresh.
 	metadataStored string
-	cooldown       cooldownStore
-	restored       bool
+	// metadataAgy is the agy release the metadata was listed and reported
+	// as. Google lists models by the client's release, and Hive sends the
+	// account's requests as the release reported with the metadata, so a
+	// change of the agy on this machine reads the metadata again, as a new
+	// Codex or Claude Code release does.
+	metadataAgy agyRelease
+	cooldown    cooldownStore
+	restored    bool
 	// failure is why the last observation came out unknown, empty when it
 	// did not; logged is the failure the operator was last told about.
 	failure, logged string
@@ -89,7 +95,7 @@ func (s *antigravityCapabilitySource) observe(ctx context.Context, credential an
 	fingerprint := credential.fingerprint()
 	if s.fingerprint != fingerprint {
 		s.fingerprint, s.retryAt, s.cached, s.cachedAt = fingerprint, time.Time{}, beewire.Capabilities{}, time.Time{}
-		s.metadataModels, s.metadataPlan, s.metadataStored, s.metadataAt, s.restored = nil, "", "", time.Time{}, false
+		s.metadataModels, s.metadataPlan, s.metadataStored, s.metadataAt, s.metadataAgy, s.restored = nil, "", "", time.Time{}, agyRelease{}, false
 	}
 	// A cooldown this account was already serving is adopted once, so a
 	// restart does not hand the endpoint a query it asked not to receive.
@@ -106,7 +112,11 @@ func (s *antigravityCapabilitySource) observe(ctx context.Context, credential an
 	if now.Before(s.retryAt) {
 		return limited()
 	}
-	if s.reusable(now) && s.metadataStored == credential.Plan {
+	// Bee's own calls for the account go as the agy on this machine, when
+	// there is one, and Hive's are sent as the release reported here, so the
+	// two stay one client.
+	agy := installedAgy(ctx)
+	if s.reusable(now) && s.metadataStored == credential.Plan && s.metadataAgy == agy {
 		result := s.cached
 		result.Sequence, result.ObservedAt = sequence, now
 		result.Models = append([]string(nil), s.cached.Models...)
@@ -155,7 +165,7 @@ func (s *antigravityCapabilitySource) observe(ctx context.Context, credential an
 	// plan decides which; it is asked for where the stored plan is served,
 	// which is the same endpoint unless the subscription has just changed.
 	plan, models, levels, spent, enums, body := s.metadataPlan, s.metadataModels, s.metadataLevels, s.metadataSpent, s.metadataEnums, map[string]string{"project": credential.ProjectID}
-	metadataFresh := s.metadataAt.IsZero() || s.metadataStored != credential.Plan || !now.Before(s.metadataAt.Add(capabilityMetadataTTL))
+	metadataFresh := s.metadataAt.IsZero() || s.metadataStored != credential.Plan || s.metadataAgy != agy || !now.Before(s.metadataAt.Add(capabilityMetadataTTL))
 	if metadataFresh {
 		account, err := antigravityLoad(credential.AccessToken, antigravityOn(ctx, transport, credential.base(), credential.AccessToken))
 		if err != nil {
@@ -191,6 +201,11 @@ func (s *antigravityCapabilitySource) observe(ctx context.Context, credential an
 	result.Status, result.Plan, result.Windows = "ready", plan, windows
 	result.Models, result.ThinkingLevels = antigravityAvailable(models, levels, spent, now)
 	result.ModelEnums = antigravityEnumsOf(enums, result.Models)
+	// Without an agy here, Hive sends the account's requests as the release
+	// it was built with.
+	if agy.version != "" {
+		result.ClientVersion, result.ClientBuild = agy.version, agy.build
+	}
 	result.MetadataObservedAt = s.metadataAt
 	if metadataFresh {
 		result.MetadataObservedAt = now
@@ -200,7 +215,7 @@ func (s *antigravityCapabilitySource) observe(ctx context.Context, credential an
 	}
 	if metadataFresh {
 		s.metadataModels, s.metadataPlan, s.metadataStored, s.metadataAt = models, plan, credential.Plan, now
-		s.metadataLevels, s.metadataSpent, s.metadataEnums = levels, spent, enums
+		s.metadataLevels, s.metadataSpent, s.metadataEnums, s.metadataAgy = levels, spent, enums, agy
 	}
 	s.cached, s.cachedAt = result, now
 	return result

@@ -122,8 +122,9 @@ const antigravityTestModels = `{"models":{
 func antigravityCapabilityGoogle(t *testing.T, base string) *googleFake {
 	t.Helper()
 	check := func(r *http.Request, body string, wantBody string) {
+		agy := installedAgy(r.Context())
 		if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer "+antigravityTestAccess || r.Header.Get("Content-Type") != "application/json" ||
-			r.Header.Get("User-Agent") != beewire.AntigravityUserAgent(beewire.AntigravityClientVersion) {
+			r.Header.Get("User-Agent") != beewire.AntigravityUserAgent(agy.version, agy.build) {
 			t.Errorf("%s headers %v", r.URL.Path, r.Header)
 		}
 		if wantBody != "" && body != wantBody {
@@ -194,6 +195,38 @@ func TestAntigravityCapabilitiesReportModelsPlanAndWindows(t *testing.T) {
 		t.Fatal(err, out.String())
 	}
 	assertNoAntigravitySecrets(t, out.String())
+}
+
+// A change of the agy on this machine reads the metadata again, within the
+// time it would otherwise be kept: Google lists models by the client's
+// release, and Hive sends the account's requests as the release reported with
+// them. That includes an agy read only after a first report went without one.
+func TestAntigravityCapabilitiesReadTheMetadataAgainForANewAgy(t *testing.T) {
+	current := agyRelease{}
+	installedAgy = func(context.Context) agyRelease { return current }
+	t.Cleanup(func() { installedAgy = func(context.Context) agyRelease { return agyRelease{} } })
+	credential := antigravitySample(time.Now().Add(time.Hour))
+	google := antigravityCapabilityGoogle(t, googleDaily)
+	var source antigravityCapabilitySource
+	first := source.observe(context.Background(), credential, 1, google)
+	if first.Status != "ready" || first.ClientVersion != "" || len(google.calls) != 3 {
+		t.Fatalf("first observation %+v, queries %v", first, google.calls)
+	}
+	for i, release := range []agyRelease{{"1.5.27", "1039158183"}, {"1.5.28", "1040000001"}} {
+		current = release
+		source.metadataAt = source.metadataAt.Add(-time.Minute)
+		stale := source.metadataAt
+		calls := len(google.calls)
+		snapshot := source.observe(context.Background(), credential, int64(2+2*i), google)
+		if snapshot.Status != "ready" || snapshot.ClientVersion != release.version || snapshot.ClientBuild != release.build || !snapshot.MetadataObservedAt.After(stale) ||
+			len(google.calls) != calls+3 || google.count(googleDaily+"fetchAvailableModels") != 2+i {
+			t.Fatalf("agy %+v: snapshot %+v, queries %v", release, snapshot, google.calls[calls:])
+		}
+		// The same agy again reuses what was read.
+		if again := source.observe(context.Background(), credential, int64(3+2*i), google); again.ClientVersion != release.version || len(google.calls) != calls+3 {
+			t.Fatalf("agy %+v unchanged: %+v, queries %v", release, again, google.calls[calls:])
+		}
+	}
 }
 
 func TestAntigravityCapabilitiesUseTheEndpointOfThePlan(t *testing.T) {

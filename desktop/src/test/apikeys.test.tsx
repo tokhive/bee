@@ -117,6 +117,17 @@ describe("API keys", () => {
     expect(screen.getByLabelText("Key")).toHaveValue("bad-key");
   });
 
+  it("a second OpenAI key keeps the selection and names the models it leaves out", async () => {
+    await show([company], (method, path) => {
+      if (method === "POST" && path === "/v1/api-keys") return { ...company, id: "acc_more", name: "", last4: "Zz99", supply: undefined, unselected_models: ["o5"] };
+    });
+    const dialog = await openAdd();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^OpenAI API/ }));
+    await userEvent.type(screen.getByLabelText("Key"), "sk-more-Zz99");
+    await userEvent.click(screen.getByRole("button", { name: "验证并开始共享" }));
+    expect(await screen.findByText("已添加 OpenAI API ·Zz99，正在同步。它还能调用 1 个没选的模型，需要的话在“选择模型”里加上")).toBeInTheDocument();
+  });
+
   it("an unreachable provider offers the network settings", async () => {
     await show([], (method, path) => {
       if (method === "POST" && path === "/v1/api-keys") refuse(502, "api_key_unreachable");

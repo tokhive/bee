@@ -229,6 +229,8 @@ export type ApiKey = {
   supply?: OfficialSupply;
   /** Why Bee cannot read the key's file. */
   problem?: Problem;
+  /** In the answer to adding an OpenAI API key: the models it reaches that the shared selection leaves out. */
+  unselected_models?: string[];
 };
 
 /** What a key's model listing showed: POST /v1/api-keys/check. */

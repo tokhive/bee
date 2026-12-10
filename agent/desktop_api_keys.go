@@ -74,7 +74,10 @@ type apiKeyView struct {
 	// Supply is what Hive says of the key, absent while it cannot be asked.
 	Supply  *beewire.OfficialAPISupply `json:"supply,omitempty"`
 	Problem *controlProblem            `json:"problem,omitempty"`
-	file    string
+	// UnselectedModels, in the answer to adding an OpenAI API key, are
+	// the models it reaches that the selection the keys share leaves out.
+	UnselectedModels []string `json:"unselected_models,omitempty"`
+	file             string
 }
 
 type apiKeyRequest struct {
@@ -392,12 +395,16 @@ func (r *desktopRunner) addAPIKey(ctx context.Context, request apiKeyRequest) (a
 		undo()
 		return apiKeyView{}, err
 	}
+	var unselected []string
 	if request.Kind == "openai_api" && exists {
+		// The keys share the person's selection, which may leave out a
+		// model on purpose: the new key's other models are only named, for
+		// the person to add through Choose models.
 		entry.KeyFiles = append(slices.Clone(entry.files()), file)
 		entry.KeyFile = ""
 		for _, model := range checked.Models {
-			if !slices.Contains(entry.Models, model) && len(entry.Models) < 512 {
-				entry.Models = append(entry.Models, model)
+			if !slices.Contains(entry.Models, model) {
+				unselected = append(unselected, model)
 			}
 		}
 	} else if request.Kind == "openai_api" {
@@ -422,7 +429,7 @@ func (r *desktopRunner) addAPIKey(ctx context.Context, request apiKeyRequest) (a
 	slog.Info("API key added", "module", "accounts", "platform", request.Kind, "fingerprint", record.Fingerprint[:12])
 	r.status.publish(controlEvent{Name: "api_keys", Data: map[string]string{"added": record.ID}})
 	added := record.AddedAt
-	return apiKeyView{ID: record.ID, Kind: record.Kind, Name: record.Name, Last4: record.Last4, KeyFingerprint: record.Fingerprint, Managed: apiKeyManagedDesktop, AddedAt: &added, Models: entry.Models}, nil
+	return apiKeyView{ID: record.ID, Kind: record.Kind, Name: record.Name, Last4: record.Last4, KeyFingerprint: record.Fingerprint, Managed: apiKeyManagedDesktop, AddedAt: &added, Models: entry.Models, UnselectedModels: unselected}, nil
 }
 
 // writeKeyEntry sets kind's entry in the egress configuration, or with nil

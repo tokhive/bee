@@ -84,7 +84,9 @@ export function KeyStep({ kind, steps, replacing, onBack }: { kind: ApiKind; ste
         : await shell.request<ApiKey>("POST", "/v1/api-keys", { kind, key: key.trim(), ...(name.trim() ? { name: name.trim() } : {}) });
       const label = k.label(added?.name || names.name, added?.last4);
       await reloadKeys();
-      toast(replacing ? k.replaced(label) : k.added(label));
+      // The keys share the person's selection, which a new key does not change.
+      const unselected = added?.unselected_models?.length ?? 0;
+      toast(replacing ? k.replaced(label) : unselected ? k.addedUnselected(label, unselected) : k.added(label));
       go(onboarding ? { name: "done" } : { name: "accounts" });
     } catch (err) {
       const e = toBeeError(err);

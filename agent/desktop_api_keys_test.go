@@ -124,7 +124,7 @@ func newKeysRunner(t *testing.T) (*desktopRunner, *appKeysHive) {
 	return r, hive
 }
 
-func TestAddOpenAIAPIKeysSharesThemAndTheirModels(t *testing.T) {
+func TestAddOpenAIAPIKeysSharesThemAndTheirSelection(t *testing.T) {
 	r, _ := newKeysRunner(t)
 	ctx := context.Background()
 	first, err := r.addAPIKey(ctx, apiKeyRequest{Kind: "openai_api", Key: "  good-key-one-AAAA\n", Name: "Company"})
@@ -134,8 +134,17 @@ func TestAddOpenAIAPIKeysSharesThemAndTheirModels(t *testing.T) {
 	if first.Last4 != "AAAA" || first.Name != "Company" || first.Managed != apiKeyManagedDesktop || first.KeyFingerprint != fingerprint("good-key-one-AAAA") {
 		t.Fatalf("first = %+v", first)
 	}
-	if _, err := r.addAPIKey(ctx, apiKeyRequest{Kind: "openai_api", Key: "good-more-BBBB"}); err != nil {
+	// The person stops sharing one model; a second key keeps that choice
+	// and only names the models it would add.
+	if err := r.selectAPIKeyModels(ctx, "openai_api", []string{"gpt-6"}); err != nil {
 		t.Fatal(err)
+	}
+	second, err := r.addAPIKey(ctx, apiKeyRequest{Kind: "openai_api", Key: "good-more-BBBB"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(second.Models, []string{"gpt-6"}) || !slices.Equal(second.UnselectedModels, []string{"o5"}) {
+		t.Fatalf("second = models %v, unselected %v", second.Models, second.UnselectedModels)
 	}
 	fields := egressFields(t, r)
 	entry := fields["openai_api"].(map[string]any)
@@ -143,7 +152,7 @@ func TestAddOpenAIAPIKeysSharesThemAndTheirModels(t *testing.T) {
 	if len(files) != 2 || entry["key_file"] != nil {
 		t.Fatalf("openai_api = %v", entry)
 	}
-	if got := entry["models"]; !slices.Equal(anyStrings(got), []string{"gpt-6", "gpt-6-mini", "o5"}) {
+	if got := entry["models"]; !slices.Equal(anyStrings(got), []string{"gpt-6"}) {
 		t.Fatalf("shared models = %v", got)
 	}
 	if !slices.Contains(anyStrings(fields["targets"]), "api.openai.com:443") {

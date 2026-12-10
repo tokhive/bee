@@ -26,6 +26,8 @@ type apiKey struct {
 	Models         []string                   `json:"models"`
 	Supply         *beewire.OfficialAPISupply `json:"supply,omitempty"`
 	Problem        *problem                   `json:"problem,omitempty"`
+	// UnselectedModels is only in the answer to adding an OpenAI API key.
+	UnselectedModels []string `json:"unselected_models,omitempty"`
 }
 
 // keyListings are the models each kind's listing shows in the mock.
@@ -193,17 +195,14 @@ func (m *mock) apiKeyRoutes(mux *http.ServeMux) {
 		key := strings.TrimSpace(input.Key)
 		added := time.Now().UTC()
 		record := apiKey{ID: fmt.Sprintf("acc_key%d", time.Now().UnixNano()), Kind: input.Kind, Name: strings.TrimSpace(input.Name), Last4: last4(key), KeyFingerprint: keyPrint(key), Managed: "desktop", AddedAt: &added, Models: models}
-		if input.Kind == "openai_api" {
-			// The OpenAI API keys share their models: they grow by the new
-			// key's listing.
-			for i := range m.w.apiKeys {
-				if m.w.apiKeys[i].Kind == "openai_api" {
-					for _, model := range models {
-						if !slices.Contains(m.w.apiKeys[i].Models, model) {
-							m.w.apiKeys[i].Models = append(m.w.apiKeys[i].Models, model)
-						}
-					}
-					record.Models = m.w.apiKeys[i].Models
+		var unselected []string
+		if i := slices.IndexFunc(m.w.apiKeys, func(k apiKey) bool { return k.Kind == "openai_api" }); input.Kind == "openai_api" && i >= 0 {
+			// The OpenAI API keys share the person's selection, which a
+			// new key does not change: its other models are only named.
+			record.Models = m.w.apiKeys[i].Models
+			for _, model := range models {
+				if !slices.Contains(record.Models, model) {
+					unselected = append(unselected, model)
 				}
 			}
 		}
@@ -226,6 +225,7 @@ func (m *mock) apiKeyRoutes(mux *http.ServeMux) {
 			m.publish("api_keys")
 		}()
 		m.publish("api_keys")
+		record.UnselectedModels = unselected
 		writeJSON(w, 201, record)
 	})
 	mux.HandleFunc("PATCH /v1/api-keys/{id}", func(w http.ResponseWriter, r *http.Request) {

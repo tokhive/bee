@@ -620,6 +620,7 @@ const zh = {
     checking: "正在验证…",
     checkNote: "验证只读取厂商的模型列表，不调用模型，不产生费用。Key 只保存在这台电脑上，之后只显示末 4 位。",
     added: (label: string) => `已添加 ${label}，正在同步`,
+    addedUnselected: (label: string, count: number) => `已添加 ${label}，正在同步。它还能调用 ${count} 个没选的模型，需要的话在“选择模型”里加上`,
     replaced: (label: string) => `已更换为 ${label}`,
     errors: {
       api_key_malformed: "这不像一把 Key：只粘贴 Key 本身，不要带空格或换行。",
@@ -1330,6 +1331,7 @@ const en: Messages = {
     checking: "Checking…",
     checkNote: "The check only reads the provider's model list: no model is called and nothing is charged. The key stays on this computer and only its last 4 characters are shown.",
     added: (label: string) => `Added ${label}, syncing`,
+    addedUnselected: (label: string, count: number) => `Added ${label}, syncing. It can also call ${count} ${count === 1 ? "model" : "models"} you have not selected; add ${count === 1 ? "it" : "them"} in Choose models if you want`,
     replaced: (label: string) => `Replaced with ${label}`,
     errors: {
       api_key_malformed: "This does not look like a key: paste only the key, with no spaces or line breaks.",

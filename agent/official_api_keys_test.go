@@ -234,3 +234,25 @@ func TestOpenAIAPIKeyFilesRules(t *testing.T) {
 		t.Fatalf("setup kept %+v", kept)
 	}
 }
+
+// A key replaced in its file is reported without models before the new key
+// registers, so Hive, which may hold both, stops sending it work at once.
+func TestOpenAIAPIReplacedKeyStopsAtOnce(t *testing.T) {
+	hive, state, upstream := keysFixture(t, 32)
+	cfg := openaiKeysConfig(t, upstream, "sk-platform-a", "sk-platform-b")
+	var out strings.Builder
+	if err := cfg.synchronizeOpenAIAPI(context.Background(), state, "lease-1", &out, false); err != nil {
+		t.Fatal(err)
+	}
+	replaced := cfg.openaiAPIKeys()[0].KeyFile
+	if err := os.WriteFile(replaced, []byte("sk-platform-c"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hive.reported = nil
+	if err := cfg.synchronizeOpenAIAPI(context.Background(), state, "lease-1", &out, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(hive.reported) < 2 || hive.reported[0] != fingerprint("sk-platform-a") || hive.reported[1] != fingerprint("sk-platform-c") {
+		t.Fatalf("reported %v", hive.reported)
+	}
+}

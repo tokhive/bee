@@ -481,6 +481,12 @@ func (s *officialAPISource) sync(ctx context.Context, state localState, lease st
 	if !(force || s.registeredLease != lease || s.registeredKey != print || time.Since(s.reportedAt) >= 10*time.Second) {
 		return true, nil
 	}
+	// An OpenAI API key replaced in its file stops taking work at once:
+	// Hive holds a Provider's OpenAI keys side by side, so it keeps the old
+	// key beside the new one rather than replacing it, as it does other keys.
+	if p == &openaiAPI && s.registeredKey != "" && s.registeredKey != print {
+		_ = callState(ctx, httpClient(), state, p.statusPath, "POST", beewire.OfficialAPIStatus{Lease: lease, KeyFingerprint: s.registeredKey, Models: []string{}}, nil)
+	}
 	inbox, err := fetchInboxKey(ctx, state, inboxKeyID)
 	if err != nil {
 		return false, err

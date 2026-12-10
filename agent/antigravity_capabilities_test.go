@@ -110,12 +110,13 @@ const antigravityTestModels = `{"models":{
  "gemini-4-argon-low":{"quotaInfo":{"remainingFraction":0.4}},
  "gemini-4-carbon":{"quotaInfo":{"remainingFraction":0.4}},
  "gemini-3.8-flash-tiered":{},
- "gemini-3.1-flash-image":{"supportsImages":true},
- "gemini-2.5-flash-image-preview":{},
+ "gemini-3.1-flash-image":{"supportsImages":true,"model":"MODEL_PLACEHOLDER_M21","quotaInfo":{"remainingFraction":0.4}},
+ "gemini-nano-banana-3":{"model":"MODEL_PLACEHOLDER_M470","quotaInfo":{"remainingFraction":0.4}},
  "claude-sonnet-4-5":{"quotaInfo":{"remainingFraction":1}},
  "gpt-oss-120b-medium":{},
  "tab_flash_lite_preview":{},
  "gemini-bad model":{}},
+ "imageGenerationModelIds":["gemini-nano-banana-3","gemini-3.1-flash-image"],
  "deprecatedModelIds":{"gemini-3-pro-high":{"newModelId":"gemini-pro-agent"}}}`
 
 func antigravityCapabilityGoogle(t *testing.T, base string) *googleFake {
@@ -154,8 +155,13 @@ func TestAntigravityCapabilitiesReportModelsPlanAndWindows(t *testing.T) {
 	if snapshot.Status != "ready" || source.failure != "" || source.problem != nil {
 		t.Fatal(snapshot.Status, source.failure, source.problem)
 	}
-	if want := []string{"claude-sonnet-4-5", "gemini-3.8-flash-tiered", "gemini-4-argon-high", "gemini-4-argon-low", "gemini-4-carbon"}; !slices.Equal(snapshot.Models, want) {
+	// The image generation models the listing names are reported beside the
+	// text models, each with its enum.
+	if want := []string{"claude-sonnet-4-5", "gemini-3.1-flash-image", "gemini-3.8-flash-tiered", "gemini-4-argon-high", "gemini-4-argon-low", "gemini-4-carbon", "gemini-nano-banana-3"}; !slices.Equal(snapshot.Models, want) {
 		t.Fatalf("models %v, want %v", snapshot.Models, want)
+	}
+	if snapshot.ModelEnums["gemini-3.1-flash-image"] != "MODEL_PLACEHOLDER_M21" || snapshot.ModelEnums["gemini-nano-banana-3"] != "MODEL_PLACEHOLDER_M470" {
+		t.Fatalf("image model enums %v", snapshot.ModelEnums)
 	}
 	if snapshot.Plan != "pro" || snapshot.ClientVersion != "" || snapshot.Sequence != 7 || snapshot.Credits != nil || len(snapshot.Windows) != 4 ||
 		snapshot.Windows[0].Seconds != 18000 || *snapshot.Windows[0].UsedPercent != 60 || snapshot.Windows[1].Seconds != 604800 || *snapshot.Windows[1].UsedPercent != 25 {
@@ -163,6 +169,11 @@ func TestAntigravityCapabilitiesReportModelsPlanAndWindows(t *testing.T) {
 	}
 	if !snapshot.ValidFor(beewire.GooglePlatform, time.Now()) || snapshot.ReasonFor(beewire.GooglePlatform, time.Now(), "gemini-4-argon") != "" || snapshot.ReasonFor(beewire.GooglePlatform, time.Now(), "gemini-4-neon") != beewire.ReasonModelUnavailable {
 		t.Fatal("Hive would not take the report, or not find a catalog model in it")
+	}
+	for _, image := range []string{"gemini-3.1-flash-image", "gemini-nano-banana-3"} {
+		if reason := snapshot.ReasonFor(beewire.GooglePlatform, time.Now(), image); reason != "" {
+			t.Fatalf("Hive would not find %s in the report: %s", image, reason)
+		}
 	}
 	if len(google.calls) != 3 {
 		t.Fatalf("queries %v", google.calls)
@@ -400,7 +411,8 @@ func TestAntigravityRuntimeReportsCapabilitiesToHive(t *testing.T) {
 	if err := sources[0].synchronize(context.Background(), hive.state(), "lease", &output, true); err != nil {
 		t.Fatal(err)
 	}
-	if len(reports) != 1 || reports[0].Status != "ready" || reports[0].Plan != "pro" || len(reports[0].Models) != 5 || len(reports[0].Windows) != 4 || reports[0].ClientVersion != "" || reports[0].ReuseMetadata ||
+	if len(reports) != 1 || reports[0].Status != "ready" || reports[0].Plan != "pro" || len(reports[0].Models) != 7 || len(reports[0].Windows) != 4 || reports[0].ClientVersion != "" || reports[0].ReuseMetadata ||
+		!slices.Contains(reports[0].Models, "gemini-3.1-flash-image") || !slices.Contains(reports[0].Models, "gemini-nano-banana-3") ||
 		reports[0].AccountFingerprint != credential.fingerprint() || reports[0].CredentialRevision != antigravityDigest(credential.AccessToken) || !reports[0].ValidFor(beewire.GooglePlatform, time.Now()) {
 		t.Fatalf("reports %+v", reports)
 	}
@@ -420,19 +432,54 @@ func TestAntigravityRuntimeReportsCapabilitiesToHive(t *testing.T) {
 	assertNoAntigravitySecrets(t, output.String())
 }
 
-func TestAntigravityModelsAreTheGeminiAndClaudeTextModels(t *testing.T) {
-	listed := map[string]json.RawMessage{"gemini-pro-agent": nil, "gemini-2.5-flash": nil, "gemini-3-pro-image": nil, "Gemini-upper": nil, "gemini-": nil, "claude-opus-4-5": nil, "models/gemini-2.5-pro": nil, "gpt-oss-120b-medium": nil, "tab_flash_lite_preview": nil}
-	if got := antigravityModels(listed); !slices.Equal(got, []string{"claude-opus-4-5", "gemini-", "gemini-2.5-flash", "gemini-pro-agent"}) {
+func TestAntigravityModelsAreTheGeminiClaudeAndImageModels(t *testing.T) {
+	listed := map[string]json.RawMessage{"gemini-pro-agent": nil, "gemini-2.5-flash": nil, "Gemini-upper": nil, "gemini-": nil, "claude-opus-4-5": nil, "models/gemini-2.5-pro": nil, "gpt-oss-120b-medium": nil, "tab_flash_lite_preview": nil}
+	if got := antigravityModels(listed, nil); !slices.Equal(got, []string{"claude-opus-4-5", "gemini-", "gemini-2.5-flash", "gemini-pro-agent"}) {
+		t.Fatal(got)
+	}
+	// An image generation model is one the listing names, whatever it is
+	// called: gemini-nano-banana-3 and nano-banana-4 have no "image" in them.
+	// A model the listing does not name is not made one by "image" in its
+	// name, and is reported as the Gemini model it is. A name the listing
+	// has no model for, or one that is no model ID, is not reported.
+	listed = map[string]json.RawMessage{"gemini-4-carbon": nil, "gemini-3.1-flash-image": nil, "gemini-nano-banana-3": nil, "nano-banana-4": nil, "gemini-4-image-reader": nil, "models/imagen-9": nil, "gpt-oss-120b-medium": nil}
+	images := []string{"gemini-nano-banana-3", "gemini-3.1-flash-image", "nano-banana-4", "models/imagen-9", "imagen-unlisted"}
+	if got := antigravityModels(listed, images); !slices.Equal(got, []string{"gemini-3.1-flash-image", "gemini-4-carbon", "gemini-4-image-reader", "gemini-nano-banana-3", "nano-banana-4"}) {
+		t.Fatal(got)
+	}
+	// Without the listing's word only the name's prefix is left to go by.
+	if got := antigravityModels(listed, nil); !slices.Equal(got, []string{"gemini-3.1-flash-image", "gemini-4-carbon", "gemini-4-image-reader", "gemini-nano-banana-3"}) {
 		t.Fatal(got)
 	}
 	for i := range 200 {
 		listed[fmt.Sprintf("gemini-synthetic-%03d", i)] = nil
 	}
-	got := antigravityModels(listed)
+	got := antigravityModels(listed, images)
 	if len(got) != 128 || !slices.IsSorted(got) || !beewire.ValidModelIDs(got) {
 		t.Fatal("the listing is not bounded to what a report may carry", len(got))
 	}
-	if got := antigravityModels(map[string]json.RawMessage{}); got == nil || len(got) != 0 {
+	if got := antigravityModels(map[string]json.RawMessage{}, images); got == nil || len(got) != 0 {
 		t.Fatal("an empty listing", got)
+	}
+}
+
+func TestAntigravityImageModelsAreTheOnesTheListingNames(t *testing.T) {
+	if got := antigravityImageModels(json.RawMessage(`["gemini-nano-banana-3","gemini-3.1-flash-image"]`)); !slices.Equal(got, []string{"gemini-nano-banana-3", "gemini-3.1-flash-image"}) {
+		t.Fatal(got)
+	}
+	// A listing without the field, or with one that is not a list of names,
+	// names no image model.
+	for _, raw := range []string{``, `null`, `[]`, `{}`, `"gemini-nano-banana-3"`, `["gemini-nano-banana-3",3]`, `[`} {
+		if got := antigravityImageModels(json.RawMessage(raw)); len(got) != 0 {
+			t.Fatalf("%q named %v", raw, got)
+		}
+	}
+	// Such a field does not cost the account the rest of its report.
+	google := antigravityCapabilityGoogle(t, googleDaily)
+	google.answer[googleDaily+"fetchAvailableModels"] = googleAnswer(200, `{"models":{"gemini-4-carbon":{},"nano-banana-4":{},"gemini-3.1-flash-image":{}},"imageGenerationModelIds":{"nano-banana-4":true}}`)
+	var source antigravityCapabilitySource
+	snapshot := source.observe(context.Background(), antigravitySample(time.Now().Add(time.Hour)), 1, google)
+	if snapshot.Status != "ready" || !slices.Equal(snapshot.Models, []string{"gemini-3.1-flash-image", "gemini-4-carbon"}) {
+		t.Fatalf("status=%s failure=%q models=%v", snapshot.Status, source.failure, snapshot.Models)
 	}
 }

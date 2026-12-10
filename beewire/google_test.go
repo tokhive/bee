@@ -219,3 +219,53 @@ func TestGoogleClaudeWindowsStopOnlyTheClaudeModels(t *testing.T) {
 		t.Fatal("the Google Claude scope was accepted on a Claude account")
 	}
 }
+
+// A Google account reports the image generation models its listing names
+// beside its text models. They are no thinking level of another model, sit
+// under the Gemini group's windows, and are found by their own names.
+func TestGoogleCapabilitiesCarryImageModels(t *testing.T) {
+	now := time.Now()
+	used, exhausted := 20, 100
+	window := func(scope string, seconds int, percent *int) QuotaWindow {
+		return QuotaWindow{Scope: scope, Seconds: seconds, UsedPercent: percent, ResetAt: now.Add(time.Hour)}
+	}
+	images := []string{"gemini-3.1-flash-image", "gemini-nano-banana-3"}
+	c := Capabilities{
+		Sequence: 1, ObservedAt: now, Status: "ready", Plan: "pro",
+		Models:         []string{"claude-opus-5-5-high", "gemini-3.1-flash-image", "gemini-3.1-flash-lite", "gemini-4-neon-high", "gemini-4-neon-low", "gemini-nano-banana-3"},
+		ThinkingLevels: map[string][]string{"gemini-4-neon": {"low", "high"}, "claude-opus-5-5": {"high"}},
+		ModelEnums:     map[string]string{"gemini-3.1-flash-image": "MODEL_PLACEHOLDER_M21", "gemini-nano-banana-3": "MODEL_PLACEHOLDER_M470"},
+		Windows:        []QuotaWindow{window("", 18000, &used), window("", 604800, &used), window(GoogleClaudeScope, 18000, &exhausted)},
+	}
+	if !c.ValidFor(GooglePlatform, now) || !ValidModelIDs(c.Models) {
+		t.Fatal("a report with image models was rejected")
+	}
+	// The suffixes Hive folds a per-level name by when a listing declares none.
+	known := []string{"-low", "-medium", "-high", "-xhigh", "-tiered", "-thinking"}
+	for _, image := range images {
+		// The Claude group's spent window does not stop an image model.
+		if reason := c.ReasonFor(GooglePlatform, now, image); reason != "" {
+			t.Errorf("%s: %s", image, reason)
+		}
+		for _, level := range []string{"", "low", "high", "xhigh"} {
+			if got := AntigravityModel(c.Models, c.ThinkingLevels, image, level); got != image {
+				t.Errorf("%s at %q is called as %q", image, level, got)
+			}
+		}
+		for _, levels := range []map[string][]string{c.ThinkingLevels, nil} {
+			if got := AntigravityBase(levels, known, image); got != image {
+				t.Errorf("%s folds into %q", image, got)
+			}
+		}
+	}
+	// A text model is not served by the image model that shares its stem.
+	if got := AntigravityModel(c.Models, c.ThinkingLevels, "gemini-3.1-flash", ""); got != "" {
+		t.Fatalf("gemini-3.1-flash is called as %q", got)
+	}
+	// Google shows no window for image generation: the Gemini group's stop
+	// an image model as they stop the group's text models.
+	c.Windows = []QuotaWindow{window("", 18000, &exhausted), window("", 604800, &used)}
+	if !c.ValidFor(GooglePlatform, now) || c.ReasonFor(GooglePlatform, now, "gemini-nano-banana-3") != ReasonQuotaExhausted {
+		t.Fatal("an image model was offered past the Gemini group's window")
+	}
+}

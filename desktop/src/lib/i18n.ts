@@ -653,6 +653,7 @@ const zh = {
       nomodels: "无可售模型",
       banned: "已停用",
       blocked: "无法接单",
+      unreadable: "读不到 Key 文件",
     } satisfies Record<KeyStatusId, string>,
     reason: {
       ready: "这把 Key 可以接收 TokHive 的请求。",
@@ -666,9 +667,11 @@ const zh = {
       nomodels: "这把 Key 能用的模型里，没有 TokHive 在售、而且已选择共享的。",
       banned: "TokHive 停用了这把 Key 的共享。",
       blocked: "这个版本的 Bee 还不认识 TokHive 给的原因，请更新 Bee。",
+      unreadable: "它暂时不接单。",
     } satisfies Record<KeyStatusId, string>,
     fix: {
       invalid: "点“更换 Key”换一把可用的。",
+      unreadable: "点“更换 Key”贴回同一把 Key 即可恢复，或者移除它。",
       credit: "充值后，在 TokHive 控制台的设备页对这把 Key 点“重试”。",
       nomodels: "在“选择模型”里多选几个，或换一把能调用更多模型的 Key。",
       banned: "联系 TokHive 客服，并提供 Key 编号。",
@@ -1364,6 +1367,7 @@ const en: Messages = {
       nomodels: "No models to sell",
       banned: "Suspended",
       blocked: "Cannot take work",
+      unreadable: "Key file unreadable",
     } satisfies Record<KeyStatusId, string>,
     reason: {
       ready: "This key takes requests from TokHive.",
@@ -1377,9 +1381,11 @@ const en: Messages = {
       nomodels: "None of the models the key reaches is both sold by TokHive and selected for sharing.",
       banned: "TokHive suspended sharing for this key.",
       blocked: "This version of Bee does not know the reason TokHive gave. Update Bee.",
+      unreadable: "It takes no work for now.",
     } satisfies Record<KeyStatusId, string>,
     fix: {
       invalid: "Use “Replace key” to put in one that works.",
+      unreadable: "Use “Replace key” and paste the same key to restore it, or remove it.",
       credit: "Top up, then use Retry for this key on the device page of the TokHive console.",
       nomodels: "Select more models, or use a key that reaches more of them.",
       banned: "Contact TokHive support with the key number.",

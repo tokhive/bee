@@ -204,7 +204,7 @@ export function keyKindOpen(keys: ApiKey[], kind: ApiKind): boolean {
 }
 
 /** A key's one status, from the reasons Hive gives for it. */
-export type KeyStatusId = "ready" | "syncing" | "paused" | "throttled" | "exhausted" | "offline" | "invalid" | "credit" | "nomodels" | "banned" | "blocked";
+export type KeyStatusId = "ready" | "syncing" | "paused" | "throttled" | "exhausted" | "offline" | "invalid" | "credit" | "nomodels" | "banned" | "blocked" | "unreadable";
 
 export type KeyStatus = { id: KeyStatusId; severity: Severity; until?: string; reasons: string[] };
 
@@ -220,11 +220,16 @@ const keySeverity: Record<KeyStatusId, Severity> = {
   nomodels: "error",
   banned: "error",
   blocked: "warning",
+  unreadable: "error",
 };
 
 /** A key's status, or null while a global issue hides it or Hive could not be asked. */
 export function keyStatus(key: ApiKey, snapshot: Snapshot | null): KeyStatus | null {
-  if (!snapshot || globalIssue(snapshot) || !key.supply) return null;
+  if (!snapshot || globalIssue(snapshot)) return null;
+  // A key whose file Bee cannot read takes no work, whatever Hive last
+  // said of it; the tray (key_status in state.rs) says the same.
+  if (key.problem) return { id: "unreadable", severity: keySeverity.unreadable, reasons: [] };
+  if (!key.supply) return null;
   const { reasons, key_fingerprint, ready, blocked_until } = key.supply;
   const has = (reason: string) => reasons.includes(reason);
   let id: KeyStatusId;

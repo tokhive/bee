@@ -34,6 +34,7 @@ func (m *managementMenu) accounts() error {
 		{"Codex checks", "Codex 检查", m.codexChecks},
 		{"Claude Code checks", "Claude Code 检查", m.claudeChecks},
 		{"Google (Antigravity) sign-in and checks", "Google (Antigravity) 登录与检查", m.antigravityChecks},
+		{"API keys (Zhipu / OpenAI)", "API Key（智谱 / OpenAI）", m.apiKeys},
 	})
 }
 func (m *managementMenu) printAccount(a beewire.PlatformAccount) {

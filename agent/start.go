@@ -43,6 +43,12 @@ Google (Antigravity) has no official sign-in on this machine to read, so Bee kee
   bee antigravity-login      sign in to the Google account to supply; Bee adds it to the
                              accounts it supplies (bee start offers it on a first run)
 
+Official API keys (Zhipu GLM, OpenAI API):
+  bee api-key list           the keys this device supplies and whether each takes work
+  bee api-key add --kind K   add a key: zhipu_api, zhipu_coding or openai_api
+  bee api-key models --kind K [--models ID,...]   show or choose the models to supply
+  bee api-key remove --id ID stop supplying a key and have Hive forget it
+
 More:
   bee supply-status --platform P       why Hive is or is not sending work to an account
   bee account-status [--platform P]    the account signed in here beside the one Hive knows,

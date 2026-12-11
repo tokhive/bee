@@ -1,7 +1,6 @@
 package bee
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -10,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"slices"
-	"strings"
 
 	"github.com/tokhive/bee/beewire"
 )
@@ -253,20 +251,5 @@ func heldFingerprint(confirmed, pending string) string {
 // confirmRemoval asks before an account is released. Without a terminal to
 // ask in, the caller must pass --yes.
 func confirmRemoval(out io.Writer) (bool, error) {
-	if file, ok := setupInput.(*os.File); ok {
-		if info, err := file.Stat(); err != nil || info.Mode()&os.ModeCharDevice == 0 {
-			return false, errors.New("no terminal to confirm in; pass --yes to remove the account")
-		}
-	}
-	fmt.Fprint(out, "Remove it? [y/N]: ")
-	answer, err := bufio.NewReader(io.LimitReader(setupInput, 256)).ReadString('\n')
-	if errors.Is(err, io.EOF) && strings.TrimSpace(answer) == "" {
-		// /dev/null and closed pipes pass as terminals but never answer.
-		return false, errors.New("no answer to confirm with; pass --yes to remove the account")
-	}
-	if err != nil && !errors.Is(err, io.EOF) {
-		return false, err
-	}
-	answer = strings.ToLower(strings.TrimSpace(answer))
-	return answer == "y" || answer == "yes", nil
+	return confirmAnswer(out, "Remove it? [y/N]: ", "pass --yes to remove the account")
 }

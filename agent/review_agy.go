@@ -140,10 +140,8 @@ func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.
 	if final.Usage != nil {
 		usage[task.Model] = final.Usage.review()
 	}
-	var findings struct {
-		Comments []beewire.AgentReviewComment `json:"comments"`
-	}
-	if final.Status != "SUCCESS" || len(final.Structured) == 0 || json.Unmarshal(final.Structured, &findings) != nil {
+	result, ok := reviewCompleted(task, usage, final.Structured)
+	if final.Status != "SUCCESS" || !ok {
 		message := "agy did not finish the review"
 		text := strings.TrimSpace(final.Error)
 		switch reason := agySandboxUnavailable(logFile); {
@@ -170,7 +168,7 @@ func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.
 		}
 		return reviewFailure(usage, message)
 	}
-	return beewire.AgentReviewResult{Outcome: beewire.AgentReviewCompleted, Usage: usage, Comments: findings.Comments}
+	return result
 }
 
 // agyEvent is a line of agy's stream-json output, as far as the Bee reads

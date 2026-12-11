@@ -20,6 +20,11 @@ import (
 // files that could instruct the agent, runs it read only, keeps the running
 // cost against the buyer's cap, and reports the findings and the tokens used.
 // The switch lives in Hive, apart from every platform's supply switch.
+//
+// The same switch takes the other kinds of task Hive hands out this way
+// (beewire.AgentTaskSecurity: the steps of a pull request's security scan).
+// Hive writes each kind's prompt and schema, so they all run as a review
+// does, and only the result's shape differs (reviewCompleted).
 
 const (
 	// reviewPoll is how often the Bee asks for a task without being told
@@ -31,10 +36,23 @@ const (
 	reviewClaimLimit = 4 << 20
 )
 
+// reviewTaskKinds are the task kinds this Bee runs, as it tells Hive in each
+// claim. It runs every kind the same way; a kind is listed once the Bee
+// returns its result in the shape Hive reads.
+var reviewTaskKinds = []string{beewire.AgentTaskReview, beewire.AgentTaskSecurity}
+
 // reviewHeartbeat is how often a running review reports its progress, from
 // the moment it starts. Hive takes a task back after 90 seconds without one.
 // Tests shorten it.
 var reviewHeartbeat = 20 * time.Second
+
+// reviewTaskKind is a task's kind, a review when Hive names none.
+func reviewTaskKind(task beewire.AgentReviewTask) string {
+	if task.Kind == "" {
+		return beewire.AgentTaskReview
+	}
+	return task.Kind
+}
 
 // reviewWorker claims review tasks and runs up to
 // beewire.AgentReviewConcurrency at once. It outlives a dropped connection:
@@ -84,6 +102,11 @@ type reviewWorker struct {
 	agyChecked time.Time
 	// checkAgy checks agy's readiness; tests replace it.
 	checkAgy func(context.Context) agyProblem
+	// plainClaims is set once Hive refused a claim that named task kinds: a
+	// Hive from before them reads no field it does not know. Claims then
+	// name none, as an older Bee's do, and that Hive hands out reviews only.
+	// It holds until the Bee restarts.
+	plainClaims bool
 }
 
 // reviewActive is a task the Bee is running, as the control interface lists
@@ -334,6 +357,10 @@ func (w *reviewWorker) claim(ctx context.Context) {
 		}
 		slices.Sort(running)
 		enabled, version := w.enabled, w.version
+		kinds := reviewTaskKinds
+		if w.plainClaims {
+			kinds = nil
+		}
 		w.mu.Unlock()
 		if !enabled {
 			return
@@ -346,9 +373,16 @@ func (w *reviewWorker) claim(ctx context.Context) {
 			return
 		}
 		var answer beewire.AgentReviewClaimResponse
-		err := callStateLimit(ctx, w.client, w.device(), "/api/bee/agent-review/claim", http.MethodPost, reviewClaimLimit, beewire.AgentReviewClaim{Running: running, ClaudeVersion: version, Executors: executors}, &answer)
+		err := callStateLimit(ctx, w.client, w.device(), "/api/bee/agent-review/claim", http.MethodPost, reviewClaimLimit, beewire.AgentReviewClaim{Running: running, ClaudeVersion: version, Executors: executors, Kinds: kinds}, &answer)
 		if err != nil {
 			var failure *apiFailure
+			if errors.As(err, &failure) && failure.Status == http.StatusBadRequest && failure.Code == "invalid_json" && kinds != nil {
+				slog.Info("Hive does not read task kinds yet: claiming review tasks only", "module", "review")
+				w.mu.Lock()
+				w.plainClaims = true
+				w.mu.Unlock()
+				continue
+			}
 			if !errors.As(err, &failure) || failure.Status != http.StatusNotFound {
 				slog.Warn("review task claim failed", "module", "review", "error", err.Error())
 			}
@@ -362,7 +396,7 @@ func (w *reviewWorker) claim(ctx context.Context) {
 		w.running[task.ID] = &reviewActive{task: task, started: time.Now()}
 		w.mu.Unlock()
 		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "running"}})
-		slog.Info("review task started", "module", "review", "task", task.ID, "repository", task.Repository, "pull_request", task.PullRequest, "model", task.Model)
+		slog.Info("review task started", "module", "review", "task", task.ID, "kind", reviewTaskKind(task), "repository", task.Repository, "pull_request", task.PullRequest, "model", task.Model)
 		go func() {
 			result := w.execute(ctx, task)
 			if ctx.Err() != nil && result.Outcome == beewire.AgentReviewFailed {

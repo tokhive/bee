@@ -32,6 +32,19 @@ const (
 	AgentReviewAgy    = "agy"
 )
 
+// Agent task kinds: what a task asks the CLI to do. Hive writes each kind's
+// prompt and output schema, so the Bee runs every kind the same way and only
+// the shape of the result differs: a review's is its Comments, any other
+// kind's is Output.
+const (
+	// AgentTaskReview is a pull request review.
+	AgentTaskReview = "review"
+	// AgentTaskSecurity is a step of a security scan of a pull request
+	// (hive docs/plans/security-scan.md): finding candidate vulnerabilities,
+	// or checking the ones found.
+	AgentTaskSecurity = "security"
+)
+
 // AgentReviewSwitch turns review tasks on or off for the Provider. It is set
 // separately from every platform's supply switch: sharing Claude supply does
 // not take review tasks, and taking review tasks does not share Claude
@@ -46,10 +59,15 @@ type AgentReviewSwitch struct {
 //
 // Executors are the CLIs this Bee can run tasks with. A Bee from before agy
 // support sends none, which Hive reads as claude alone.
+//
+// Kinds are the task kinds this Bee runs. A Bee from before task kinds sends
+// none, which Hive reads as AgentTaskReview alone: it would drop any other
+// kind's result.
 type AgentReviewClaim struct {
 	Running       []string `json:"running"`
 	ClaudeVersion string   `json:"claude_version"`
 	Executors     []string `json:"executors,omitempty"`
+	Kinds         []string `json:"kinds,omitempty"`
 }
 
 // AgentReviewClaimResponse carries the task the Bee now holds, or none.
@@ -69,6 +87,9 @@ type AgentReviewClaimResponse struct {
 // them to claude as they are.
 type AgentReviewTask struct {
 	ID string `json:"id"`
+	// Kind is what the task is for, AgentTaskReview when empty. The result
+	// of any other kind is AgentReviewResult.Output.
+	Kind string `json:"kind,omitempty"`
 	// Executor is the CLI to run, AgentReviewClaude when empty.
 	Executor     string          `json:"executor,omitempty"`
 	Repository   string          `json:"repository"`
@@ -144,12 +165,15 @@ const (
 )
 
 // AgentReviewResult ends a task. Usage is everything claude used, whatever
-// the outcome.
+// the outcome. A completed review carries its findings as Comments; a
+// completed task of another kind carries Output, the structured output as
+// the CLI returned it under the task's Schema, for Hive to read.
 type AgentReviewResult struct {
 	Outcome  string                      `json:"outcome"`
 	Error    string                      `json:"error,omitempty"`
 	Usage    map[string]AgentReviewUsage `json:"usage"`
 	Comments []AgentReviewComment        `json:"comments,omitempty"`
+	Output   json.RawMessage             `json:"output,omitempty"`
 }
 
 // AgentReviewComment is one finding, in the shape Hive posts to GitHub.

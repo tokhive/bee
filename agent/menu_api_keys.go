@@ -1,0 +1,302 @@
+package bee
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+
+	"golang.org/x/term"
+)
+
+// The API keys page manages the official API keys this device supplies, as
+// bee api-key does and in the same files.
+
+func (m *managementMenu) apiKeys() error {
+	return m.loop(m.text("API keys (Zhipu / OpenAI)", "API Key（智谱 / OpenAI）"), []menuAction{
+		{"Added keys", "已添加的 Key", m.listKeys},
+		{"Add a key", "添加 Key", m.addKey},
+		{"Choose models", "选择共享模型", m.chooseKeyModels},
+		{"Remove a key", "删除 Key", m.removeKey},
+	})
+}
+
+func (m *managementMenu) keyFiles() apiKeyFiles { return cliKeyFiles(m.configPath) }
+
+func (m *managementMenu) listKeys() error {
+	m.page(m.text("Added keys", "已添加的 Key"))
+	files := m.keyFiles()
+	views, err := files.views()
+	if err != nil {
+		return err
+	}
+	if len(views) == 0 {
+		m.note("No API key is added yet. Choose Add a key.", "还没有添加 API Key，请选择「添加 Key」。")
+		return nil
+	}
+	state, err := pairedState(m.configPath)
+	paired := err == nil
+	if paired {
+		keySupplies(m.ctx, httpClient(), state, views)
+	}
+	for _, view := range views {
+		for _, line := range keyLines(view, paired, m.text) {
+			fmt.Fprintln(m.out, "  "+line)
+		}
+	}
+	return nil
+}
+
+// keyKind asks which kind of key; empty when the person goes back.
+func (m *managementMenu) keyKind(kinds []string) (string, error) {
+	for i, kind := range kinds {
+		label := apiKeyKindLabels[kind]
+		m.option(i+1, m.text(label.en, label.zh)+"  ("+kind+")")
+	}
+	m.option(0, m.text("Back", "返回上级"))
+	n, err := m.choose(m.text("Key kind: ", "请选择 Key 类型："), len(kinds))
+	if err != nil || n == 0 {
+		return "", err
+	}
+	return kinds[n-1], nil
+}
+
+func (m *managementMenu) addKey() error {
+	m.page(m.text("Add a key", "添加 Key"))
+	m.note("Zhipu keys come from open.bigmodel.cn. A pay-as-you-go key and a Coding Plan key are separate kinds; each kind takes one key.", "智谱 Key 来自 open.bigmodel.cn。按量 Key 与 Coding Plan Key 是两种类型，每种只能添加一个。")
+	kind, err := m.keyKind(apiKeyKinds)
+	if err != nil || kind == "" {
+		if err == nil {
+			return m.back()
+		}
+		return err
+	}
+	name, err := m.line(m.text("Name (optional, Enter to skip): ", "名称（可选，回车跳过）："))
+	if err != nil {
+		return err
+	}
+	key, err := m.secret(m.text("Paste the key (it is not shown): ", "粘贴 Key（输入内容不会显示）："))
+	if err != nil {
+		return err
+	}
+	if key == "" {
+		m.note("No key entered; nothing was changed.", "未输入 Key，未做任何更改。")
+		return nil
+	}
+	m.note("Checking the key with its provider...", "正在向服务商校验 Key…")
+	unlock, running, err := holdUnlessRunning(m.configPath)
+	if err != nil {
+		return err
+	}
+	view, err := m.keyFiles().add(m.ctx, apiKeyRequest{Kind: kind, Key: key, Name: name})
+	unlock()
+	if err != nil {
+		return err
+	}
+	m.ui.status(m.out, "✅", "32", "Key added.", "Key 已添加。")
+	m.field("Key", "Key", "…"+view.Last4)
+	m.field("Models supplied", "共享模型", strings.Join(view.Models, ", "))
+	if len(view.UnselectedModels) > 0 {
+		m.field("Also listed, not selected", "可用但未选中", strings.Join(view.UnselectedModels, ", "))
+	}
+	return m.applyKeyChange(running)
+}
+
+func (m *managementMenu) chooseKeyModels() error {
+	m.page(m.text("Choose models", "选择共享模型"))
+	files := m.keyFiles()
+	views, err := files.views()
+	if err != nil {
+		return err
+	}
+	var kinds []string
+	for _, kind := range apiKeyKinds {
+		if slices.ContainsFunc(views, func(v apiKeyView) bool { return v.Kind == kind }) {
+			kinds = append(kinds, kind)
+		}
+	}
+	if len(kinds) == 0 {
+		m.note("No API key is added yet. Choose Add a key.", "还没有添加 API Key，请选择「添加 Key」。")
+		return nil
+	}
+	kind, err := m.keyKind(kinds)
+	if err != nil || kind == "" {
+		if err == nil {
+			return m.back()
+		}
+		return err
+	}
+	selected, listed := kindModels(views, kind)
+	candidates := append(slices.Clone(selected), listed...)
+	for i, model := range candidates {
+		mark := "  "
+		if slices.Contains(selected, model) {
+			mark = "✓ "
+		}
+		m.option(i+1, mark+model)
+	}
+	m.note("Enter the numbers to supply, separated by commas or spaces; you may also type other model IDs. Enter keeps the selection.", "输入要共享的模型编号，用逗号或空格分隔；也可以直接输入其他模型 ID。直接回车保持不变。")
+	answer, err := m.line(m.text("Models: ", "模型："))
+	if err != nil {
+		return err
+	}
+	if answer == "" {
+		m.note("Selection kept.", "已保持原有选择。")
+		return nil
+	}
+	var chosen []string
+	for _, item := range strings.FieldsFunc(answer, func(r rune) bool { return r == ',' || r == ' ' || r == '，' }) {
+		model := item
+		if n, err := strconv.Atoi(item); err == nil {
+			if n < 1 || n > len(candidates) {
+				return fmt.Errorf(m.text("no model numbered %d", "没有编号为 %d 的模型"), n)
+			}
+			model = candidates[n-1]
+		}
+		if !slices.Contains(chosen, model) {
+			chosen = append(chosen, model)
+		}
+	}
+	unlock, running, err := holdUnlessRunning(m.configPath)
+	if err != nil {
+		return err
+	}
+	err = files.selectModels(kind, chosen, false)
+	unlock()
+	if err != nil {
+		return err
+	}
+	m.ui.status(m.out, "✅", "32", "Selection saved.", "模型选择已保存。")
+	m.field("Models supplied", "共享模型", strings.Join(chosen, ", "))
+	return m.applyKeyChange(running)
+}
+
+func (m *managementMenu) removeKey() error {
+	m.page(m.text("Remove a key", "删除 Key"))
+	files := m.keyFiles()
+	views, err := files.views()
+	if err != nil {
+		return err
+	}
+	if len(views) == 0 {
+		m.note("No API key is added.", "没有已添加的 API Key。")
+		return nil
+	}
+	for i, view := range views {
+		label := apiKeyKindLabels[view.Kind]
+		text := m.text(label.en, label.zh)
+		if view.Name != "" {
+			text += " · " + view.Name
+		}
+		m.option(i+1, text+" · …"+view.Last4)
+	}
+	m.option(0, m.text("Back", "返回上级"))
+	n, err := m.choose(m.text("Key to remove: ", "请选择要删除的 Key："), len(views))
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return m.back()
+	}
+	view := views[n-1]
+	unlock, running, err := holdUnlessRunning(m.configPath)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// A running Bee keeps supplying the key it started with, so it stops
+	// first: the background service is stopped and started again around the
+	// removal, and any other Bee has to be stopped by hand.
+	service := false
+	if running {
+		state, err := m.serviceState()
+		if err != nil || state.ActiveState != "active" {
+			_, err := lockDevice(m.configPath)
+			return err
+		}
+		service = true
+	}
+	summary := m.text("Remove this key? Bee stops supplying it and Hive forgets it.", "删除这个 Key？Bee 将停止共享它，Hive 也会注销它。")
+	if view.Managed != apiKeyManagedDesktop {
+		summary += "\n" + fmt.Sprintf(m.text("The key file %s is left where it is.", "Key 文件 %s 会保留。"), view.file)
+	}
+	if service {
+		summary += "\n" + m.text("The background service is stopped and started again; current work may be interrupted.", "后台服务会先停止再重新启动，可能中断当前任务。")
+	}
+	ok, err := m.confirm(summary)
+	if err != nil || !ok {
+		return err
+	}
+	if !service {
+		warning, err := removeKeyHere(m.ctx, files, view)
+		if err != nil {
+			return err
+		}
+		m.keyRemoved(warning)
+		return nil
+	}
+	if _, err := m.service.apply(m.ctx, "stop"); err != nil {
+		return err
+	}
+	removed := func() error {
+		held, err := lockDevice(m.configPath)
+		if err != nil {
+			return err
+		}
+		defer held()
+		warning, err := removeKeyHere(m.ctx, files, view)
+		if err != nil {
+			return err
+		}
+		m.keyRemoved(warning)
+		return nil
+	}()
+	// The service was running, so it starts again whether or not the key
+	// went, unless the key was the last thing supplied: then egress.json is
+	// gone and the service would not start.
+	if _, err := os.Lstat(files.egressPath()); errors.Is(err, os.ErrNotExist) {
+		m.note("Nothing is left to supply, so the background service stays stopped. Add a key or choose supplied accounts, then start it.", "已经没有可供给的内容，后台服务保持停止。请先添加 Key 或选择供给账号，再启动服务。")
+		return removed
+	}
+	if _, err := m.service.apply(m.ctx, "start"); err != nil {
+		return errors.Join(removed, fmt.Errorf("%s: %w", m.text("the background service did not start again; start it under Background service", "后台服务未能重新启动，请在「后台服务」中启动"), err))
+	}
+	return removed
+}
+
+// keyRemoved reports a removal and what Hive did not confirm about it.
+func (m *managementMenu) keyRemoved(warning string) {
+	m.ui.status(m.out, "✅", "32", "Key removed.", "Key 已删除。")
+	if warning != "" {
+		m.note(warning, warning)
+	}
+}
+
+// applyKeyChange says when Bee supplies the change, and offers to restart
+// the background service when that is the Bee running.
+func (m *managementMenu) applyKeyChange(running bool) error {
+	if !running {
+		m.note("Bee supplies it from its next start.", "Bee 下次启动时开始生效。")
+		return nil
+	}
+	if state, err := m.serviceState(); err == nil && state.ActiveState == "active" {
+		m.note("The background service supplies the change after a restart.", "后台服务重启后生效。")
+		return m.serviceAction("restart")
+	}
+	m.note("Bee is running with this configuration; restart it (bee run or the desktop app) to supply the change.", "Bee 正在使用这份配置运行；重启 Bee（bee run 或桌面 App）后生效。")
+	return nil
+}
+
+// secret reads a line without echo from the terminal the menu runs in, or
+// as a plain line when its input is not one.
+func (m *managementMenu) secret(prompt string) (string, error) {
+	if m.terminalIn != nil && m.in.Buffered() == 0 && term.IsTerminal(int(m.terminalIn.Fd())) {
+		fmt.Fprint(m.out, prompt)
+		value, err := readHidden(m.ctx, m.terminalIn)
+		fmt.Fprintln(m.out)
+		return value, err
+	}
+	return m.line(prompt)
+}

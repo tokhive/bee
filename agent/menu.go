@@ -17,8 +17,11 @@ type menuAction struct {
 	run    func() error
 }
 type managementMenu struct {
-	ctx                    context.Context
-	in                     *bufio.Reader
+	ctx context.Context
+	in  *bufio.Reader
+	// terminalIn is the terminal behind in, for reading a key without echo;
+	// nil when the menu reads from anything else.
+	terminalIn             *os.File
 	out                    io.Writer
 	ui                     installUI
 	configPath, egressPath string
@@ -203,7 +206,7 @@ func runManagement(ctx context.Context, out io.Writer) error {
 	if config == "" {
 		return errors.New("cannot locate device configuration directory")
 	}
-	m := &managementMenu{ctx: ctx, in: bufio.NewReader(os.Stdin), out: out, ui: ui, configPath: config, egressPath: defaultEgressPath(config)}
+	m := &managementMenu{ctx: ctx, in: bufio.NewReader(os.Stdin), terminalIn: os.Stdin, out: out, ui: ui, configPath: config, egressPath: defaultEgressPath(config)}
 	m.service, m.serviceErr = newManagedService(m.configPath, m.egressPath, os.Stdin, out)
 	m.checks.codex.Store, m.checks.codex.KeyringBackend = "file", "direct"
 	m.checks.claudeStore = defaultClaudeStore()

@@ -103,10 +103,15 @@ var apiKeyCommandListing string
 // configuration or the desktop app names, as bee run would.
 func cliKeyFiles(configPath string) apiKeyFiles {
 	files := apiKeyFiles{configPath: configPath, listing: apiKeyCommandListing}
-	if shape, err := readEgressShape(defaultEgressPath(configPath)); err == nil {
-		if shape.useDesktopProxy(configPath) == nil {
-			files.transport = proxyTransport(shape.ConnectProxy)
+	shape := &egressConfig{}
+	if _, err := os.Lstat(files.egressPath()); err == nil {
+		if shape, err = readEgressShape(files.egressPath()); err != nil {
+			return files
 		}
+	}
+	// The desktop app's proxy applies before there is any egress.json.
+	if shape.useDesktopProxy(configPath) == nil {
+		files.transport = proxyTransport(shape.ConnectProxy)
 	}
 	return files
 }

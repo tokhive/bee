@@ -1,7 +1,9 @@
 package bee
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -203,7 +205,7 @@ func (m *managementMenu) removeKey() error {
 	if err != nil {
 		return err
 	}
-	defer func() { unlock() }()
+	defer unlock()
 	// A running Bee keeps supplying the key it started with, so it stops
 	// first: the background service is stopped and started again around the
 	// removal, and any other Bee has to be stopped by hand.
@@ -227,28 +229,49 @@ func (m *managementMenu) removeKey() error {
 	if err != nil || !ok {
 		return err
 	}
-	if service {
-		if _, err := m.service.apply(m.ctx, "stop"); err != nil {
+	if !service {
+		warning, err := removeKeyHere(m.ctx, files, view)
+		if err != nil {
 			return err
 		}
-		if unlock, err = lockDevice(m.configPath); err != nil {
-			return err
-		}
+		m.keyRemoved(warning)
+		return nil
 	}
-	warning, err := removeKeyHere(m.ctx, files, view)
-	if err == nil && service {
-		unlock()
-		unlock = func() {}
-		_, err = m.service.apply(m.ctx, "start")
-	}
-	if err != nil {
+	if _, err := m.service.apply(m.ctx, "stop"); err != nil {
 		return err
 	}
+	removed := func() error {
+		held, err := lockDevice(m.configPath)
+		if err != nil {
+			return err
+		}
+		defer held()
+		warning, err := removeKeyHere(m.ctx, files, view)
+		if err != nil {
+			return err
+		}
+		m.keyRemoved(warning)
+		return nil
+	}()
+	// The service was running, so it starts again whether or not the key
+	// went, unless the key was the last thing supplied: then egress.json is
+	// gone and the service would not start.
+	if _, err := os.Lstat(files.egressPath()); errors.Is(err, os.ErrNotExist) {
+		m.note("Nothing is left to supply, so the background service stays stopped. Add a key or choose supplied accounts, then start it.", "已经没有可供给的内容，后台服务保持停止。请先添加 Key 或选择供给账号，再启动服务。")
+		return removed
+	}
+	if _, err := m.service.apply(m.ctx, "start"); err != nil {
+		return errors.Join(removed, fmt.Errorf("%s: %w", m.text("the background service did not start again; start it under Background service", "后台服务未能重新启动，请在「后台服务」中启动"), err))
+	}
+	return removed
+}
+
+// keyRemoved reports a removal and what Hive did not confirm about it.
+func (m *managementMenu) keyRemoved(warning string) {
+	m.ui.status(m.out, "✅", "32", "Key removed.", "Key 已删除。")
 	if warning != "" {
 		m.note(warning, warning)
 	}
-	m.ui.status(m.out, "✅", "32", "Key removed.", "Key 已删除。")
-	return nil
 }
 
 // applyKeyChange says when Bee supplies the change, and offers to restart

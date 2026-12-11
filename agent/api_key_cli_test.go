@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -260,5 +261,118 @@ func TestMenuAddsChoosesAndRemovesAKey(t *testing.T) {
 	out.Reset()
 	if err := m.commandHelp("api-key"); err != nil || !strings.Contains(out.String(), "bee api-key list") {
 		t.Fatalf("command help: %s %v", out, err)
+	}
+}
+
+// serviceKeysFixture is a paired device run by an active background
+// service that holds the device configuration until it is stopped.
+func serviceKeysFixture(t *testing.T, releaseOnStop bool) (*managementMenu, *bytes.Buffer, *[]string) {
+	t.Helper()
+	s, _ := managedFixture(t)
+	hive := newAppKeysHive(t)
+	if err := saveState(s.configPath, localState{Hive: hive.URL, Name: "server", Credential: "bee_" + strings.Repeat("c", 43), Identity: &beewire.Identity{ID: "dev_1"}}); err != nil {
+		t.Fatal(err)
+	}
+	apiKeyCommandListing = newKeyListing(t)
+	input := setupInput
+	t.Cleanup(func() { apiKeyCommandListing, setupInput = "", input })
+	unlock, err := lockDevice(s.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { unlock() })
+	active := "active"
+	calls := []string{}
+	s.execute = func(_ context.Context, name string, args []string, _ io.Reader, _ io.Writer) (string, error) {
+		if len(args) > 0 && args[0] == "show" {
+			return "LoadState=loaded\nActiveState=" + active + "\nUnitFileState=enabled\nUser=dayong\nFragmentPath=" + s.unitPath + "\nDropInPaths=\nNeedDaemonReload=no\n", nil
+		}
+		action := args[len(args)-2]
+		calls = append(calls, action)
+		switch action {
+		case "stop":
+			active = "inactive"
+			if releaseOnStop {
+				unlock()
+				unlock = func() {}
+			}
+		case "start":
+			active = "active"
+		}
+		return "", nil
+	}
+	m, out := menuFixture(t, "")
+	m.configPath, m.egressPath, m.service = s.configPath, s.egressPath, s
+	return m, out, &calls
+}
+
+func addKeysForMenu(t *testing.T, m *managementMenu, keys map[string]string) {
+	t.Helper()
+	files := m.keyFiles()
+	for kind, key := range keys {
+		if _, err := files.add(context.Background(), apiKeyRequest{Kind: kind, Key: key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The service stops for the removal and starts again with what is left.
+func TestMenuRemovesAKeyAroundTheBackgroundService(t *testing.T) {
+	m, out, calls := serviceKeysFixture(t, true)
+	addKeysForMenu(t, m, map[string]string{"zhipu_api": "good-zhipu-AAAA", "zhipu_coding": "good-coding-BBBB"})
+	m.in.Reset(strings.NewReader("1\n1\n"))
+	if err := m.removeKey(); err != nil {
+		t.Fatal(err, out)
+	}
+	if !slices.Equal(*calls, []string{"stop", "start"}) || !strings.Contains(out.String(), "Key 已删除") {
+		t.Fatalf("calls = %v; %s", *calls, out)
+	}
+	if views, _ := m.keyFiles().views(); len(views) != 1 || views[0].Kind != "zhipu_coding" {
+		t.Fatalf("views = %+v", views)
+	}
+}
+
+// With the last key gone there is no egress.json and the service would not
+// start: the removal is reported and the service is left stopped.
+func TestMenuRemovingTheLastKeyLeavesTheServiceStopped(t *testing.T) {
+	m, out, calls := serviceKeysFixture(t, true)
+	addKeysForMenu(t, m, map[string]string{"zhipu_api": "good-zhipu-AAAA"})
+	m.in.Reset(strings.NewReader("1\n1\n"))
+	if err := m.removeKey(); err != nil {
+		t.Fatal(err, out)
+	}
+	if !slices.Equal(*calls, []string{"stop"}) || !strings.Contains(out.String(), "Key 已删除") || !strings.Contains(out.String(), "后台服务保持停止") {
+		t.Fatalf("calls = %v; %s", *calls, out)
+	}
+}
+
+// When the removal cannot run after the service stopped, the service starts
+// again and nothing panics.
+func TestMenuRestartsTheServiceWhenRemovalFails(t *testing.T) {
+	m, out, calls := serviceKeysFixture(t, false)
+	addKeysForMenu(t, m, map[string]string{"zhipu_api": "good-zhipu-AAAA"})
+	m.in.Reset(strings.NewReader("1\n1\n"))
+	if err := m.removeKey(); !errors.Is(err, ErrAlreadyRunning) {
+		t.Fatalf("err = %v; %s", err, out)
+	}
+	if !slices.Equal(*calls, []string{"stop", "start"}) {
+		t.Fatalf("calls = %v", *calls)
+	}
+	if views, _ := m.keyFiles().views(); len(views) != 1 {
+		t.Fatalf("views = %+v", views)
+	}
+}
+
+// The desktop app's proxy is used for the first key, before egress.json.
+func TestAPIKeyFilesUseTheDesktopProxyWithoutEgress(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "bee.json")
+	if err := writeDesktopNetwork(config, networkFile{ConnectProxy: "http://127.0.0.1:7890"}); err != nil {
+		t.Fatal(err)
+	}
+	if files := cliKeyFiles(config); files.transport == nil {
+		t.Fatal("no proxy transport without egress.json")
+	}
+	if files := cliKeyFiles(filepath.Join(t.TempDir(), "bee.json")); files.transport != nil {
+		t.Fatal("a proxy transport with no proxy named")
 	}
 }

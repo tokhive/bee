@@ -3,6 +3,7 @@ package bee
 import (
 	"archive/tar"
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -425,14 +427,39 @@ func (w *reviewWorker) runClaude(ctx context.Context, run *reviewRun, task beewi
 	if !firstParty {
 		return reviewFailure(usage, "claude did not say it answered from the Claude subscription directly")
 	}
-	if final.IsError || final.Subtype != "success" || final.StructuredOutput == nil {
+	result, ok := reviewCompleted(task, usage, final.StructuredOutput)
+	if final.IsError || final.Subtype != "success" || !ok {
 		message := "claude did not finish the review"
 		if text := strings.TrimSpace(final.Result); text != "" {
 			message += ": " + text
 		}
 		return reviewFailure(usage, message)
 	}
-	return beewire.AgentReviewResult{Outcome: beewire.AgentReviewCompleted, Usage: usage, Comments: final.StructuredOutput.Comments}
+	return result
+}
+
+// reviewCompleted is the result of a task whose CLI finished with structured
+// output: a review's comments, read here, or for any other kind the output
+// as it is, which Hive reads against the schema it sent. It is not ok when
+// the CLI returned no structured output, or a review's is not its comments.
+func reviewCompleted(task beewire.AgentReviewTask, usage map[string]beewire.AgentReviewUsage, structured json.RawMessage) (beewire.AgentReviewResult, bool) {
+	result := beewire.AgentReviewResult{Outcome: beewire.AgentReviewCompleted, Usage: usage}
+	structured = bytes.TrimSpace(structured)
+	if len(structured) == 0 || bytes.Equal(structured, []byte("null")) || !json.Valid(structured) {
+		return result, false
+	}
+	if task.Kind != "" && task.Kind != beewire.AgentTaskReview {
+		result.Output = slices.Clone(structured)
+		return result, true
+	}
+	var findings struct {
+		Comments []beewire.AgentReviewComment `json:"comments"`
+	}
+	if json.Unmarshal(structured, &findings) != nil {
+		return result, false
+	}
+	result.Comments = findings.Comments
+	return result, true
 }
 
 type limitedWriter struct {
@@ -487,13 +514,11 @@ type reviewRateLimit struct {
 }
 
 type reviewResultEvent struct {
-	Subtype          string `json:"subtype"`
-	IsError          bool   `json:"is_error"`
-	Result           string `json:"result"`
-	StructuredOutput *struct {
-		Comments []beewire.AgentReviewComment `json:"comments"`
-	} `json:"structured_output"`
-	ModelUsage map[string]struct {
+	Subtype          string          `json:"subtype"`
+	IsError          bool            `json:"is_error"`
+	Result           string          `json:"result"`
+	StructuredOutput json.RawMessage `json:"structured_output"`
+	ModelUsage       map[string]struct {
 		Input         int64  `json:"inputTokens"`
 		Output        int64  `json:"outputTokens"`
 		CacheRead     int64  `json:"cacheReadInputTokens"`

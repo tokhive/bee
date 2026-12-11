@@ -523,3 +523,124 @@ func TestReviewWorkerLeavesATaskToHiveWhenTheBeeStops(t *testing.T) {
 		}
 	}
 }
+
+// A task of a kind other than a review hands its structured output back as
+// the CLI returned it, for Hive to read; a review still hands back comments.
+// A CLI that returned none did not finish either kind.
+func TestReviewReturnsAnotherKindsOutputAsItIs(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "claude")
+	body := `#!/bin/sh
+cat > /dev/null
+echo '{"type":"system","subtype":"init","apiKeySource":"none","served_by_anthropic":true,"model":"claude-sonnet-5-5"}'
+echo '{"type":"result","subtype":"success","is_error":false,"structured_output":{"findings":[{"title":"SQL injection","path":"main.go","start_line":3,"end_line":3}]},"modelUsage":{"claude-sonnet-5-5":{"inputTokens":7,"outputTokens":5}}}'
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	archive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gz := gzip.NewWriter(w)
+		tw := tar.NewWriter(gz)
+		_ = tw.WriteHeader(&tar.Header{Name: "repo-sha/main.go", Mode: 0o644, Size: 13, Typeflag: tar.TypeReg})
+		_, _ = tw.Write([]byte("package main\n"))
+		_ = tw.Close()
+		_ = gz.Close()
+	}))
+	t.Cleanup(archive.Close)
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, `{}`) }))
+	t.Cleanup(hive.Close)
+	w := &reviewWorker{state: localState{Hive: hive.URL, Credential: "bee_test"}, client: httpClient(), claude: script}
+	task := beewire.AgentReviewTask{ID: "t", Kind: beewire.AgentTaskSecurity, Executor: beewire.AgentReviewClaude, ArchiveURL: archive.URL, Model: "claude-sonnet-5-5", CapUSD: "1.00", Schema: json.RawMessage(`{}`), Deadline: time.Now().Add(time.Minute)}
+	result := w.review(context.Background(), task)
+	var output struct {
+		Findings []struct {
+			Title string `json:"title"`
+		} `json:"findings"`
+	}
+	if result.Outcome != beewire.AgentReviewCompleted || len(result.Comments) != 0 || json.Unmarshal(result.Output, &output) != nil || len(output.Findings) != 1 || output.Findings[0].Title != "SQL injection" {
+		t.Fatalf("security task result: %+v output=%s", result, result.Output)
+	}
+	if result.Usage["claude-sonnet-5-5"].Input != 7 {
+		t.Fatalf("usage: %+v", result.Usage)
+	}
+	// The same output on a review task is a review with no comments, and
+	// nothing is passed through.
+	task.Kind = ""
+	if result := w.review(context.Background(), task); result.Outcome != beewire.AgentReviewCompleted || result.Output != nil || len(result.Comments) != 0 {
+		t.Fatalf("review task result: %+v", result)
+	}
+	for _, structured := range []string{"", "null", " ", "{"} {
+		for _, kind := range []string{"", beewire.AgentTaskReview, beewire.AgentTaskSecurity} {
+			if _, ok := reviewCompleted(beewire.AgentReviewTask{Kind: kind}, nil, json.RawMessage(structured)); ok {
+				t.Fatalf("structured output %q counted as a finished %q task", structured, kind)
+			}
+		}
+	}
+}
+
+// Each claim names the task kinds the Bee runs, so Hive hands a kind only to
+// a Bee that returns its result.
+func TestReviewClaimNamesTheTaskKinds(t *testing.T) {
+	claims := make(chan beewire.AgentReviewClaim, 1)
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/bee/agent-review/claim" {
+			var claim beewire.AgentReviewClaim
+			_ = json.NewDecoder(r.Body).Decode(&claim)
+			select {
+			case claims <- claim:
+			default:
+			}
+		}
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(hive.Close)
+	w := &reviewWorker{state: localState{Hive: hive.URL, Credential: "bee_test"}, client: httpClient(), claude: "/bin/true", enabled: true, running: map[string]*reviewActive{}}
+	w.claim(context.Background())
+	select {
+	case claim := <-claims:
+		if !slices.Contains(claim.Kinds, beewire.AgentTaskReview) || !slices.Contains(claim.Kinds, beewire.AgentTaskSecurity) {
+			t.Fatalf("claim kinds: %v", claim.Kinds)
+		}
+	default:
+		t.Fatal("the Bee did not claim")
+	}
+}
+
+// A Hive from before task kinds refuses a body with a field it does not
+// know. The Bee then claims as an older Bee does, and goes on taking review
+// tasks from that Hive.
+func TestReviewClaimsWithoutKindsFromAHiveThatRefusesThem(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []string
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/bee/agent-review/claim" {
+			_, _ = io.WriteString(w, `{}`)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(raw))
+		mu.Unlock()
+		decoder := json.NewDecoder(strings.NewReader(string(raw)))
+		decoder.DisallowUnknownFields()
+		var claim struct {
+			Running       []string `json:"running"`
+			ClaudeVersion string   `json:"claude_version"`
+			Executors     []string `json:"executors"`
+		}
+		if decoder.Decode(&claim) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"code":"invalid_json","message":"invalid request format"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(hive.Close)
+	w := &reviewWorker{state: localState{Hive: hive.URL, Credential: "bee_test"}, client: httpClient(), claude: "/bin/true", enabled: true, running: map[string]*reviewActive{}}
+	w.claim(context.Background())
+	w.claim(context.Background())
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 3 || !strings.Contains(bodies[0], `"kinds"`) || strings.Contains(bodies[1], `"kinds"`) || strings.Contains(bodies[2], `"kinds"`) {
+		t.Fatalf("claims sent to a Hive that refuses task kinds: %q", bodies)
+	}
+}

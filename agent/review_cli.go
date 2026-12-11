@@ -73,7 +73,7 @@ func reviewCommand(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if result.Enabled {
 		fmt.Fprintln(out, "PR review tasks: on")
-		fmt.Fprintln(out, "Bee reviews pull requests with this machine's Claude Code or Antigravity CLI sign-in and sees the code of the repositories it reviews.")
+		fmt.Fprintln(out, "Bee reviews pull requests, and scans them for security problems, with this machine's Claude Code or Antigravity CLI sign-in and sees the code of the repositories it works on.")
 	} else {
 		fmt.Fprintln(out, "PR review tasks: off")
 	}

@@ -10,14 +10,14 @@ Bee runs on your own machine and connects to a **Hive**, the marketplace service
 
 ## Requirements
 
-- macOS or Linux, including Linux machines without a desktop or browser.
-- OpenAI (Codex) and Claude (Claude Code) subscriptions are supported on both. Sign in to the official client as the same user that runs Bee.
+- macOS, Linux or Windows, including Linux machines without a desktop or browser.
+- OpenAI (Codex) and Claude (Claude Code) subscriptions are supported on all three. Sign in to the official client as the same user that runs Bee.
 - To build from source only: Go 1.27.4 or newer, plus `git` and `bash`.
 - An account on a Hive. You confirm pairing in that Hive's web console.
 
 ## Installation
 
-Prebuilt binaries are published on the [releases page](https://github.com/tokhive/bee/releases) for macOS and Linux, on Intel/AMD (`amd64`) and ARM (`arm64`).
+Prebuilt binaries are published on the [releases page](https://github.com/tokhive/bee/releases) for macOS, Linux and Windows, on Intel/AMD (`amd64`) and ARM (`arm64`).
 
 **Install script.** It picks the build for your machine, verifies it against the release's `checksums.txt` and installs `bee` to `~/.local/bin`:
 
@@ -58,6 +58,8 @@ curl -fsSL https://raw.githubusercontent.com/tokhive/bee/main/install.sh | BEE_I
 macOS installation remains binary-only.
 
 **Manual download.** Download `bee_<os>_<arch>.tar.gz` and `checksums.txt` from the releases page, check the archive with `shasum -a 256 -c checksums.txt --ignore-missing`, then extract it and move `bee` onto your `PATH`. On macOS, a file downloaded through a browser is quarantined and Gatekeeper refuses to run the unsigned binary; clear the flag with `xattr -d com.apple.quarantine bee`. The install script downloads with `curl` and is not affected.
+
+**Windows.** The install script does not run on Windows. Download `bee_windows_amd64.zip` (or `bee_windows_arm64.zip`) and `checksums.txt` from the releases page, check the archive in PowerShell with `Get-FileHash bee_windows_amd64.zip` against its line in `checksums.txt`, extract `bee.exe` into a folder on your `PATH`, and run `bee` from Windows Terminal or PowerShell. Bee runs in the foreground there, as on macOS: there is no background service yet, so keep the window open while you supply. `bee update` cannot replace `bee.exe` yet; to update, download the new archive and replace the file while Bee is stopped. The binary is not code-signed, so SmartScreen or your antivirus may ask before it first runs.
 
 Check the installed version with `bee version`.
 

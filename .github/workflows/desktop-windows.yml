@@ -1,5 +1,5 @@
 name: Desktop on Windows
-# Builds and tests Bee and the desktop app on Windows, and keeps an unsigned
+# Builds and tests Bee, its command line and the desktop app on Windows, and keeps an unsigned
 # installer (development version 0.0.0, whose bee talks to a software TEE) as
 # the windows-x64 artifact for trying the app. Releases are not made here.
 on:
@@ -50,6 +50,19 @@ jobs:
           go build ./...
           go vet ./localpipe ./desktop/mock-bee
           go test ./localpipe
+      # The command-line release for Windows is this bee.exe: it must start
+      # and answer the commands that need no Hive.
+      - name: The command line runs
+        run: |
+          go build -ldflags "-X main.version=v0.0.1" -o "$RUNNER_TEMP/bee.exe" ./cmd/bee
+          "$RUNNER_TEMP/bee.exe" version
+          "$RUNNER_TEMP/bee.exe" help >/dev/null
+          # An old version finds a newer release (exit status 10)...
+          status=0; "$RUNNER_TEMP/bee.exe" update --check || status=$?
+          [ "$status" -eq 10 ]
+          # ...and says how to update by hand, since it cannot replace itself.
+          if "$RUNNER_TEMP/bee.exe" update --yes 2>"$RUNNER_TEMP/update.err"; then exit 1; fi
+          grep -q "bee_windows_amd64.zip" "$RUNNER_TEMP/update.err"
       - name: Window and bundled bee
         working-directory: desktop
         run: |

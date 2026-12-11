@@ -47,7 +47,7 @@ func (m *managementMenu) checkUpdate() error {
 		m.ui.status(m.out, "✅", "32", "Bee is up to date.", "已是最新版本。")
 		return nil
 	}
-	file, err := u.target()
+	file, err := u.target(latest)
 	if err != nil {
 		return err
 	}

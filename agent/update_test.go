@@ -221,7 +221,11 @@ func TestUpdateTargetRefusesFilesThatAreNotBeesToReplace(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.updater.goos = "windows"
-	if _, err := f.updater.target(); err == nil || !strings.Contains(err.Error(), "no command-line release for windows") {
+	if _, err := f.updater.target(); err == nil || !strings.Contains(err.Error(), "bee_windows_"+f.updater.goarch+".zip") {
+		t.Fatal(err)
+	}
+	f.updater.goos = "freebsd"
+	if _, err := f.updater.target(); err == nil || !strings.Contains(err.Error(), "no command-line release for freebsd") {
 		t.Fatal(err)
 	}
 	if os.Geteuid() == 0 {

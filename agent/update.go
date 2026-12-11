@@ -122,6 +122,11 @@ func (u *updater) latest(ctx context.Context) (string, error) {
 // links. It refuses where replacing the file is not Bee's to do, and checks
 // that the directory takes a new file before anything is downloaded.
 func (u *updater) target() (string, error) {
+	if u.goos == "windows" {
+		// Windows will not replace the file of a running program, and this one
+		// is running: it is the bee update in progress.
+		return "", fmt.Errorf("bee update cannot replace bee.exe on Windows yet: download bee_windows_%s.zip from %s/latest and replace bee.exe with the one inside, or let the desktop app update itself", u.goarch, UpdateReleaseURL)
+	}
 	if u.goos != "darwin" && u.goos != "linux" {
 		return "", fmt.Errorf("Bee publishes no command-line release for %s; the desktop app updates itself", u.goos)
 	}

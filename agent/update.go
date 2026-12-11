@@ -118,14 +118,16 @@ func (u *updater) latest(ctx context.Context) (string, error) {
 	return tag, nil
 }
 
-// target is the file an update replaces: this executable, resolved through
-// links. It refuses where replacing the file is not Bee's to do, and checks
-// that the directory takes a new file before anything is downloaded.
-func (u *updater) target() (string, error) {
+// target is the file an update to release tag replaces: this executable,
+// resolved through links. It refuses where replacing the file is not Bee's to
+// do, and checks that the directory takes a new file before anything is
+// downloaded.
+func (u *updater) target(tag string) (string, error) {
 	if u.goos == "windows" {
 		// Windows will not replace the file of a running program, and this one
-		// is running: it is the bee update in progress.
-		return "", fmt.Errorf("bee update cannot replace bee.exe on Windows yet: download bee_windows_%s.zip from %s/latest and replace bee.exe with the one inside, or let the desktop app update itself", u.goarch, UpdateReleaseURL)
+		// is running: it is the bee update in progress. Name the archive of the
+		// very release asked for, which --version may have made an older one.
+		return "", fmt.Errorf("bee update cannot replace bee.exe on Windows yet: download %s/download/%s/bee_windows_%s.zip and replace bee.exe with the one inside, or let the desktop app update itself", UpdateReleaseURL, tag, u.goarch)
 	}
 	if u.goos != "darwin" && u.goos != "linux" {
 		return "", fmt.Errorf("Bee publishes no command-line release for %s; the desktop app updates itself", u.goos)
@@ -400,7 +402,7 @@ func updateCommand(ctx context.Context, args []string, in io.Reader, out io.Writ
 		fmt.Fprintf(out, "%s is already installed.\n", tag)
 		return nil
 	}
-	file, err := u.target()
+	file, err := u.target(tag)
 	if err != nil {
 		return err
 	}

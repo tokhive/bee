@@ -92,7 +92,7 @@ func newReleaseFixture(t *testing.T, latest string) *releaseFixture {
 		w.Write(body)
 	}))
 	t.Cleanup(server.Close)
-	// Resolved, as target() resolves it: macOS temporary directories are behind a link.
+	// Resolved, as target resolves it: macOS temporary directories are behind a link.
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +152,7 @@ func TestUpdateLatestReadsTheRedirect(t *testing.T) {
 func TestUpdateInstallReplacesTheProgramOnlyAfterItRuns(t *testing.T) {
 	f := newReleaseFixture(t, "v1.1.0")
 	f.publish(t, "v1.1.0", fakeBee("v1.1.0"))
-	target, err := f.updater.target()
+	target, err := f.updater.target("v1.1.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,15 +217,16 @@ func TestUpdateTargetRefusesFilesThatAreNotBeesToReplace(t *testing.T) {
 	}
 	f.updater.goos = "darwin"
 	f.updater.executable = func() (string, error) { return filepath.Join(bundle, "bee"), nil }
-	if _, err := f.updater.target(); err == nil || !strings.Contains(err.Error(), "desktop app") {
+	if _, err := f.updater.target("v1.1.0"); err == nil || !strings.Contains(err.Error(), "desktop app") {
 		t.Fatal(err)
 	}
 	f.updater.goos = "windows"
-	if _, err := f.updater.target(); err == nil || !strings.Contains(err.Error(), "bee_windows_"+f.updater.goarch+".zip") {
+	// The archive of the release asked for, not the latest one: --version may roll back.
+	if _, err := f.updater.target("v1.0.3"); err == nil || !strings.Contains(err.Error(), "/download/v1.0.3/bee_windows_"+f.updater.goarch+".zip") {
 		t.Fatal(err)
 	}
 	f.updater.goos = "freebsd"
-	if _, err := f.updater.target(); err == nil || !strings.Contains(err.Error(), "no command-line release for freebsd") {
+	if _, err := f.updater.target("v1.1.0"); err == nil || !strings.Contains(err.Error(), "no command-line release for freebsd") {
 		t.Fatal(err)
 	}
 	if os.Geteuid() == 0 {
@@ -241,7 +242,7 @@ func TestUpdateTargetRefusesFilesThatAreNotBeesToReplace(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(locked, 0o755) })
 	f.updater.executable = func() (string, error) { return filepath.Join(locked, "bee"), nil }
-	if _, err := f.updater.target(); err == nil || !strings.Contains(err.Error(), "update, or install again with install.sh") {
+	if _, err := f.updater.target("v1.1.0"); err == nil || !strings.Contains(err.Error(), "update, or install again with install.sh") {
 		t.Fatal(err)
 	}
 }

@@ -220,7 +220,7 @@ A Provider can contribute Zhipu GLM keys from the mainland site, `open.bigmodel.
 }
 ```
 
-As with the other official keys, Bee seals each key for the TEE, registers its fingerprint with Hive and reports the selected models that Zhipu's model listing shows for the key. Hive sends a request to a Provider's Coding Plan key before their pay-as-you-go key.
+As with the other official keys, Bee seals each key for the TEE, registers its fingerprint with Hive and reports the selected models that Zhipu's model listing shows for the key. Hive sends a request to a Provider's Coding Plan key before their pay-as-you-go key, and sends a Coding Plan key only Claude Code's and Codex's requests, the coding tools Zhipu's terms allow the plan in.
 
 ### Environment variables
 

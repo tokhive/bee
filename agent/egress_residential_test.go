@@ -191,6 +191,45 @@ func TestResidentialRejections(t *testing.T) {
 	}
 }
 
+// A suffix rule caps its own stream wherever the lease's earlier streams went.
+// Before, the first stream's rate built the lease's one bucket, so a stream to
+// an uncapped host left a later, capped host uncapped.
+func TestResidentialRuleRateAppliesPerStream(t *testing.T) {
+	target, stop := echoListener(t)
+	defer stop()
+	plane, key := residentialForTest(t, target, true)
+	plane.rules = []residentialRule{{Suffix: "target.test", BPS: 800}}
+	token := residentialToken(t, key, beewire.EgressLease{ID: "rule-rate", MaxStreams: 2, BPS: 8_000_000})
+
+	first, client := net.Pipe()
+	defer client.Close()
+	go plane.serve(context.Background(), first, "other.test:80", token)
+	_ = client.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := client.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(client, make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+
+	second, limited := net.Pipe()
+	defer limited.Close()
+	go plane.serve(context.Background(), second, "target.test:80", token)
+	_ = limited.SetDeadline(time.Now().Add(10 * time.Second))
+	start := time.Now()
+	if _, err := limited.Write(make([]byte, 300)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(limited, make([]byte, 300)); err != nil {
+		t.Fatal(err)
+	}
+	// 800 bps is 100 bytes a second and a bucket starts with one second of
+	// tokens, so 300 bytes take about two seconds.
+	if elapsed := time.Since(start); elapsed < time.Second {
+		t.Fatalf("the rule-limited stream finished in %s", elapsed)
+	}
+}
+
 func TestResidentialByteCap(t *testing.T) {
 	target, stop := echoListener(t)
 	defer stop()

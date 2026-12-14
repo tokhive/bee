@@ -230,6 +230,39 @@ func TestResidentialRuleRateAppliesPerStream(t *testing.T) {
 	}
 }
 
+// Concurrent takers share the bucket: each waits for the debt the ones before
+// it left, so four streams cannot take four times the paid rate.
+func TestEgressBucketSharesTheRate(t *testing.T) {
+	bucket := newEgressBucket(800) // 100 bytes a second, a one second burst
+	if bucket == nil {
+		t.Fatal("no bucket")
+	}
+	start := time.Now()
+	finished := make(chan time.Duration, 4)
+	var group sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			bucket.take(context.Background(), 100)
+			finished <- time.Since(start)
+		}()
+	}
+	group.Wait()
+	close(finished)
+	var last time.Duration
+	for elapsed := range finished {
+		if elapsed > last {
+			last = elapsed
+		}
+	}
+	// The burst covers 100 bytes. The other 300 wait at 100 bytes a second, so
+	// the last taker finishes near three seconds, not near one.
+	if last < 2*time.Second {
+		t.Fatalf("four takers of 100 bytes finished in %s", last)
+	}
+}
+
 func TestResidentialByteCap(t *testing.T) {
 	target, stop := echoListener(t)
 	defer stop()

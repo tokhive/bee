@@ -393,16 +393,18 @@ func (b *egressBucket) take(ctx context.Context, n int) {
 		b.tokens = b.rate
 	}
 	b.tokens += now.Sub(b.last).Seconds() * b.rate
+	b.last = now
+	// The burst is one second's worth. The balance is allowed to go negative:
+	// a caller keeps the debt it took, so the next caller waits for that debt
+	// as well as its own. Resetting to zero let concurrent takers each wait
+	// only their own deficit and then run together, at N times the rate.
 	if b.tokens > b.rate {
 		b.tokens = b.rate
 	}
-	b.last = now
+	b.tokens -= float64(n)
 	wait := 0.0
-	if b.tokens < float64(n) {
-		wait = (float64(n) - b.tokens) / b.rate
-		b.tokens = 0
-	} else {
-		b.tokens -= float64(n)
+	if b.tokens < 0 {
+		wait = -b.tokens / b.rate
 	}
 	b.mu.Unlock()
 	if wait <= 0 {

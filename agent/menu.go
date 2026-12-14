@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type menuAction struct {
@@ -16,8 +17,11 @@ type menuAction struct {
 	run    func() error
 }
 type managementMenu struct {
-	ctx                    context.Context
-	in                     *bufio.Reader
+	ctx context.Context
+	in  *bufio.Reader
+	// terminalIn is the terminal behind in, for reading a key without echo;
+	// nil when the menu reads from anything else.
+	terminalIn             *os.File
 	out                    io.Writer
 	ui                     installUI
 	configPath, egressPath string
@@ -30,6 +34,9 @@ type managementMenu struct {
 	configure              func() error
 	pair                   func() error
 	depth, navigation      int
+	updates                *updater
+	updateCheckFile        string
+	reopen                 func(file, lang string) error
 }
 
 func (m *managementMenu) text(en, zh string) string { return m.ui.text(en, zh) }
@@ -102,6 +109,7 @@ func (m *managementMenu) loop(title string, actions []menuAction) error {
 		if m.depth == 1 {
 			m.page("")
 			m.field("Device configuration", "设备配置", m.configPath)
+			m.updateNotice()
 		} else {
 			m.page(title)
 		}
@@ -198,11 +206,17 @@ func runManagement(ctx context.Context, out io.Writer) error {
 	if config == "" {
 		return errors.New("cannot locate device configuration directory")
 	}
-	m := &managementMenu{ctx: ctx, in: bufio.NewReader(os.Stdin), out: out, ui: ui, configPath: config, egressPath: defaultEgressPath(config)}
+	m := &managementMenu{ctx: ctx, in: bufio.NewReader(os.Stdin), terminalIn: os.Stdin, out: out, ui: ui, configPath: config, egressPath: defaultEgressPath(config)}
 	m.service, m.serviceErr = newManagedService(m.configPath, m.egressPath, os.Stdin, out)
 	m.checks.codex.Store, m.checks.codex.KeyringBackend = "file", "direct"
 	m.checks.claudeStore = defaultClaudeStore()
 	m.pair = func() error { return m.pairingWithNext(false) }
+	if currentRelease() != "" {
+		m.updateCheckFile = updateCheckPath()
+		// Made here, before the check runs, so the menu and the check never both set m.updates.
+		updates := m.updater()
+		go refreshUpdateCheck(ctx, updates, m.updateCheckFile, time.Now())
+	}
 	m.configure = func() error { return m.accountSetup(false) }
 	e = m.loop("", []menuAction{
 		{"Start Bee", "启动 Bee", m.starts},

@@ -58,13 +58,16 @@ type resellerSource struct {
 	chargesResumed bool
 }
 
-func (source *resellerSource) validate() error {
+func (source *resellerSource) validate(readKey bool) error {
 	endpoint, ok := resellerEndpoints[source.Reseller]
 	if !ok {
 		return failf("BEE-CONFIG-RESELLER", "reseller is %q", source.Reseller)
 	}
 	if source.api == "" {
 		source.api = endpoint.api
+	}
+	if !readKey {
+		return nil
 	}
 	if _, err := source.key(); err != nil {
 		return err

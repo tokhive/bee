@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -14,13 +15,13 @@ import (
 )
 
 // accountStateLabels names each account state a provider can be in, for
-// `bee account-status`.
+// `bee account-status` and `bee confirm-account`.
 var accountStateLabels = map[string]string{
 	"not_configured":         "no registered account",
 	"ready":                  "authorization synchronized",
 	"source_unavailable":     "waiting for official authorization recovery or synchronization",
 	"confirmation_required":  "account changed; awaiting explicit confirmation",
-	"account_in_use":         "account registered to another Provider; use a different account or ask the original Provider to confirm an account switch",
+	"account_in_use":         "account registered to another Provider; use a different account or ask the original Provider to release it (bee remove-account) or confirm an account switch",
 	"authorization_rejected": "authorization rejected by upstream; waiting for an official client update",
 }
 
@@ -62,35 +63,40 @@ func reportReadiness(ctx context.Context, state localState, platform string, out
 	if ready {
 		notify(out, slog.LevelInfo, "ready", platform+" ready: taking new work", "platform", platform, "account", account)
 	}
+	// What Hive holds for the platform has just settled. The desktop app read
+	// it when the account was added, before the synchronization finished, and
+	// would otherwise show that earlier answer until its next scheduled read.
+	runStatusFrom(ctx).publish(controlEvent{Name: "supply", Data: map[string]string{"platform": platform}})
 }
 
-func accountControl(ctx context.Context, state localState, platform, fingerprint string, confirm bool, out io.Writer) error {
+// confirmAccount is bee confirm-account: it accepts the account Hive is
+// waiting to have confirmed, named by its full fingerprint so that a provider
+// confirms the account they checked and not whatever is pending by then.
+func confirmAccount(ctx context.Context, state localState, platform, fingerprint string, out io.Writer) error {
 	account, err := readPlatformAccount(ctx, state, platform)
 	if err != nil {
 		return err
 	}
-	if confirm {
-		if account.Status == "account_in_use" {
-			return errors.New(accountStateLabels["account_in_use"])
-		}
-		fingerprint = strings.ToLower(fingerprint)
-		decoded, err := hex.DecodeString(fingerprint)
-		if err != nil || len(decoded) != 32 {
-			return errors.New("--account-fingerprint must specify the full account fingerprint to confirm")
-		}
-		if account.PendingFingerprint != fingerprint || account.ConfirmationID == "" || account.Status != "confirmation_required" {
-			if account.AccountFingerprint == fingerprint && account.PendingFingerprint == "" {
-				fmt.Fprintln(out, "account already confirmed")
-			} else {
-				return errors.New("pending account changed or expired; run bee account-status again")
-			}
+	if account.Status == "account_in_use" {
+		return errors.New(accountStateLabels["account_in_use"])
+	}
+	fingerprint = strings.ToLower(fingerprint)
+	decoded, err := hex.DecodeString(fingerprint)
+	if err != nil || len(decoded) != 32 {
+		return errors.New("--account-fingerprint must specify the full account fingerprint to confirm; bee account-status --platform " + platform + " shows it")
+	}
+	if account.PendingFingerprint != fingerprint || account.ConfirmationID == "" || account.Status != "confirmation_required" {
+		if account.AccountFingerprint == fingerprint && account.PendingFingerprint == "" {
+			fmt.Fprintln(out, "account already confirmed")
 		} else {
-			account, err = submitAccountConfirmation(ctx, state, platform, fingerprint, account.ConfirmationID)
-			if err != nil {
-				return err
-			}
-			fmt.Fprintln(out, "Hive confirmed the account switch; waiting for the running Bee to synchronize authorization; manual pause state is preserved")
+			return errors.New("pending account changed or expired; run bee account-status again")
 		}
+	} else {
+		account, err = submitAccountConfirmation(ctx, state, platform, fingerprint, account.ConfirmationID)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "Hive confirmed the account switch; waiting for the running Bee to synchronize authorization; manual pause state is preserved")
 	}
 	label, ok := accountStateLabels[account.Status]
 	if !ok {
@@ -112,6 +118,21 @@ func readPlatformAccount(ctx context.Context, state localState, p string) (beewi
 		return account, fmt.Errorf("Hive account platform=%q; expected %q", account.Platform, p)
 	}
 	return account, nil
+}
+
+// errAccountRemovalUnsupported is a Hive too old to forget an account: it
+// answers the removal with 405, as it knows the path only for reading.
+var errAccountRemovalUnsupported = errors.New("Hive does not support removing accounts")
+
+// removePlatformAccount asks Hive to forget the account this Bee shares on
+// platform and release its ownership, so anyone may register it again.
+// Removing an account Hive no longer holds succeeds.
+func removePlatformAccount(ctx context.Context, client *http.Client, state localState, platform string) error {
+	err := callState(ctx, client, state, "/api/bee/platforms/"+platform+"/account", "DELETE", nil, nil)
+	if failure, ok := errors.AsType[*apiFailure](err); ok && failure.Status == http.StatusMethodNotAllowed {
+		return errAccountRemovalUnsupported
+	}
+	return err
 }
 
 func submitAccountConfirmation(ctx context.Context, state localState, platform, fingerprint, confirmationID string) (beewire.PlatformAccount, error) {

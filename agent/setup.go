@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/tokhive/bee/beewire"
 )
 
 // setupInput is where bee setup reads the provider's answers; tests replace it.
@@ -40,6 +42,8 @@ type detectedAccount struct {
 	problem  error
 	codex    *codexSource
 	claude   *claudeSource
+	// antigravity is the sign-in Bee keeps itself for a Google account.
+	antigravity *antigravitySource
 }
 
 func defaultEgressPath(configPath string) string {
@@ -61,10 +65,10 @@ func setupWith(ctx context.Context, args []string, out io.Writer, standalone boo
 	flags.SetOutput(out)
 	configPath := flags.String("config", "", "device configuration file")
 	egressPath := flags.String("egress-config", "", "egress configuration to write (default: egress.json beside the device configuration)")
-	platformList := flags.String("platform", "", "platforms to supply, comma separated: openai, claude (default: every account found)")
+	platformList := flags.String("platform", "", "platforms to supply, comma separated: openai, claude, google (default: every account found)")
 	codexHome := flags.String("codex-home", "", "official Codex directory (default: $CODEX_HOME, else ~/.codex)")
 	var claudeDir *string
-	flags.Func("claude-config-dir", "Claude Code configuration directory namespace, as for claude-status", func(value string) error {
+	flags.Func("claude-config-dir", "Claude Code configuration directory namespace (default: the one Claude Code uses); empty selects Claude Code's default", func(value string) error {
 		claudeDir = &value
 		return nil
 	})
@@ -94,7 +98,7 @@ func setupWith(ctx context.Context, args []string, out io.Writer, standalone boo
 	if *platformList != "" {
 		for _, platform := range strings.Split(*platformList, ",") {
 			platform = strings.TrimSpace(platform)
-			if platform != "openai" && platform != "claude" {
+			if !supplyPlatform(platform) {
 				return failf("BEE-SETUP-PLATFORM", "%q", platform)
 			}
 			if !slices.Contains(wanted, platform) {
@@ -117,15 +121,18 @@ func setupWith(ctx context.Context, args []string, out io.Writer, standalone boo
 
 	fmt.Fprintln(out, ui.text("Looking for official sign-ins on this machine:", "正在查找本机的官方登录账号："))
 	var detected []detectedAccount
-	for _, platform := range []string{"openai", "claude"} {
+	for _, platform := range supplyPlatforms {
 		if wanted != nil && !slices.Contains(wanted, platform) {
 			continue
 		}
 		var found detectedAccount
-		if platform == "openai" {
+		switch platform {
+		case "openai":
 			found = detectCodex(ctx, *codexHome)
-		} else {
+		case "claude":
 			found = detectClaude(ctx, claudeDir, existing)
+		default:
+			found = detectAntigravity(filepath.Dir(*configPath), ui)
 		}
 		detected = append(detected, found)
 		if found.problem != nil {
@@ -199,6 +206,9 @@ func setupWith(ctx context.Context, args []string, out io.Writer, standalone boo
 	ui.status(out, "✅", "32", fmt.Sprintf("Wrote %s supplying %s.", *egressPath, strings.Join(names, " and ")), fmt.Sprintf("供给配置已保存：%s\n  供给：%s", *egressPath, strings.Join(names, "、")))
 	if len(skipped) > 0 {
 		fmt.Fprintf(out, ui.text("  Skipped: %s\n", "  跳过：%s\n"), strings.Join(skipped, ", "))
+	}
+	if kept := keptSources(existing); len(kept) > 0 {
+		fmt.Fprintf(out, ui.text("  Kept as configured: %s\n", "  保持原样：%s\n"), strings.Join(kept, ", "))
 	}
 	if !standalone || ui.installer {
 		return nil
@@ -334,14 +344,89 @@ func detectClaudeWithUI(ctx context.Context, directory *string, existing *egress
 	return found
 }
 
-// egressFile is the egress configuration as setup writes it: only the fields
-// a provider supplying official accounts needs.
+// detectAntigravity looks for the sign-in bee antigravity-login stores beside
+// the device configuration. It reads the file only and contacts no one.
+func detectAntigravity(directory string, ui installUI) detectedAccount {
+	found := detectedAccount{platform: beewire.GooglePlatform}
+	source := &antigravitySource{Capabilities: true, directory: directory}
+	credential, err := source.store().read()
+	if err != nil {
+		found.problem = failCause("BEE-ANTIGRAVITY-SOURCE", err)
+		return found
+	}
+	if problem := antigravityStoredProblem(credential); problem != nil && !credential.renewable(time.Now()) {
+		found.problem = problem
+		return found
+	}
+	found.antigravity = source
+	state := ui.text("expires ", "有效期至 ") + credential.ExpiresAt.Local().Format(time.RFC3339)
+	if !credential.available(time.Now()) {
+		state = ui.text("access token expired; Hive refreshes it once bee run is connected", "访问令牌已过期；bee run 连接后由 Hive 刷新")
+	}
+	found.summary = fmt.Sprintf(ui.text("Antigravity sign-in of %s, account %s, plan %s, %s", "Antigravity 登录账号 %s，账号 %s，方案 %s，%s"), maskEmail(credential.Email), shortFingerprint(credential.fingerprint()), credential.Plan, state)
+	return found
+}
+
+// egressFile is the egress configuration as setup writes it: the account
+// sources setup chooses, and the official API keys and reseller supply it
+// keeps as it found them.
 type egressFile struct {
-	ConnectProxy string         `json:"connect_proxy,omitempty"`
-	Targets      []string       `json:"targets"`
-	Codex        *codexSource   `json:"codex,omitempty"`
-	Capabilities *struct{}      `json:"capabilities,omitempty"`
-	Claude       *claudeSetting `json:"claude,omitempty"`
+	ConnectProxy string              `json:"connect_proxy,omitempty"`
+	Targets      []string            `json:"targets"`
+	Codex        *codexSource        `json:"codex,omitempty"`
+	Capabilities *struct{}           `json:"capabilities,omitempty"`
+	Claude       *claudeSetting      `json:"claude,omitempty"`
+	Antigravity  *antigravitySetting `json:"antigravity,omitempty"`
+	OpenAIAPI    *apiKeySetting      `json:"openai_api,omitempty"`
+	ClaudeAPI    *apiKeySetting      `json:"claude_api,omitempty"`
+	GeminiAPI    *apiKeySetting      `json:"gemini_api,omitempty"`
+	VertexAPI    *apiKeySetting      `json:"vertex_api,omitempty"`
+	ZhipuAPI     *apiKeySetting      `json:"zhipu_api,omitempty"`
+	ZhipuCoding  *apiKeySetting      `json:"zhipu_coding,omitempty"`
+	Reseller     *resellerSetting    `json:"reseller,omitempty"`
+}
+
+// apiKeySetting is an official API key source as the egress file holds it.
+type apiKeySetting struct {
+	LocalURL string   `json:"local_url,omitempty"`
+	KeyFile  string   `json:"key_file,omitempty"`
+	KeyFiles []string `json:"key_files,omitempty"`
+	Models   []string `json:"models"`
+	Project  string   `json:"project,omitempty"`
+}
+
+func keptAPIKey(source *officialAPISource) *apiKeySetting {
+	if source == nil {
+		return nil
+	}
+	return &apiKeySetting{LocalURL: source.LocalURL, KeyFile: source.KeyFile, KeyFiles: source.KeyFiles, Models: source.Models, Project: source.Project}
+}
+
+type resellerSetting struct {
+	Reseller string `json:"reseller"`
+	KeyFile  string `json:"key_file"`
+}
+
+// keptSources names the sources setup keeps but does not choose, for the
+// provider to see that they are still there.
+func keptSources(existing *egressConfig) []string {
+	if existing == nil {
+		return nil
+	}
+	var kept []string
+	for _, source := range []struct {
+		name string
+		set  bool
+	}{{"openai_api", existing.OpenAIAPI != nil}, {"claude_api", existing.ClaudeAPI != nil}, {"gemini_api", existing.GeminiAPI != nil}, {"vertex_api", existing.VertexAPI != nil}, {"zhipu_api", existing.ZhipuAPI != nil}, {"zhipu_coding", existing.ZhipuCoding != nil}, {"reseller", existing.Reseller != nil}} {
+		if source.set {
+			kept = append(kept, source.name)
+		}
+	}
+	return kept
+}
+
+type antigravitySetting struct {
+	Capabilities bool `json:"capabilities"`
 }
 
 type claudeSetting struct {
@@ -359,10 +444,15 @@ func buildEgress(chosen []detectedAccount, existing *egressConfig, proxy *string
 	if proxy != nil {
 		cfg.ConnectProxy = *proxy
 	}
+	addTarget := func(target string) {
+		if !slices.Contains(cfg.Targets, target) {
+			cfg.Targets = append(cfg.Targets, target)
+		}
+	}
 	for _, found := range chosen {
 		for _, platform := range platformTargets {
-			if platform.field == "codex" && found.codex != nil || platform.field == "claude" && found.claude != nil {
-				cfg.Targets = append(cfg.Targets, platform.target)
+			if platform.field == "codex" && found.codex != nil || platform.field == "claude" && found.claude != nil || platform.field == "antigravity" && found.antigravity != nil {
+				addTarget(platform.target)
 			}
 		}
 		if found.codex != nil {
@@ -371,6 +461,28 @@ func buildEgress(chosen []detectedAccount, existing *egressConfig, proxy *string
 		}
 		if found.claude != nil {
 			cfg.Claude = &claudeSetting{Store: found.claude.Store, ConfigDir: found.claude.ConfigDir, Refresh: found.claude.Refresh, Capabilities: true}
+		}
+		if found.antigravity != nil {
+			cfg.Antigravity = &antigravitySetting{Capabilities: true}
+		}
+	}
+	if existing != nil {
+		// Setup chooses only the subscription accounts. Official API keys
+		// and reseller supply are written by hand and stay as they are,
+		// with every target setup does not manage: theirs, and any other
+		// the provider added. A subscription's target stays only while it
+		// is chosen or a kept source needs it.
+		cfg.OpenAIAPI, cfg.ClaudeAPI = keptAPIKey(existing.OpenAIAPI), keptAPIKey(existing.ClaudeAPI)
+		cfg.GeminiAPI, cfg.VertexAPI = keptAPIKey(existing.GeminiAPI), keptAPIKey(existing.VertexAPI)
+		cfg.ZhipuAPI, cfg.ZhipuCoding = keptAPIKey(existing.ZhipuAPI), keptAPIKey(existing.ZhipuCoding)
+		if existing.Reseller != nil {
+			cfg.Reseller = &resellerSetting{Reseller: existing.Reseller.Reseller, KeyFile: existing.Reseller.KeyFile}
+		}
+		needed := existing.keyUpstreams()
+		for _, target := range existing.Targets {
+			if !slices.ContainsFunc(platformTargets, func(p struct{ field, target string }) bool { return p.target == target }) || slices.Contains(needed, target) {
+				addTarget(target)
+			}
 		}
 	}
 	return cfg

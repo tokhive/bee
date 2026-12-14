@@ -59,7 +59,7 @@ func TestMenuHelpWithoutDeviceOrNetwork(t *testing.T) {
 
 func TestMenuCommandHelpUsesRegisteredFlags(t *testing.T) {
 	m, out := menuFixture(t, "")
-	for _, command := range []string{"start", "run", "login", "setup", "status", "supply-status", "account-status", "pause", "resume", "confirm-account", "codex-status", "claude-status", "doctor"} {
+	for _, command := range []string{"start", "run", "login", "setup", "status", "supply-status", "account-status", "pause", "resume", "confirm-account", "doctor"} {
 		out.Reset()
 		if err := m.commandHelp(command); err != nil {
 			t.Fatal(command, err)

@@ -15,6 +15,7 @@ var menuProblemsZH = map[string]problem{
 	"BEE-HIVE-CREDENTIAL":            {"Hive 拒绝了当前设备的配对凭证", "检查 Hive 地址；设备已删除或被替换时，选择「设备配对 → 重新配对」。"},
 	"BEE-HIVE-UNREACHABLE":           {"无法连接 Hive", "检查网络、Hive 地址和 Hive 服务状态。"},
 	"BEE-HIVE-ERROR":                 {"Hive 返回了错误", "根据错误码处理；持续失败时，将错误码和发生时间提供给 Hive 管理员。"},
+	"BEE-STATS-UNSUPPORTED":          {"当前 Hive 不向 Bee 提供收益和 token 统计", "在 TokHive 网页控制台查看收益；Hive 更新后仪表盘会显示。"},
 	"BEE-CODEX-SOURCE":               {"无法读取 Codex 登录信息", "运行 codex login 完成官方登录；检查供给配置中的 codex.home 和 codex.store，再重新检测。"},
 	"BEE-SETUP-CODEX-NOT-FOUND":      {"未找到 Codex 官方配置目录", "先运行 codex login；使用自定义目录时检查 CODEX_HOME。"},
 	"BEE-CODEX-EXPIRED":              {"Codex 访问令牌已过期", "保持 Bee 在线以等待 Hive 调度刷新；仍未恢复时运行 codex login 重新登录。"},
@@ -22,6 +23,24 @@ var menuProblemsZH = map[string]problem{
 	"BEE-CLAUDE-UNSUPPORTED":         {"当前平台不支持 Claude Code 钥匙串", "将 claude.store 设为 file，或重新选择供给账号。"},
 	"BEE-CLAUDE-SCOPE":               {"Claude Code 登录信息缺少 user:inference 权限", "运行 claude，使用订阅账号重新登录。"},
 	"BEE-CLAUDE-EXPIRED":             {"Claude Code 访问令牌已过期", "打开 Claude Code 续期，或启用 claude.refresh；运行中的 Bee 会自动同步。"},
+	"BEE-ANTIGRAVITY-SOURCE":         {"没有可用的 Antigravity 登录", "运行 bee antigravity-login，登录要供给的 Google 账号。"},
+	"BEE-ANTIGRAVITY-SIGNIN":         {"Google 已不再接受已保存的 Antigravity 登录", "运行 bee antigravity-login 重新登录；运行中的 Bee 会自动同步。"},
+	"BEE-ANTIGRAVITY-EXPIRED":        {"Antigravity 访问令牌已过期", "保持 Bee 在线以等待 Hive 调度刷新；仍未恢复时运行 bee antigravity-login。"},
+	"BEE-ANTIGRAVITY-LOGIN":          {"Google 登录未完成", "重新运行 bee antigravity-login 并在浏览器中完成登录；使用 --no-browser 时请粘贴浏览器跳转到的完整地址。"},
+	"BEE-ANTIGRAVITY-OTHER-ACCOUNT":  {"浏览器登录的是另一个 Google 账号", "请用正在共享的账号重新登录；要共享别的账号，先删除这个账号再添加。"},
+	"BEE-ANTIGRAVITY-STORE":          {"无法保存 Antigravity 登录", "确认设备配置所在目录属于运行 Bee 的用户，且其中的 accounts 目录不是链接，然后重新运行 bee antigravity-login。"},
+	"BEE-ANTIGRAVITY-TIER":           {"该 Google 账号的 Antigravity 方案不在供给范围内", "请使用免费版、Google AI Pro 或 Google AI Ultra 的个人 Google 账号登录。"},
+	"BEE-ANTIGRAVITY-INELIGIBLE":     {"Google 不允许该账号使用 Antigravity", "请在 Antigravity 客户端中检查该账号；Google 不接纳的账号无法供给。"},
+	"BEE-ANTIGRAVITY-PROJECT":        {"Google 未给该账号分配 Antigravity 项目", "用该账号打开一次 Antigravity 客户端完成初始化，然后重新运行 bee antigravity-login。"},
+	"BEE-ANTIGRAVITY-VERIFY":         {"Google 要求先验证该账号才能使用 Antigravity", "在已登录该账号的浏览器中打开下方地址并完成验证；Bee 会自动重试。"},
+	"BEE-ANTIGRAVITY-DISABLED":       {"Google 已停用该账号的 Antigravity", "停用期间该账号无法供给；下方如有地址，可在那里申诉。"},
+	"BEE-ANTIGRAVITY-FORBIDDEN":      {"Google 拒绝了该账号的 Antigravity 请求", "确认该账号能在官方客户端中使用 Antigravity；可以使用时，运行 bee antigravity-login 重新登录。"},
+	"BEE-ANTIGRAVITY-UPSTREAM":       {"向 Google 查询 Antigravity 登录信息失败", "检查网络和 HTTPS_PROXY，或供给配置中的 connect_proxy，然后重试。"},
+	"BEE-OAUTH-LOGIN":                {"浏览器授权没有完成", "重新开始授权并在浏览器里完成；浏览器没有跳回时，粘贴它最后停留页面的完整地址或页面上显示的授权码。"},
+	"BEE-OAUTH-OTHER-ACCOUNT":        {"浏览器授权的是另一个账号", "请用正在共享的账号重新授权；要共享别的账号，先删除这个账号再添加。"},
+	"BEE-OAUTH-ACCOUNT":              {"授权的账号不能用于共享", "请用订阅了 ChatGPT 或 Claude 的账号授权；详情说明了缺少什么。"},
+	"BEE-OAUTH-UPSTREAM":             {"连不上 OpenAI 或 Anthropic，授权没能完成", "检查网络、HTTPS_PROXY 或供给配置中的 connect_proxy，然后重新授权。"},
+	"BEE-OAUTH-STORE":                {"授权成功但没能保存", "确认设备配置所在目录属于运行 Bee 的用户，且其中的 accounts 目录不是链接，然后重新授权。"},
 	"BEE-CONFIG-NOT-FOUND":           {"尚未找到供给配置文件", "选择「供给账号 → 重新选择供给账号」。"},
 	"BEE-CONFIG-NOT-REGULAR":         {"供给配置不是普通文件", "使用文件本身的路径，不能使用目录或符号链接。"},
 	"BEE-CONFIG-PERMISSIONS":         {"其他用户可以读取或修改供给配置", "对下方文件运行 chmod 600，仅允许运行 Bee 的用户访问。"},
@@ -35,8 +54,8 @@ var menuProblemsZH = map[string]problem{
 	"BEE-CONFIG-TOO-MANY-TARGETS":    {"供给配置超过 16 个上游地址", "只保留实际供给平台需要的地址。"},
 	"BEE-CONFIG-TARGET-FORMAT":       {"上游地址不符合 host:port 格式", "使用精确地址，例如 chatgpt.com:443。"},
 	"BEE-CONFIG-TARGET-MISSING":      {"供给配置缺少该平台的上游地址", "将下方所示地址加入 targets。"},
-	"BEE-CONFIG-NO-SOURCE":           {"供给配置未指定账号来源或静态凭证", "重新选择供给账号，或添加 codex / claude 配置。"},
-	"BEE-CONFIG-STATIC-MIXED":        {"官方账号来源不能与静态凭证混用", "移除 credential；codex 和 claude 可以同时配置。"},
+	"BEE-CONFIG-NO-SOURCE":           {"供给配置未指定账号来源或静态凭证", "重新选择供给账号，或添加 codex / claude / antigravity 配置。"},
+	"BEE-CONFIG-STATIC-MIXED":        {"官方账号来源不能与静态凭证混用", "移除 credential；codex、claude 和 antigravity 可以同时配置。"},
 	"BEE-CONFIG-STATIC-CREDENTIAL":   {"静态凭证不完整或格式错误", "检查 token、header、scheme，或使用官方账号来源。"},
 	"BEE-CONFIG-INBOX-KEY":           {"inbox_key_id 不是 64 位十六进制标识", "留空以信任 TEE 已签名的收件箱公钥，或填写要额外固定的公钥标识。"},
 	"BEE-CONFIG-PROXY":               {"代理地址不符合本地 HTTP 代理要求", "使用 http://127.0.0.1:端口，或移除 connect_proxy 并设置 HTTPS_PROXY。"},
@@ -108,20 +127,27 @@ func (m *managementMenu) unknownError(err error) {
 	m.ui.status(m.out, "❌", "31", "This operation could not be completed.", "本次操作未完成。")
 	m.details(err.Error())
 }
+
+// sentinelText is the translated meaning of the Claude Code read failures
+// that are plain sentinel errors.
+func sentinelText(err error) (bilingualText, bool) {
+	switch err {
+	case errClaudeFileMissing:
+		return bilingualText{"Claude Code sign-in file was not found; check the login and claude.config_dir.", "未找到 Claude Code 登录文件；请检查登录状态及 claude.config_dir。"}, true
+	case errClaudeFileUnavailable:
+		return bilingualText{"Cannot read the Claude Code sign-in file; it must be a regular file readable by this user.", "无法读取 Claude Code 登录文件；它必须是当前用户可读取的普通文件。"}, true
+	case errClaudeKeychainMissing:
+		return bilingualText{"The Claude Code Keychain entry was not found; check the configuration directory, sign-in and permissions.", "未找到 Claude Code 钥匙串条目；请检查配置目录、登录状态及系统权限。"}, true
+	case errClaudeKeychainUnavailable:
+		return bilingualText{"Cannot read the Claude Code Keychain; check permissions and unlock the Keychain.", "无法读取 Claude Code 钥匙串；请检查系统权限并解锁钥匙串。"}, true
+	}
+	return bilingualText{}, false
+}
+
 func (m *managementMenu) reportCause(err error) {
 	// These sentinels name stable failures; their full meaning is translated,
 	// while any wrapper carrying extra evidence falls through to original details.
-	var text bilingualText
-	switch err {
-	case errClaudeFileMissing:
-		text = bilingualText{"Claude Code sign-in file was not found; check the login and claude.config_dir.", "未找到 Claude Code 登录文件；请检查登录状态及 claude.config_dir。"}
-	case errClaudeFileUnavailable:
-		text = bilingualText{"Cannot read the Claude Code sign-in file; it must be a regular file readable by this user.", "无法读取 Claude Code 登录文件；它必须是当前用户可读取的普通文件。"}
-	case errClaudeKeychainMissing:
-		text = bilingualText{"The Claude Code Keychain entry was not found; check the configuration directory, sign-in and permissions.", "未找到 Claude Code 钥匙串条目；请检查配置目录、登录状态及系统权限。"}
-	case errClaudeKeychainUnavailable:
-		text = bilingualText{"Cannot read the Claude Code Keychain; check permissions and unlock the Keychain.", "无法读取 Claude Code 钥匙串；请检查系统权限并解锁钥匙串。"}
-	}
+	text, _ := sentinelText(err)
 	if text.en != "" {
 		m.note(text.en, text.zh)
 		return

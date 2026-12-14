@@ -32,6 +32,11 @@ import (
 //	-ldflags "-X github.com/tokhive/bee/agent.TEEApplicationIDs=... -X ..."
 //
 // ) with the new values. An empty application or policy pin fails closed.
+//
+// The pins are the fallback. A release Bee first looks for the signed TEE
+// release catalog (tee_catalog.go), whose signing key is compiled in the same
+// way, and trusts the images it lists as active; the pins apply only while no
+// verified catalog is available.
 var (
 	// TEEApplicationIDs is the comma-separated allowlist of measured images
 	// ("snp-app:<sha256>") this release trusts. Two entries cover the window
@@ -39,15 +44,25 @@ var (
 	// inbox key; remove the old one once it is retired. An image older than
 	// TEE 0.3.0 can't sign it, so pinning one keeps nothing working.
 	//
-	// snp-app:df38d993… is TEE 0.3.1, which production has run since
-	// 2026-11-20T02:55:13Z (tokhive/tee releases/catalog.json). Staging runs a
-	// different build of the same source and needs a build override.
-	TEEApplicationIDs = "snp-app:df38d99343f65e66ff10423dbf3148812d2e891af8f5e5db5d8255e9d608bbb5"
+	// snp-app:e5328e9b… is the production build of tee 027f671 (the vendor
+	// whitelist of tee#27), which production has run since
+	// 2026-11-27T03:07:53Z (tokhive/tee releases/catalog.json). snp-app:df38d993…
+	// is TEE 0.3.1, which it replaced; it stays for the rollback window. Staging
+	// runs different builds and needs a build override.
+	TEEApplicationIDs = "snp-app:e5328e9b35ba48d219bd5f8d573afd2fc075ee22b558f1a8679d7108232f8f76," +
+		"snp-app:df38d99343f65e66ff10423dbf3148812d2e891af8f5e5db5d8255e9d608bbb5"
 
-	// TEEPolicyHash is the SHA-256 of the whitelist the TEE attests it loaded.
-	// On SEV-SNP the whitelist is baked into the measured image, so this is a
-	// second, explicit assertion rather than the only one.
-	TEEPolicyHash = "8dde1990d62099a666bb078a7b626f2c9335cd070e92e9a849d2ced2bff96a40"
+	// TEEPolicyHash is the comma-separated allowlist of SHA-256 digests of the
+	// whitelists the TEE may attest it loaded. On SEV-SNP the whitelist is
+	// baked into the measured image, so this is a second, explicit assertion
+	// rather than the only one. A rollout to an image with a new whitelist
+	// lists both digests beside both images, or a Bee would trust only one
+	// side of the switch; remove the old one with the old image.
+	//
+	// 57bb8385… is the whitelist of snp-app:e5328e9b…; 8dde1990… is the
+	// whitelist of TEE 0.3.1.
+	TEEPolicyHash = "57bb83859816d1531e9c839c04d27b33b1a2a82a3e5b9dfaa179770bc2ae9337," +
+		"8dde1990d62099a666bb078a7b626f2c9335cd070e92e9a849d2ced2bff96a40"
 
 	// TEEReleaseKeyPEM is the Secure Boot release-signing public key the TEE
 	// evidence is checked against. Empty leaves the key embedded in the pinned
@@ -95,7 +110,9 @@ type signedCredentialKey struct {
 
 // errInboxAttestation is an errInboxIdentity: a statement this Bee will not
 // believe means the TEE is not the enclave this build trusts, which retrying
-// cannot fix. It therefore halts and tells the operator to update Bee.
+// cannot fix. It therefore halts and tells the operator to update Bee. The one
+// exception is an image or whitelist the trust does not list yet: with the
+// online release catalog (tee_catalog.go), fetchInboxKey retries that instead.
 var errInboxAttestation = fmt.Errorf("%w: the TEE did not prove the inbox key belongs to a trusted enclave", errInboxIdentity)
 
 var (
@@ -109,7 +126,7 @@ var (
 // evidence checker; production builds always get sevsnp.
 type teeTrust struct {
 	applications  map[string]struct{}
-	policyHash    [32]byte
+	policyHashes  map[[32]byte]struct{}
 	checkEvidence func(platform.Identity) error
 }
 
@@ -136,19 +153,35 @@ func loadTEETrust() (teeTrust, error) {
 	if len(applications) == 0 {
 		return teeTrust{}, errors.New("this Bee build has no TEE application pins; update Bee")
 	}
-	policy, err := hex.DecodeString(strings.TrimSpace(TEEPolicyHash))
-	if err != nil || len(policy) != sha256.Size {
-		return teeTrust{}, errors.New("this Bee build has no usable TEE policy pin; update Bee")
+	policies := map[[32]byte]struct{}{}
+	for _, entry := range strings.Split(TEEPolicyHash, ",") {
+		policy, err := hex.DecodeString(strings.TrimSpace(entry))
+		if err != nil || len(policy) != sha256.Size {
+			return teeTrust{}, fmt.Errorf("this Bee build has no usable TEE policy pin (%q); update Bee", strings.TrimSpace(entry))
+		}
+		var hash [32]byte
+		copy(hash[:], policy)
+		policies[hash] = struct{}{}
 	}
-	trust := teeTrust{applications: applications}
-	copy(trust.policyHash[:], policy)
-	// The statement names the image it claims; the allowlist above has already
-	// checked that name, so asserting it again in the evidence is what binds
-	// the name to the hardware report.
-	trust.checkEvidence = func(identity platform.Identity) error {
-		return sevsnp.Verifier{ExpectedApp: identity.ApplicationID}.CheckEvidence(identity)
+	return teeTrust{applications: applications, policyHashes: policies, checkEvidence: checkTEEEvidence}, nil
+}
+
+// checkTEEEvidence checks the hardware report. The statement names the image
+// it claims; the allowlist has already checked that name, so asserting it
+// again in the evidence is what binds the name to the report. Tests replace
+// it; production builds always use sevsnp.
+var checkTEEEvidence = func(identity platform.Identity) error {
+	return sevsnp.Verifier{ExpectedApp: identity.ApplicationID}.CheckEvidence(identity)
+}
+
+// trustsPolicy reports whether a whitelist digest is one this build pins.
+func (t teeTrust) trustsPolicy(digest []byte) bool {
+	for policy := range t.policyHashes {
+		if subtle.ConstantTimeCompare(digest, policy[:]) == 1 {
+			return true
+		}
 	}
-	return trust, nil
+	return false
 }
 
 func validApplicationID(application string) bool {
@@ -182,8 +215,8 @@ func verifyCredentialKey(encoded, nonce []byte, trust teeTrust) (tee.InboxPublic
 	if len(statement.Nonce) != credentialKeyNonceLength || subtle.ConstantTimeCompare(statement.Nonce, nonce) != 1 {
 		return tee.InboxPublic{}, fmt.Errorf("%w: the statement answers a different challenge", errInboxAttestation)
 	}
-	if len(statement.PolicyHash) != sha256.Size || subtle.ConstantTimeCompare(statement.PolicyHash, trust.policyHash[:]) != 1 {
-		return tee.InboxPublic{}, fmt.Errorf("%w: the TEE runs a different whitelist than this release trusts", errInboxAttestation)
+	if len(statement.PolicyHash) != sha256.Size || !trust.trustsPolicy(statement.PolicyHash) {
+		return tee.InboxPublic{}, fmt.Errorf("%w: %w: the TEE runs a different whitelist than this release trusts", errInboxAttestation, errUntrustedTEE)
 	}
 	if len(statement.InboxKeyID) != sha256.Size || len(statement.InboxPublic) == 0 {
 		return tee.InboxPublic{}, fmt.Errorf("%w: the statement carries no usable inbox key", errInboxAttestation)
@@ -196,7 +229,7 @@ func verifyCredentialKey(encoded, nonce []byte, trust teeTrust) (tee.InboxPublic
 		return tee.InboxPublic{}, err
 	}
 	if _, ok := trust.applications[identity.ApplicationID]; !ok {
-		return tee.InboxPublic{}, fmt.Errorf("%w: attested image %q is not one this release trusts; update Bee", errInboxAttestation, identity.ApplicationID)
+		return tee.InboxPublic{}, fmt.Errorf("%w: %w: attested image %q is not one this release trusts", errInboxAttestation, errUntrustedTEE, identity.ApplicationID)
 	}
 	if err := trust.checkEvidence(identity); err != nil {
 		return tee.InboxPublic{}, fmt.Errorf("%w: %v", errInboxAttestation, err)
@@ -301,7 +334,18 @@ func fetchInboxKey(ctx context.Context, state localState, staticPin string) (tee
 		if err != nil {
 			return tee.InboxPublic{}, fmt.Errorf("%w: %v", errInboxAttestation, err)
 		}
-		key, err := verifyCredentialKey(response.Attestation, nonce, trust)
+		key, err := verifyCredentialKey(response.Attestation, nonce, trust.withCatalog(sharedTEECatalog.current(ctx, false)))
+		if errors.Is(err, errUntrustedTEE) && TEECatalogURL != "" {
+			// A TEE release this Bee has not seen yet: a newer signed catalog
+			// may list it, and the statement still answers this challenge.
+			key, err = verifyCredentialKey(response.Attestation, nonce, trust.withCatalog(sharedTEECatalog.current(ctx, true)))
+			if errors.Is(err, errUntrustedTEE) {
+				// No credential has left this Bee, and the release may simply
+				// not be published yet, so this is worth retrying rather than
+				// halting: the error no longer counts as errInboxIdentity.
+				return tee.InboxPublic{}, fmt.Errorf("%w: credentials were not submitted; waiting for a signed TEE release catalog that admits it: %v", errUntrustedTEE, err)
+			}
+		}
 		if err != nil {
 			return tee.InboxPublic{}, err
 		}

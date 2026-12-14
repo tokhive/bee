@@ -30,7 +30,7 @@ type openaiControlFixture struct {
 	// versions are the client_version and User-Agent each models query sent.
 	versions [][2]string
 	// identities are the originator, version header and User-Agent each models
-	// query sent: every request a real Codex makes carries the full triple.
+	// query sent: a real Codex lists its models with the full triple.
 	identities [][3]string
 }
 
@@ -411,10 +411,14 @@ func TestOpenAIReportsTheLocalCodexVersion(t *testing.T) {
 		if result.Status != "ready" || result.ClientVersion != want {
 			t.Fatalf("observation %d = %s with version %q, want ready with %q (%s)", sequence, result.Status, result.ClientVersion, want, s.failure)
 		}
-		if last := f.versions[len(f.versions)-1]; last != [2]string{want, "codex_cli_rs/" + want + codexFallbackUserAgentSuffix} {
+		// The report names the machine the queries named.
+		if " "+result.ClientPlatform != codexUserAgentSuffix() || !result.ValidFor("openai", time.Now()) {
+			t.Fatalf("observation %d reported platform %q, want %q", sequence, result.ClientPlatform, codexUserAgentSuffix())
+		}
+		if last := f.versions[len(f.versions)-1]; last != [2]string{want, "codex_cli_rs/" + want + codexUserAgentSuffix()} {
 			t.Fatalf("models were listed as %v, want %s", last, want)
 		}
-		if identity := f.identities[len(f.identities)-1]; identity != [3]string{"codex_cli_rs", want, "codex_cli_rs/" + want + codexFallbackUserAgentSuffix} {
+		if identity := f.identities[len(f.identities)-1]; identity != [3]string{"codex_cli_rs", want, "codex_cli_rs/" + want + codexUserAgentSuffix()} {
 			t.Fatalf("models were listed speaking %v, want the full codex_cli_rs identity of %s", identity, want)
 		}
 	}

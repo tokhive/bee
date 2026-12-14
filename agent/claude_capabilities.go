@@ -47,6 +47,15 @@ func localClaudeVersion(ctx context.Context) string {
 	if err != nil {
 		return defaultClaudeClientVersion
 	}
+	if version := claudeReleaseAt(ctx, path); version != "" {
+		return version
+	}
+	return defaultClaudeClientVersion
+}
+
+// claudeReleaseAt asks the claude at path for its release, empty when it
+// does not say one.
+func claudeReleaseAt(ctx context.Context, path string) string {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, path, "--version")
@@ -54,12 +63,12 @@ func localClaudeVersion(ctx context.Context) string {
 	command.WaitDelay = 100 * time.Millisecond
 	out, err := command.Output()
 	if err != nil {
-		return defaultClaudeClientVersion
+		return ""
 	}
 	// "2.1.303 (Claude Code)"
 	version, _, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
 	if !beewire.ValidClientVersion(version) {
-		return defaultClaudeClientVersion
+		return ""
 	}
 	return version
 }
@@ -347,6 +356,12 @@ func claudeQuotaNull(raw json.RawMessage) bool {
 	return len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 }
 
+// claudeSpendDisabled reports whether pay-as-you-go spend is off: enabled is
+// false, nothing is loaded or set to reload, and the figures it does read have
+// the types and values this build expects. Fields it does not know are
+// ignored, as they are in the usage windows: on 2026-12-07 spend gained
+// "spent": null, and refusing it reported every Claude account as
+// capabilities_unknown.
 func claudeSpendDisabled(raw json.RawMessage) bool {
 	type amount struct {
 		Minor    int64  `json:"amount_minor"`
@@ -370,9 +385,7 @@ func claudeSpendDisabled(raw json.RawMessage) bool {
 			Money   *amount `json:"money"`
 		} `json:"cap"`
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&spend) != nil || spend.Enabled == nil || *spend.Enabled || !claudeQuotaNull(spend.AutoReload) || !claudeQuotaNull(spend.Balance) {
+	if json.Unmarshal(raw, &spend) != nil || spend.Enabled == nil || *spend.Enabled || !claudeQuotaNull(spend.AutoReload) || !claudeQuotaNull(spend.Balance) {
 		return false
 	}
 	if spend.Percent != nil && (*spend.Percent < 0 || *spend.Percent > 10000) {
@@ -381,11 +394,14 @@ func claudeSpendDisabled(raw json.RawMessage) bool {
 	return spend.Severity == "" || spend.Severity == "normal" || spend.Severity == "warning" || spend.Severity == "critical"
 }
 
+// parseClaudeQuotaValue reads one usage window: its utilization and reset
+// time, which it requires, and the monetary and lock fields, which must be
+// empty. Fields it does not know are ignored, as unknown buckets are: on
+// 2026-12-02 every window gained utilization_precise beside utilization, and
+// refusing it reported every Claude account as capabilities_unknown.
 func parseClaudeQuotaValue(raw json.RawMessage) (claudeQuotaValue, bool) {
 	var value claudeQuotaValue
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&value) != nil || value.Used == nil || math.IsNaN(*value.Used) || math.IsInf(*value.Used, 0) || *value.Used < 0 || *value.Used > 10000 {
+	if json.Unmarshal(raw, &value) != nil || value.Used == nil || math.IsNaN(*value.Used) || math.IsInf(*value.Used, 0) || *value.Used < 0 || *value.Used > 10000 {
 		return value, false
 	}
 	// Non-null monetary or lock fields may add constraints the wire format cannot represent.
@@ -450,7 +466,7 @@ func claudeQuotaLimits(raw json.RawMessage, general map[string]claudeQuotaValue)
 func queryClaudeCapability(ctx context.Context, credential claudeCredential, path string, target any, transport http.RoundTripper) (retry time.Time, failure error) {
 	observed := observedOfficialTransport(transport)
 	transport = observed
-	defer func() { failure = finishOfficialFailure(ctx, observed, failure, credential.secret.Token) }()
+	defer func() { failure = finishOfficialFailure(observed, failure) }()
 
 	if path != "/v1/models?limit=1000" && path != "/api/oauth/usage" {
 		return time.Time{}, errClaudeCapabilityQuery

@@ -3,6 +3,7 @@
 package bee
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,6 +26,9 @@ func lockState(path string) (func(), error) {
 	}
 	if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		file.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			err = &lockHeldError{err}
+		}
 		return nil, fmt.Errorf("acquire exclusive Bee configuration lock %q: %w", file.Name(), err)
 	}
 	var once sync.Once

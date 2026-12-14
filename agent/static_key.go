@@ -2,6 +2,7 @@ package bee
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -23,13 +24,21 @@ func readStaticKeyFile(path, code string) (string, error) {
 		return "", fail(code, path+" does not exist")
 	case err != nil || !info.Mode().IsRegular():
 		return "", fail(code, path+" is not a readable regular file")
-	case info.Mode().Perm()&0077 != 0:
-		return "", failf(code, "%s has mode %04o", path, info.Mode().Perm())
 	case info.Size() > 1024:
 		return "", fail(code, path+" is too large for a key")
 	}
-	raw, err := os.ReadFile(path)
+	// Who may read the file is checked on the open file, as each system
+	// keeps it: Unix in its mode, Windows in its owner and DACL.
+	file, err := openRegularNoFollow(path)
 	if err != nil {
+		return "", fail(code, path+" is not a readable regular file")
+	}
+	defer file.Close()
+	if err := validatePrivateFile(file); err != nil {
+		return "", fail(code, err.Error())
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, 1025))
+	if err != nil || len(raw) > 1024 {
 		return "", fail(code, path+" is not a readable regular file")
 	}
 	key := strings.TrimSpace(string(raw))

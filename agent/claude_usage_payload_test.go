@@ -60,3 +60,46 @@ func TestClaudeUltraHasNoFiveHourWindow(t *testing.T) {
 		t.Fatalf("Ultra without a seven-day window: %q", reason)
 	}
 }
+
+// On 2026-12-02 every usage window gained utilization_precise beside
+// utilization. A window's unknown fields are ignored like unknown buckets;
+// its monetary and lock fields still have to be empty.
+func TestClaudeUsageWindowsIgnoreFieldsTheyDoNotRead(t *testing.T) {
+	raw, err := os.ReadFile("testdata/claude-usage-2026-10-11.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var usage map[string]map[string]any
+	var plain map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &plain); err != nil {
+		t.Fatal(err)
+	}
+	usage = map[string]map[string]any{}
+	for _, name := range []string{"five_hour", "seven_day"} {
+		var window map[string]any
+		if err := json.Unmarshal(plain[name], &window); err != nil {
+			t.Fatal(err)
+		}
+		window["utilization_precise"] = window["utilization"]
+		usage[name] = window
+	}
+	reencode := func() map[string]json.RawMessage {
+		out := map[string]json.RawMessage{}
+		for name, value := range plain {
+			out[name] = value
+		}
+		for name, window := range usage {
+			out[name], _ = json.Marshal(window)
+		}
+		return out
+	}
+	now := time.Date(2026, 10, 11, 3, 0, 0, 0, time.UTC)
+	windows, _, reason := parseClaudeQuota(reencode(), "max", now)
+	if reason != "" || len(windows) != 2 || *windows[0].UsedPercent != 27 || *windows[1].UsedPercent != 24 {
+		t.Fatalf("windows with utilization_precise: %q %+v", reason, windows)
+	}
+	usage["five_hour"]["limit_dollars"] = 50
+	if _, _, reason := parseClaudeQuota(reencode(), "max", now); reason != "five_hour has fields or values this build does not read" {
+		t.Fatalf("a window with a dollar limit was read: %q", reason)
+	}
+}

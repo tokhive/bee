@@ -168,6 +168,35 @@ func TestCapabilityClientVersionOnlyOnReadyReports(t *testing.T) {
 	}
 }
 
+// A ready OpenAI report may name the machine's Codex platform; it is checked
+// for a shape a header can carry, not for which system it names.
+func TestCapabilityClientPlatformOnlyOnReadyOpenAIReports(t *testing.T) {
+	now := time.Now()
+	used := 10
+	windows := []QuotaWindow{{Seconds: 18000, UsedPercent: &used, ResetAt: now.Add(time.Hour)}, {Seconds: 604800, UsedPercent: &used, ResetAt: now.Add(time.Hour)}}
+	c := Capabilities{Sequence: 1, Status: "ready", Plan: "plus", ObservedAt: now, Models: []string{}, Windows: windows}
+	for _, platform := range []string{"(Mac OS 27.2.1; arm64) unknown", "(Ubuntu 22.4.0; x86_64) xterm-256color", "(Pop!_OS 24.4.0; x86_64) iTerm.app/3.7.7", "(Unknown Unknown; unknown) unknown"} {
+		c.ClientPlatform = platform
+		if !c.ValidFor("openai", now) {
+			t.Fatalf("platform %q refused", platform)
+		}
+	}
+	for _, platform := range []string{"Mac OS 27.2.1; arm64", "(Mac OS 27.2.1; arm64)", "(Mac OS 27.2.1; arm64) un known", "(Mac OS 27.2.1; arm64) unknown\r\nX: 1", "(Mac OS (27); arm64) unknown", "(Mac OS 27.2.1; arm64) caf\u00e9"} {
+		c.ClientPlatform = platform
+		if c.ValidFor("openai", now) {
+			t.Fatalf("platform %q accepted", platform)
+		}
+	}
+	c.ClientPlatform, c.Plan = "(Mac OS 27.2.1; arm64) unknown", "pro"
+	if c.ValidFor("claude", now) {
+		t.Fatal("a Claude report carried a Codex platform")
+	}
+	unknown := Capabilities{Sequence: 1, Status: "unknown", ObservedAt: now, Models: []string{}, Windows: []QuotaWindow{}, ClientPlatform: "(Mac OS 27.2.1; arm64) unknown"}
+	if unknown.ValidFor("openai", now) {
+		t.Fatal("an unknown report carried a platform")
+	}
+}
+
 func TestCapabilityCreditsOnlyOnReadyOpenAIReports(t *testing.T) {
 	now := time.Now()
 	used := 10

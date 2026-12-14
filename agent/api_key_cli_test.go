@@ -1,0 +1,378 @@
+package bee
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/tokhive/bee/beewire"
+)
+
+// apiKeyCLIFixture is a paired device beside a Hive answering for its keys,
+// with the providers' model listings stood in for.
+func apiKeyCLIFixture(t *testing.T) (configPath string, hive *appKeysHive) {
+	t.Helper()
+	hive = newAppKeysHive(t)
+	configPath = filepath.Join(t.TempDir(), "bee.json")
+	if err := saveState(configPath, localState{Hive: hive.URL, Name: "server", Credential: "bee_" + strings.Repeat("c", 43), Identity: &beewire.Identity{ID: "dev_1"}}); err != nil {
+		t.Fatal(err)
+	}
+	listing := newKeyListing(t)
+	apiKeyCommandListing = listing
+	input := setupInput
+	t.Cleanup(func() { apiKeyCommandListing, setupInput = "", input })
+	return configPath, hive
+}
+
+func apiKeyRun(t *testing.T, input string, args ...string) (string, error) {
+	t.Helper()
+	setupInput = strings.NewReader(input)
+	var out bytes.Buffer
+	err := run(context.Background(), append([]string{"api-key"}, args...), &out)
+	return out.String(), err
+}
+
+func egressAt(t *testing.T, configPath string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(defaultEgressPath(configPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	return fields
+}
+
+func TestAPIKeyCommandAddsZhipuKeys(t *testing.T) {
+	config, _ := apiKeyCLIFixture(t)
+	out, err := apiKeyRun(t, "good-zhipu-AAAA\n", "add", "--config", config, "--kind", "zhipu_api", "--name", "team")
+	if err != nil {
+		t.Fatal(err, out)
+	}
+	if !strings.Contains(out, "…AAAA") || !strings.Contains(out, "glm-5.4, glm-5.3") || !strings.Contains(out, "next start") {
+		t.Fatalf("out = %s", out)
+	}
+	fields := egressAt(t, config)
+	entry := fields["zhipu_api"].(map[string]any)
+	if !slices.Equal(anyStrings(entry["models"]), []string{"glm-5.4", "glm-5.3"}) || !slices.Contains(anyStrings(fields["targets"]), "open.bigmodel.cn:443") {
+		t.Fatalf("egress = %v", fields)
+	}
+	if raw, _ := os.ReadFile(entry["key_file"].(string)); strings.TrimSpace(string(raw)) != "good-zhipu-AAAA" {
+		t.Fatalf("key file holds %q", raw)
+	}
+	// One key of each kind: the Coding Plan key goes beside it, read from a
+	// file, and a second pay-as-you-go key is refused.
+	keyFile := filepath.Join(t.TempDir(), "coding.key")
+	os.WriteFile(keyFile, []byte("good-coding-BBBB\n"), 0o600)
+	if out, err := apiKeyRun(t, "", "add", "--config", config, "--kind", "zhipu_coding", "--key-file", keyFile); err != nil {
+		t.Fatal(err, out)
+	}
+	if _, err := apiKeyRun(t, "good-zhipu-CCCC\n", "add", "--config", config, "--kind", "zhipu_api"); refusalCode(err) != "api_key_kind_taken" {
+		t.Fatalf("a second zhipu_api key: %v", err)
+	}
+	if _, err := apiKeyRun(t, "bad-zhipu-DDDD\n", "add", "--config", config, "--kind", "zhipu_coding"); refusalCode(err) != "api_key_rejected" {
+		t.Fatalf("a refused key: %v", err)
+	}
+	if _, err := apiKeyRun(t, "", "add", "--config", config, "--kind", "zhipu_coding"); err == nil || !strings.Contains(err.Error(), "no key given") {
+		t.Fatalf("no key: %v", err)
+	}
+	if _, err := apiKeyRun(t, "good-x\n", "add", "--config", config, "--kind", "claude_api"); err == nil || !strings.Contains(err.Error(), "--kind") {
+		t.Fatalf("a kind Bee does not add: %v", err)
+	}
+}
+
+func TestAPIKeyCommandListsKeysWithHive(t *testing.T) {
+	config, _ := apiKeyCLIFixture(t)
+	if out, err := apiKeyRun(t, "", "list", "--config", config); err != nil || !strings.Contains(out, "No API key") {
+		t.Fatalf("empty list: %s %v", out, err)
+	}
+	apiKeyRun(t, "good-zhipu-AAAA\n", "add", "--config", config, "--kind", "zhipu_api", "--name", "team")
+	out, err := apiKeyRun(t, "", "list", "--config", config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Zhipu pay-as-you-go · team · …AAAA", "added by Bee", "models: glm-5.4, glm-5.3", "Hive: taking new work"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in %s", want, out)
+		}
+	}
+	if strings.Contains(out, "good-zhipu") {
+		t.Fatal("the list shows the key")
+	}
+	out, err = apiKeyRun(t, "", "list", "--config", config, "--json")
+	var views []apiKeyView
+	if err != nil || json.Unmarshal([]byte(out), &views) != nil || len(views) != 1 || views[0].Kind != "zhipu_api" || views[0].Supply == nil {
+		t.Fatalf("json: %s %v", out, err)
+	}
+}
+
+func TestAPIKeyCommandChoosesModels(t *testing.T) {
+	config, _ := apiKeyCLIFixture(t)
+	if _, err := apiKeyRun(t, "", "models", "--config", config, "--kind", "zhipu_api"); err == nil {
+		t.Fatal("models of a kind with no key")
+	}
+	apiKeyRun(t, "good-zhipu-AAAA\n", "add", "--config", config, "--kind", "zhipu_api")
+	if out, err := apiKeyRun(t, "", "models", "--config", config, "--kind", "zhipu_api", "--models", "glm-5.4, glm-5.4"); err != nil || !strings.Contains(out, "now supply: glm-5.4") {
+		t.Fatalf("select: %s %v", out, err)
+	}
+	if got := anyStrings(egressAt(t, config)["zhipu_api"].(map[string]any)["models"]); !slices.Equal(got, []string{"glm-5.4"}) {
+		t.Fatalf("models = %v", got)
+	}
+	out, err := apiKeyRun(t, "", "models", "--config", config, "--kind", "zhipu_api")
+	if err != nil || !strings.Contains(out, "Selected: glm-5.4") || !strings.Contains(out, "added: glm-5.3") {
+		t.Fatalf("show: %s %v", out, err)
+	}
+}
+
+// Adding works while Bee runs and says it takes effect on a restart;
+// removing waits until that Bee stops, since it would keep supplying the key.
+func TestAPIKeyCommandWhileBeeRuns(t *testing.T) {
+	config, hive := apiKeyCLIFixture(t)
+	unlock, err := lockDevice(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := apiKeyRun(t, "good-zhipu-AAAA\n", "add", "--config", config, "--kind", "zhipu_api")
+	if err != nil || !strings.Contains(out, "restart it") {
+		t.Fatalf("add while running: %s %v", out, err)
+	}
+	views, _ := cliKeyFiles(config).views()
+	if _, err := apiKeyRun(t, "", "remove", "--config", config, "--id", views[0].ID, "--yes"); !errors.Is(err, ErrAlreadyRunning) {
+		t.Fatalf("remove while running: %v", err)
+	}
+	unlock()
+	if len(hive.recorded()) != 0 {
+		t.Fatalf("Hive was asked %v", hive.recorded())
+	}
+}
+
+func TestAPIKeyCommandRemovesAKey(t *testing.T) {
+	config, hive := apiKeyCLIFixture(t)
+	apiKeyRun(t, "good-zhipu-AAAA\n", "add", "--config", config, "--kind", "zhipu_api")
+	apiKeyRun(t, "good-key-BBBB\n", "add", "--config", config, "--kind", "openai_api")
+	views, _ := cliKeyFiles(config).views()
+	zhipu := views[slices.IndexFunc(views, func(v apiKeyView) bool { return v.Kind == "zhipu_api" })]
+	if _, err := apiKeyRun(t, "", "remove", "--config", config, "--id", zhipu.ID); err == nil || !strings.Contains(err.Error(), "--yes") {
+		t.Fatalf("remove with no answer: %v", err)
+	}
+	if _, err := apiKeyRun(t, "", "remove", "--config", config); err == nil {
+		t.Fatal("remove without an id")
+	}
+	out, err := apiKeyRun(t, "", "remove", "--config", config, "--id", zhipu.ID, "--yes")
+	if err != nil || !strings.Contains(out, "Removed the key") {
+		t.Fatalf("remove: %s %v", out, err)
+	}
+	fields := egressAt(t, config)
+	if fields["zhipu_api"] != nil || slices.Contains(anyStrings(fields["targets"]), "open.bigmodel.cn:443") || fields["openai_api"] == nil {
+		t.Fatalf("egress = %v", fields)
+	}
+	if _, err := os.Stat(filepath.Dir(zhipu.file)); !os.IsNotExist(err) {
+		t.Fatalf("the key's directory stays: %v", err)
+	}
+	if calls := hive.recorded(); !slices.Equal(calls, []string{"RELEASE zhipu_api " + zhipu.KeyFingerprint[:8]}) {
+		t.Fatalf("Hive calls = %v", calls)
+	}
+	records, _ := readAPIKeys(config)
+	if len(records) != 1 || records[0].Kind != "openai_api" {
+		t.Fatalf("records = %+v", records)
+	}
+}
+
+// A key written in the egress configuration by hand can be removed too; its
+// file is the operator's and stays.
+func TestAPIKeyCommandRemovesAKeyWrittenByHand(t *testing.T) {
+	config, _ := apiKeyCLIFixture(t)
+	keyFile := filepath.Join(filepath.Dir(config), "zhipu.key")
+	writePrivateFile(keyFile, []byte("good-hand-EEEE\n"), ".fixture-*")
+	egress, _ := json.Marshal(map[string]any{"targets": []string{"open.bigmodel.cn:443"}, "zhipu_api": map[string]any{"key_file": keyFile, "models": []string{"glm-5.4"}}})
+	writePrivateFile(defaultEgressPath(config), egress, ".fixture-*")
+	views, _ := cliKeyFiles(config).views()
+	if len(views) != 1 || views[0].Managed != apiKeyManagedEgress {
+		t.Fatalf("views = %+v", views)
+	}
+	out, err := apiKeyRun(t, "", "remove", "--config", config, "--id", views[0].ID, "--yes")
+	if err != nil || !strings.Contains(out, "is left where it is") {
+		t.Fatalf("remove: %s %v", out, err)
+	}
+	if _, err := os.Stat(keyFile); err != nil {
+		t.Fatalf("the operator's key file went: %v", err)
+	}
+}
+
+func TestAPIKeyCommandUsage(t *testing.T) {
+	if out, err := apiKeyRun(t, "", "-h"); err != nil || !strings.Contains(out, "bee api-key add --kind KIND") {
+		t.Fatalf("help: %s %v", out, err)
+	}
+	if _, err := apiKeyRun(t, ""); err == nil {
+		t.Fatal("no subcommand")
+	}
+	if _, err := apiKeyRun(t, "", "rotate"); err == nil {
+		t.Fatal("unknown subcommand")
+	}
+	if _, err := apiKeyRun(t, "", "add", "--key", "good-zhipu-AAAA"); err == nil {
+		t.Fatal("a key taken as an argument")
+	}
+}
+
+func TestMenuAddsChoosesAndRemovesAKey(t *testing.T) {
+	config, hive := apiKeyCLIFixture(t)
+	m, out := menuFixture(t, "2\nteam\ngood-zhipu-AAAA\n")
+	m.configPath, m.egressPath = config, defaultEgressPath(config)
+	if err := m.addKey(); err != nil {
+		t.Fatal(err, out)
+	}
+	if !strings.Contains(out.String(), "Key 已添加") || !strings.Contains(out.String(), "下次启动时开始生效") {
+		t.Fatalf("add: %s", out)
+	}
+	// The only kind with a key is offered; models are chosen by number.
+	m.in.Reset(strings.NewReader("1\n2\n"))
+	out.Reset()
+	if err := m.chooseKeyModels(); err != nil {
+		t.Fatal(err, out)
+	}
+	if got := anyStrings(egressAt(t, config)["zhipu_api"].(map[string]any)["models"]); !slices.Equal(got, []string{"glm-5.3"}) {
+		t.Fatalf("models = %v; %s", got, out)
+	}
+	out.Reset()
+	if err := m.listKeys(); err != nil || !strings.Contains(out.String(), "智谱按量 · team · …AAAA") || !strings.Contains(out.String(), "Hive：正在接单") {
+		t.Fatalf("list: %s %v", out, err)
+	}
+	m.in.Reset(strings.NewReader("1\n1\n"))
+	out.Reset()
+	if err := m.removeKey(); err != nil || !strings.Contains(out.String(), "Key 已删除") {
+		t.Fatalf("remove: %s %v", out, err)
+	}
+	if views, _ := cliKeyFiles(config).views(); len(views) != 0 {
+		t.Fatalf("views = %+v", views)
+	}
+	if len(hive.recorded()) != 1 {
+		t.Fatalf("Hive calls = %v", hive.recorded())
+	}
+	m.in.Reset(strings.NewReader("1\n\n"))
+	out.Reset()
+	if err := m.commandHelp("api-key"); err != nil || !strings.Contains(out.String(), "bee api-key list") {
+		t.Fatalf("command help: %s %v", out, err)
+	}
+}
+
+// serviceKeysFixture is a paired device run by an active background
+// service that holds the device configuration until it is stopped.
+func serviceKeysFixture(t *testing.T, releaseOnStop bool) (*managementMenu, *bytes.Buffer, *[]string) {
+	t.Helper()
+	s, _ := managedFixture(t)
+	hive := newAppKeysHive(t)
+	if err := saveState(s.configPath, localState{Hive: hive.URL, Name: "server", Credential: "bee_" + strings.Repeat("c", 43), Identity: &beewire.Identity{ID: "dev_1"}}); err != nil {
+		t.Fatal(err)
+	}
+	apiKeyCommandListing = newKeyListing(t)
+	input := setupInput
+	t.Cleanup(func() { apiKeyCommandListing, setupInput = "", input })
+	unlock, err := lockDevice(s.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { unlock() })
+	active := "active"
+	calls := []string{}
+	s.execute = func(_ context.Context, name string, args []string, _ io.Reader, _ io.Writer) (string, error) {
+		if len(args) > 0 && args[0] == "show" {
+			return "LoadState=loaded\nActiveState=" + active + "\nUnitFileState=enabled\nUser=dayong\nFragmentPath=" + s.unitPath + "\nDropInPaths=\nNeedDaemonReload=no\n", nil
+		}
+		action := args[len(args)-2]
+		calls = append(calls, action)
+		switch action {
+		case "stop":
+			active = "inactive"
+			if releaseOnStop {
+				unlock()
+				unlock = func() {}
+			}
+		case "start":
+			active = "active"
+		}
+		return "", nil
+	}
+	m, out := menuFixture(t, "")
+	m.configPath, m.egressPath, m.service = s.configPath, s.egressPath, s
+	return m, out, &calls
+}
+
+func addKeysForMenu(t *testing.T, m *managementMenu, keys map[string]string) {
+	t.Helper()
+	files := m.keyFiles()
+	for kind, key := range keys {
+		if _, err := files.add(context.Background(), apiKeyRequest{Kind: kind, Key: key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The service stops for the removal and starts again with what is left.
+func TestMenuRemovesAKeyAroundTheBackgroundService(t *testing.T) {
+	m, out, calls := serviceKeysFixture(t, true)
+	addKeysForMenu(t, m, map[string]string{"zhipu_api": "good-zhipu-AAAA", "zhipu_coding": "good-coding-BBBB"})
+	m.in.Reset(strings.NewReader("1\n1\n"))
+	if err := m.removeKey(); err != nil {
+		t.Fatal(err, out)
+	}
+	if !slices.Equal(*calls, []string{"stop", "start"}) || !strings.Contains(out.String(), "Key 已删除") {
+		t.Fatalf("calls = %v; %s", *calls, out)
+	}
+	if views, _ := m.keyFiles().views(); len(views) != 1 || views[0].Kind != "zhipu_coding" {
+		t.Fatalf("views = %+v", views)
+	}
+}
+
+// With the last key gone there is no egress.json and the service would not
+// start: the removal is reported and the service is left stopped.
+func TestMenuRemovingTheLastKeyLeavesTheServiceStopped(t *testing.T) {
+	m, out, calls := serviceKeysFixture(t, true)
+	addKeysForMenu(t, m, map[string]string{"zhipu_api": "good-zhipu-AAAA"})
+	m.in.Reset(strings.NewReader("1\n1\n"))
+	if err := m.removeKey(); err != nil {
+		t.Fatal(err, out)
+	}
+	if !slices.Equal(*calls, []string{"stop"}) || !strings.Contains(out.String(), "Key 已删除") || !strings.Contains(out.String(), "后台服务保持停止") {
+		t.Fatalf("calls = %v; %s", *calls, out)
+	}
+}
+
+// When the removal cannot run after the service stopped, the service starts
+// again and nothing panics.
+func TestMenuRestartsTheServiceWhenRemovalFails(t *testing.T) {
+	m, out, calls := serviceKeysFixture(t, false)
+	addKeysForMenu(t, m, map[string]string{"zhipu_api": "good-zhipu-AAAA"})
+	m.in.Reset(strings.NewReader("1\n1\n"))
+	if err := m.removeKey(); !errors.Is(err, ErrAlreadyRunning) {
+		t.Fatalf("err = %v; %s", err, out)
+	}
+	if !slices.Equal(*calls, []string{"stop", "start"}) {
+		t.Fatalf("calls = %v", *calls)
+	}
+	if views, _ := m.keyFiles().views(); len(views) != 1 {
+		t.Fatalf("views = %+v", views)
+	}
+}
+
+// The desktop app's proxy is used for the first key, before egress.json.
+func TestAPIKeyFilesUseTheDesktopProxyWithoutEgress(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "bee.json")
+	if err := writeDesktopNetwork(config, networkFile{ConnectProxy: "http://127.0.0.1:7890"}); err != nil {
+		t.Fatal(err)
+	}
+	if files := cliKeyFiles(config); files.transport == nil {
+		t.Fatal("no proxy transport without egress.json")
+	}
+	if files := cliKeyFiles(filepath.Join(t.TempDir(), "bee.json")); files.transport != nil {
+		t.Fatal("a proxy transport with no proxy named")
+	}
+}

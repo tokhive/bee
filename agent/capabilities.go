@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/tokhive/bee/beewire"
@@ -102,15 +103,7 @@ func (s capabilitySource) valid() bool {
 // defaultCodexClientVersion is the Codex release Bee speaks as when neither
 // the installed Codex nor its directory says which one runs. Keep it equal to
 // Hive's.
-const defaultCodexClientVersion = "0.161.0"
-
-// codexFallbackUserAgentSuffix is the OS, architecture and terminal segment a
-// Codex client's User-Agent always carries after its release. Every request
-// Bee itself sends — capability queries and OAuth refreshes, not only the
-// responses Hive relays — speaks the same fixed tail, so the upstream never
-// sees a shape no real Codex produces. Keep it equal to Hive's
-// (codexFallbackUserAgentSuffix in hive/internal/service/codex_responses.go).
-const codexFallbackUserAgentSuffix = " (Ubuntu 22.4.0; x86_64) xterm-256color"
+const defaultCodexClientVersion = "0.175.0"
 
 // installedCodexVersion reads the release of the codex on PATH; tests
 // replace it.
@@ -213,10 +206,10 @@ const officialCapabilityQueryTimeout = 10 * time.Minute
 // empty on success, the time a 429 asked to be left alone until, and whether
 // upstream rejected the token itself.
 func (s capabilitySource) query(ctx context.Context, credential codexCredential, path string, target any) (failure string, retry time.Time, rejected bool) {
-	observed := observedOfficialTransport(s.transport)
+	observed := observedOfficialTransport(codexTransport(s.transport))
 	defer func() {
 		if failure != "" {
-			failure = finishOfficialFailure(ctx, observed, errors.New(failure), credential.Secret.Token).Error()
+			failure = finishOfficialFailure(observed, errors.New(failure)).Error()
 		}
 	}()
 
@@ -233,14 +226,18 @@ func (s capabilitySource) query(ctx context.Context, credential codexCredential,
 	if err != nil {
 		return "invalid capability query URL", time.Time{}, false
 	}
-	req.Header.Set("Authorization", "Bearer "+credential.Secret.Token)
-	req.Header.Set("ChatGPT-Account-Id", credential.AccountID)
-	// A real Codex pairs its originator with a User-Agent of the same release
-	// and terminal shape on every request to the backend API; a bare
-	// codex_cli_rs/<release> with no originator is a shape it never sends.
-	req.Header.Set("Originator", "codex_cli_rs")
-	req.Header.Set("Version", s.version)
-	req.Header.Set("User-Agent", "codex_cli_rs/"+s.version+codexFallbackUserAgentSuffix)
+	// Codex sends the two with different clients, and each writes its own
+	// head (see codexWireTransport). The models catalog goes through its API
+	// client: the release, the account, then the originator and User-Agent
+	// every request of that client carries. The usage goes through its
+	// account client, which names itself by User-Agent alone, ahead of the
+	// account, and sends neither originator nor version.
+	bearer, agent := "Bearer "+credential.Secret.Token, "codex_cli_rs/"+s.version+codexUserAgentSuffix()
+	if strings.HasPrefix(reference.Path, "/backend-api/codex/") {
+		req = codexHead(req, "version", s.version, "authorization", bearer, "chatgpt-account-id", credential.AccountID, "originator", "codex_cli_rs", "user-agent", agent)
+	} else {
+		req = codexHead(req, "user-agent", agent, "authorization", bearer, "chatgpt-account-id", credential.AccountID)
+	}
 	// The models catalog is hundreds of kilobytes. A slow link needs more than a
 	// minute; 5 seconds returns a truncated body that cannot be decoded.
 	client := &http.Client{Transport: observed, Timeout: officialCapabilityQueryTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -262,7 +259,7 @@ func (s capabilitySource) query(ctx context.Context, credential codexCredential,
 	}
 	decoder := json.NewDecoder(io.LimitReader(res.Body, 1<<20))
 	if err := decoder.Decode(target); err != nil {
-		return fmt.Sprintf("decode %s response HTTP %d: %s; required=capability JSON", reference.Path, res.StatusCode, desktopSafeText(err.Error(), credential.Secret.Token)), time.Time{}, false
+		return fmt.Sprintf("decode %s response HTTP %d: %s; required=capability JSON", reference.Path, res.StatusCode, safeText(err.Error(), credential.Secret.Token)), time.Time{}, false
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return fmt.Sprintf("decode %s response: trailing JSON result=%v; required=EOF", reference.Path, err), time.Time{}, false
@@ -360,6 +357,19 @@ func subscriptionSpendAvailable(raw json.RawMessage) bool {
 // would keep sending model metadata it still thinks is fresh and Hive rejects
 // as expired. Times without the reading compare on the wall clock.
 func wallNow() time.Time { return time.Now().Round(0) }
+
+// capabilitySequences numbers capability reports for the whole process.
+//
+// Hive keeps a platform's newest report per connection and refuses one whose
+// sequence is not above it (409 stale_observation). A counter kept by each
+// source started again at one whenever a desktop account was removed and added
+// back, because adding builds a new source on the connection already open, and
+// Hive then refused that account's reports until Bee reconnected. One counter
+// for every source only ever rises, so no source on the connection can fall
+// behind a number an earlier one used.
+var capabilitySequences atomic.Int64
+
+func nextCapabilitySequence() int64 { return capabilitySequences.Add(1) }
 
 func (s *capabilitySource) observe(ctx context.Context, credential codexCredential, sequence int64) beewire.Capabilities {
 	now := wallNow()
@@ -474,6 +484,11 @@ func (s *capabilitySource) observe(ctx context.Context, credential codexCredenti
 	result.Status = "ready"
 	result.Plan = credential.Plan
 	result.ClientVersion = s.version
+	// The machine these queries named, for Hive to send the account's
+	// relayed requests with.
+	if platform := strings.TrimPrefix(codexUserAgentSuffix(), " "); beewire.ValidClientPlatform(platform) {
+		result.ClientPlatform = platform
+	}
 	catalog := s.metadataModels
 	result.MetadataObservedAt = s.metadataAt
 	if refreshMetadata {
@@ -526,9 +541,8 @@ func (s *capabilitySource) observe(ctx context.Context, credential codexCredenti
 
 func (cfg *egressConfig) synchronizeCapabilities(ctx context.Context, state localState, lease string, force bool) error {
 	credential := *cfg.authorization
-	cfg.capabilitySequence++
 	cfg.Capabilities.home = cfg.Codex.Home
-	snapshot := cfg.Capabilities.observe(ctx, credential, cfg.capabilitySequence)
+	snapshot := cfg.Capabilities.observe(ctx, credential, nextCapabilitySequence())
 	if logCapabilityFailure("openai", &cfg.Capabilities.logged, cfg.Capabilities.failure) {
 		cfg.announceReady = true
 	}
@@ -543,7 +557,7 @@ func (cfg *egressConfig) synchronizeCapabilities(ctx context.Context, state loca
 	report := beewire.CapabilityReport{Capabilities: snapshot, Lease: lease, AccountGeneration: cfg.accountGeneration, AccountFingerprint: hex.EncodeToString(fingerprint[:]), CredentialRevision: hex.EncodeToString(revision[:])}
 	if snapshot.Status == "ready" && !force && cfg.capabilityRevision == report.CredentialRevision && cfg.metadataGeneration == cfg.accountGeneration && cfg.metadataLease == lease && !cfg.metadataReportedAt.IsZero() && cfg.metadataReportedAt.Equal(snapshot.MetadataObservedAt) && slices.Equal(cfg.metadataModels, snapshot.Models) {
 		report.ReuseMetadata = true
-		report.Plan, report.Models, report.MetadataObservedAt, report.ClientVersion = "", nil, time.Time{}, ""
+		report.Plan, report.Models, report.MetadataObservedAt, report.ClientVersion, report.ClientPlatform = "", nil, time.Time{}, "", ""
 	}
 	if err := callState(ctx, httpClient(), state, "/api/bee/platforms/openai/capabilities", "POST", report, nil); err != nil {
 		var failure *apiFailure

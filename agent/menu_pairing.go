@@ -179,7 +179,7 @@ func (m *managementMenu) pairingFlow(state localState, reset, offerNext bool) er
 }
 
 func (m *managementMenu) backupDevice(snapshot []byte) (string, error) {
-	unlock, e := lockState(m.configPath)
+	unlock, e := lockDevice(m.configPath)
 	if e != nil {
 		return "", fmt.Errorf("lock device configuration %s: %w", m.configPath, e)
 	}
@@ -205,7 +205,7 @@ func (m *managementMenu) backupDevice(snapshot []byte) (string, error) {
 	return path, nil
 }
 func (m *managementMenu) pairDevice(hive, name string, expectMissing bool) error {
-	unlock, e := lockState(m.configPath)
+	unlock, e := lockDevice(m.configPath)
 	if e != nil {
 		return e
 	}

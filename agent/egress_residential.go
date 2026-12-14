@@ -131,7 +131,7 @@ func (r *residential) serve(ctx context.Context, stream io.ReadWriteCloser, host
 		residentialReject(hostport, "lease", err)
 		return
 	}
-	if r.seller == "" || lease.Seller != r.seller {
+	if seller := r.sellerID(); seller == "" || lease.Seller != seller {
 		residentialReject(hostport, "seller", errEgressLease)
 		return
 	}
@@ -188,6 +188,22 @@ func (r *residential) serve(ctx context.Context, stream io.ReadWriteCloser, host
 	egressDebug("residential stream opened for %q via %s", hostport, target)
 	relay.Bridge(ctx, stream, meter)
 	egressDebug("residential stream for %q closed after %d bytes", hostport, state.used.Load())
+}
+
+// sellerID is the device ID this Bee connected as. It is read on every
+// stream, so the connection that sets it on a reconnect and the streams still
+// open take the same lock.
+func (r *residential) sellerID() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.seller
+}
+
+// setSeller records the device ID of the connection that will serve streams.
+func (r *residential) setSeller(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.seller = id
 }
 
 // residentialRules normalises the configured suffixes and orders them longest

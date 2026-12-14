@@ -745,7 +745,7 @@ func (cfg *egressConfig) start(ctx context.Context, conn *websocket.Conn, out io
 		if identity != nil {
 			// The device ID is what Hive lists and dials by, so the token must
 			// name the same seller or the lease is refused here.
-			cfg.residential.seller = identity.ID
+			cfg.residential.setSeller(identity.ID)
 		} else {
 			slog.Warn("residential egress unusable: Bee has no identity", "module", "egress")
 		}

@@ -64,7 +64,7 @@ func residentialForTest(t *testing.T, target string, allowPrivate bool) (*reside
 	if err != nil {
 		t.Fatal(err)
 	}
-	plane.seller = "seller-1"
+	plane.setSeller("seller-1")
 	plane.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
 	}

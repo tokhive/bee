@@ -155,17 +155,15 @@ func (r *residential) serve(ctx context.Context, stream io.ReadWriteCloser, host
 		residentialReject(hostport, "destination", errEgressLease)
 		return
 	}
-	// The buyer paid for lease.BPS and the seller's rule may only tighten it.
-	// The rate belongs to the lease, not to one stream: eight parallel streams
-	// must share the ceiling the buyer paid for instead of each getting it.
-	bps := lease.BPS
-	if ruleBPS > 0 && (bps <= 0 || ruleBPS < bps) {
-		bps = ruleBPS
+	// The buyer paid for lease.BPS and the seller's ceiling may only tighten
+	// it. That rate belongs to the lease, not to one stream, so it is the same
+	// whichever host admitted the first stream; a suffix rule tightens the one
+	// stream it matched instead.
+	leaseBPS := lease.BPS
+	if r.maxBPS > 0 && (leaseBPS <= 0 || leaseBPS > r.maxBPS) {
+		leaseBPS = r.maxBPS
 	}
-	if r.maxBPS > 0 && (bps <= 0 || bps > r.maxBPS) {
-		bps = r.maxBPS
-	}
-	state, ok := r.admit(lease, bps)
+	state, ok := r.admit(lease, leaseBPS)
 	if !ok {
 		residentialReject(hostport, "admission", errEgressLease)
 		return
@@ -184,6 +182,7 @@ func (r *residential) serve(ctx context.Context, stream io.ReadWriteCloser, host
 		limit:  lease.ByteCap,
 		used:   &state.used,
 		bucket: state.bucket,
+		rule:   newEgressBucket(ruleBPS),
 		ctx:    ctx,
 	}
 	egressDebug("residential stream opened for %q via %s", hostport, target)
@@ -298,7 +297,10 @@ type egressMeter struct {
 	limit  int64
 	used   *atomic.Int64
 	bucket *egressBucket
-	ctx    context.Context
+	// rule is the matched suffix rule's own bucket. It is per stream, so one
+	// stream to a capped host does not slow the hostless streams beside it.
+	rule *egressBucket
+	ctx  context.Context
 }
 
 func (m *egressMeter) Read(p []byte) (int, error) {
@@ -307,11 +309,17 @@ func (m *egressMeter) Read(p []byte) (int, error) {
 		if !m.charge(n) {
 			return 0, errEgressByteCap
 		}
-		if m.bucket != nil {
-			m.bucket.take(m.ctx, n)
-		}
+		m.shape(n)
 	}
 	return n, err
+}
+
+// shape waits for room in both buckets: the lease's shared ceiling and, when
+// the target matched a rule, that rule's ceiling for this stream. take is a
+// no-op for a missing bucket, so an unlimited stream passes straight through.
+func (m *egressMeter) shape(n int) {
+	m.bucket.take(m.ctx, n)
+	m.rule.take(m.ctx, n)
 }
 
 func (m *egressMeter) Write(p []byte) (int, error) {
@@ -322,9 +330,7 @@ func (m *egressMeter) Write(p []byte) (int, error) {
 	if int64(len(p)) > remaining {
 		p = p[:remaining]
 	}
-	if m.bucket != nil {
-		m.bucket.take(m.ctx, len(p))
-	}
+	m.shape(len(p))
 	n, err := m.Conn.Write(p)
 	if n > 0 {
 		m.charge(n)

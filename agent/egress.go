@@ -737,18 +737,29 @@ func (c *countingConn) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func (cfg *egressConfig) start(ctx context.Context, conn *websocket.Conn, out io.Writer, identity *beewire.Identity) *relay.Session {
+// start serves one connection. hiveKey is EgressPublicKeyHeader from Hive's
+// answer to it, the key leases on this connection are verified with.
+func (cfg *egressConfig) start(ctx context.Context, conn *websocket.Conn, out io.Writer, identity *beewire.Identity, hiveKey string) *relay.Session {
 	if cfg.failures == nil {
 		cfg.failures = newEgressFailures()
 	}
 	if cfg.residential != nil {
+		var seller string
 		if identity != nil {
 			// The device ID is what Hive lists and dials by, so the token must
 			// name the same seller or the lease is refused here.
-			cfg.residential.setSeller(identity.ID)
+			seller = identity.ID
 		} else {
 			slog.Warn("residential egress unusable: Bee has no identity", "module", "egress")
 		}
+		key, err := beewire.ParseEgressPublicKey(hiveKey)
+		if err != nil {
+			// A Hive that does not sell egress sends no key; leases are then
+			// refused rather than trusted unverified.
+			key = nil
+			slog.Warn("residential egress unusable: Hive sent no lease key on this connection", "module", "egress", "header", beewire.EgressPublicKeyHeader)
+		}
+		cfg.residential.setConnection(seller, key)
 	}
 	return relay.New(ctx, conn, tunnel.High, cfg.serveStream(out), relay.Options{MaxStreams: relay.BeeStreams})
 }

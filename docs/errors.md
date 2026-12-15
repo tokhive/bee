@@ -110,10 +110,6 @@ The top-level `capabilities` only enables model and quota reports for Codex, so 
 
 `capabilities.local_url` is not an HTTP address on a loopback IP. The field is only for local test fixtures; remove it for real supply.
 
-### BEE-CONFIG-EGRESS-KEY
-
-`residential.hive_key` is not 32 bytes in base64. It must hold the same key Hive signs egress leases with (`HIVE_EGRESS_KEY`); the Bee verifies every lease against it.
-
 ### BEE-CONFIG-EGRESS-PORT
 
 `residential.ports` names a port other than 80 or 443. Residential egress is a web proxy, so only those two ports are reachable.

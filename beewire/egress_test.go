@@ -1,8 +1,11 @@
 package beewire
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 )
@@ -13,6 +16,17 @@ func testEgressKey() []byte {
 		key[i] = byte(i + 7)
 	}
 	return key
+}
+
+// testEgressKeys is Hive's signing key from the test seed and the public key
+// a Bee verifies with.
+func testEgressKeys(t *testing.T, seed []byte) (ed25519.PrivateKey, ed25519.PublicKey) {
+	t.Helper()
+	signer, err := EgressSigningKey(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signer, signer.Public().(ed25519.PublicKey)
 }
 
 func testLease(now time.Time) EgressLease {
@@ -34,13 +48,13 @@ func testLease(now time.Time) EgressLease {
 
 func TestEgressLeaseRoundTrip(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
-	key := testEgressKey()
+	key, verifier := testEgressKeys(t, testEgressKey())
 	want := testLease(now)
 	token, err := SignEgressLease(key, want)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := ParseEgressLease(token, key, now.Add(time.Minute))
+	got, err := ParseEgressLease(token, verifier, now.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,22 +65,26 @@ func TestEgressLeaseRoundTrip(t *testing.T) {
 
 func TestEgressLeaseRejectsTampering(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
-	key := testEgressKey()
+	key, verifier := testEgressKeys(t, testEgressKey())
 	token, err := SignEgressLease(key, testLease(now))
 	if err != nil {
 		t.Fatal(err)
 	}
-	tampered := token[:len(token)-1]
-	if token[len(token)-1] == 'A' {
-		tampered += "B"
-	} else {
-		tampered += "A"
+	// Flip a bit inside the signature: the last base64 character also
+	// carries padding bits the decoder drops, so editing it proves nothing.
+	payload, signature, _ := strings.Cut(token, ".")
+	raw, err := base64.RawURLEncoding.DecodeString(signature)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := ParseEgressLease(tampered, key, now); !errors.Is(err, ErrEgressLeaseSignature) {
+	raw[0] ^= 1
+	tampered := payload + "." + base64.RawURLEncoding.EncodeToString(raw)
+	if _, err := ParseEgressLease(tampered, verifier, now); !errors.Is(err, ErrEgressLeaseSignature) {
 		t.Fatalf("tampered token error = %v, want signature", err)
 	}
-	other := testEgressKey()
-	other[0]++
+	seed := testEgressKey()
+	seed[0]++
+	_, other := testEgressKeys(t, seed)
 	if _, err := ParseEgressLease(token, other, now); !errors.Is(err, ErrEgressLeaseSignature) {
 		t.Fatalf("wrong key error = %v, want signature", err)
 	}
@@ -74,27 +92,27 @@ func TestEgressLeaseRejectsTampering(t *testing.T) {
 
 func TestEgressLeaseLifecycleChecks(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
-	key := testEgressKey()
+	key, verifier := testEgressKeys(t, testEgressKey())
 	lease := testLease(now)
 	token, err := SignEgressLease(key, lease)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ParseEgressLease(token, key, time.Unix(lease.Expires, 0)); !errors.Is(err, ErrEgressLeaseExpired) {
+	if _, err := ParseEgressLease(token, verifier, time.Unix(lease.Expires, 0)); !errors.Is(err, ErrEgressLeaseExpired) {
 		t.Fatalf("expired error = %v, want expired", err)
 	}
 	other := lease
 	other.Transport = EgressDirect
 	other.ID = "lease-2"
 	direct, _ := SignEgressLease(key, other)
-	if _, err := ParseEgressLease(direct, key, now); !errors.Is(err, ErrEgressLeaseTransport) {
+	if _, err := ParseEgressLease(direct, verifier, now); !errors.Is(err, ErrEgressLeaseTransport) {
 		t.Fatalf("direct transport error = %v, want transport", err)
 	}
 	old := lease
 	old.Policy = "egress-policy-v0"
 	old.ID = "lease-3"
 	mismatch, _ := SignEgressLease(key, old)
-	if _, err := ParseEgressLease(mismatch, key, now); !errors.Is(err, ErrEgressLeasePolicy) {
+	if _, err := ParseEgressLease(mismatch, verifier, now); !errors.Is(err, ErrEgressLeasePolicy) {
 		t.Fatalf("policy error = %v, want policy", err)
 	}
 	bad := lease
@@ -203,5 +221,38 @@ func TestEgressHostPortDropsAbsoluteNameDot(t *testing.T) {
 	}
 	if _, _, err := ParseEgressHostPort(".:443"); err == nil {
 		t.Fatal("a bare dot was accepted as a host")
+	}
+}
+
+// A version 1 lease was signed with the HMAC key every seller held; this
+// build refuses its layout even when the signature checks out.
+func TestEgressLeaseRefusesVersionOne(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	key, verifier := testEgressKeys(t, testEgressKey())
+	lease := testLease(now)
+	lease.Version = 1
+	token, err := SignEgressLease(key, lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseEgressLease(token, verifier, now); !errors.Is(err, ErrEgressLeaseMalformed) {
+		t.Fatalf("version 1 error = %v, want malformed", err)
+	}
+}
+
+func TestEgressPublicKeyHeader(t *testing.T) {
+	_, verifier := testEgressKeys(t, testEgressKey())
+	got, err := ParseEgressPublicKey(EncodeEgressPublicKey(verifier))
+	if err != nil || !got.Equal(verifier) {
+		t.Fatalf("public key round trip = %x, %v", got, err)
+	}
+	for _, value := range []string{"", "short", base64Std(testEgressKey()) + "AAAA"} {
+		if _, err := ParseEgressPublicKey(value); err == nil {
+			t.Fatalf("ParseEgressPublicKey(%q) accepted", value)
+		}
+	}
+	// The verification key cannot stand in for the signing key.
+	if _, err := SignEgressLease(ed25519.PrivateKey(verifier), testLease(time.Now())); err == nil {
+		t.Fatal("signed with a public key")
 	}
 }

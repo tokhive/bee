@@ -234,6 +234,9 @@ func connect(ctx context.Context, state localState, egress *egressConfig, out io
 			if egress.review != nil && egress.review.installed() {
 				controls += "," + beewire.ControlAgentReview
 			}
+			if egress.residential != nil {
+				controls += "," + beewire.ControlEgress
+			}
 			header.Set(beewire.ControlsHeader, controls)
 		}
 		conn, response, err := websocket.Dial(handshake, endpoint, &websocket.DialOptions{HTTPClient: client, HTTPHeader: header})
@@ -254,7 +257,7 @@ func connect(ctx context.Context, state localState, egress *egressConfig, out io
 				// is the tunnel torn down. Ending both at once would close
 				// the connection before the close frame could be written.
 				sessionCtx, stopSession := context.WithCancel(context.WithoutCancel(beeSession(ctx)))
-				session := egress.start(sessionCtx, conn, out)
+				session := egress.start(sessionCtx, conn, out, state.Identity)
 				stopLeaving := context.AfterFunc(ctx, func() {
 					leave(conn, beewire.CloseStopping)
 					stopSession()

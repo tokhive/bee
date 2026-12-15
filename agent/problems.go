@@ -96,10 +96,6 @@ var problems = map[string]problem{
 		"capabilities.local_url is not an HTTP address at a loopback IP",
 		"remove local_url; it exists only for local test fixtures",
 	},
-	"BEE-CONFIG-EGRESS-KEY": {
-		"residential.hive_key is not 32 bytes in base64",
-		"copy the key Hive signs egress leases with (HIVE_EGRESS_KEY), base64 encoded",
-	},
 	"BEE-CONFIG-EGRESS-PORT": {
 		"residential.ports names a port other than 80 or 443",
 		"keep only 80 and 443, or remove ports to accept both",

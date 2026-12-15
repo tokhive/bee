@@ -1,15 +1,17 @@
 // Package beewire carries the control-plane wire types shared by Hive and Bee.
 //
 // Egress leases are the authorization a buyer's relayed connection carries to
-// the seller's Bee. Hive signs one per lease; the Bee verifies it before it
-// resolves or dials a target. The token is deliberately self-contained so the
-// Bee needs no per-request call to Hive and no database: signature, expiry,
-// seller, transport, policy and byte/stream ceilings are all inside it.
+// the seller's Bee. Hive signs one per lease with an Ed25519 key only it
+// holds; the Bee verifies it with the public key Hive sends when the Bee
+// connects (EgressPublicKeyHeader), before it resolves or dials a target. No
+// seller holds anything that could sign a lease. The token is deliberately
+// self-contained so the Bee needs no per-request call to Hive and no
+// database: signature, expiry, seller, transport, policy and byte/stream
+// ceilings are all inside it.
 package beewire
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -23,7 +25,9 @@ import (
 
 const (
 	// EgressLeaseVersion is the only token layout this build understands.
-	EgressLeaseVersion = 1
+	// Version 1 was signed with an HMAC key shared with every seller; version
+	// 2 is signed with Ed25519, and a version 1 token is refused.
+	EgressLeaseVersion = 2
 
 	// EgressPolicyV1 names the target policy both sides enforce: outbound TCP
 	// only, ports 80/443, no IP literals, and no private, loopback, link-local,
@@ -38,11 +42,16 @@ const (
 	EgressRelay  = "relay"
 	EgressDirect = "direct"
 
-	// EgressKeyBytes is the shared HMAC key length. The key is distributed to
-	// Hive and the seller's Bee out of band (HIVE_EGRESS_KEY and the Bee's
-	// residential.hive_key). It authenticates Hive to the Bee; it is not a
-	// buyer credential.
-	EgressKeyBytes = 32
+	// EgressKeyBytes is the length of Hive's lease key (HIVE_EGRESS_KEY): an
+	// Ed25519 seed. Only Hive holds it; it is not a buyer credential and is
+	// never given to a Bee.
+	EgressKeyBytes = ed25519.SeedSize
+
+	// EgressPublicKeyHeader carries Hive's lease verification key, base64url
+	// without padding, on its answer to a Bee connection that offers the
+	// egress control. The Bee verifies leases on that connection with it, so
+	// a new HIVE_EGRESS_KEY reaches every Bee on its next connection.
+	EgressPublicKeyHeader = "X-Hive-Egress-Key"
 )
 
 // EgressLease is the signed authorization for one prepaid lease. Times are
@@ -73,12 +82,34 @@ var (
 	ErrEgressLeaseSeller    = errors.New("egress lease seller mismatch")
 )
 
+// EgressSigningKey is the Ed25519 private key a lease key seed stands for.
+func EgressSigningKey(seed []byte) (ed25519.PrivateKey, error) {
+	if len(seed) != EgressKeyBytes {
+		return nil, fmt.Errorf("egress key must be %d bytes", EgressKeyBytes)
+	}
+	return ed25519.NewKeyFromSeed(seed), nil
+}
+
+// EncodeEgressPublicKey renders a verification key for EgressPublicKeyHeader.
+func EncodeEgressPublicKey(key ed25519.PublicKey) string {
+	return base64.RawURLEncoding.EncodeToString(key)
+}
+
+// ParseEgressPublicKey reads EgressPublicKeyHeader.
+func ParseEgressPublicKey(value string) (ed25519.PublicKey, error) {
+	key, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(value))
+	if err != nil || len(key) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("egress public key must be %d bytes, base64url encoded", ed25519.PublicKeySize)
+	}
+	return ed25519.PublicKey(key), nil
+}
+
 // SignEgressLease returns payload.signature, both base64url without padding.
 // The JSON encoding of a struct is deterministic in Go (fixed field order), so
-// Hive and Bee sign identical bytes without a canonicalisation step.
-func SignEgressLease(key []byte, lease EgressLease) (string, error) {
-	if len(key) != EgressKeyBytes {
-		return "", fmt.Errorf("egress key must be %d bytes", EgressKeyBytes)
+// the signed bytes are the ones the Bee decodes, with no canonicalisation step.
+func SignEgressLease(key ed25519.PrivateKey, lease EgressLease) (string, error) {
+	if len(key) != ed25519.PrivateKeySize {
+		return "", fmt.Errorf("egress signing key must be %d bytes", ed25519.PrivateKeySize)
 	}
 	if lease.ID == "" || lease.Seller == "" || lease.JTI == "" || lease.MaxStreams < 1 || lease.ByteCap < 1 {
 		return "", ErrEgressLeaseMalformed
@@ -87,17 +118,15 @@ func SignEgressLease(key []byte, lease EgressLease) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	mac := hmac.New(sha256.New, key)
-	mac.Write(payload)
 	return base64.RawURLEncoding.EncodeToString(payload) + "." +
-		base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
+		base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, payload)), nil
 }
 
 // ParseEgressLease verifies a token and every invariant the Bee relies on.
 // now is passed in so callers and tests share one clock.
-func ParseEgressLease(token string, key []byte, now time.Time) (EgressLease, error) {
-	if len(key) != EgressKeyBytes {
-		return EgressLease{}, fmt.Errorf("egress key must be %d bytes", EgressKeyBytes)
+func ParseEgressLease(token string, key ed25519.PublicKey, now time.Time) (EgressLease, error) {
+	if len(key) != ed25519.PublicKeySize {
+		return EgressLease{}, fmt.Errorf("egress public key must be %d bytes", ed25519.PublicKeySize)
 	}
 	parts := strings.Split(token, ".")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
@@ -108,12 +137,10 @@ func ParseEgressLease(token string, key []byte, now time.Time) (EgressLease, err
 		return EgressLease{}, ErrEgressLeaseMalformed
 	}
 	signature, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil || len(signature) != sha256.Size {
+	if err != nil || len(signature) != ed25519.SignatureSize {
 		return EgressLease{}, ErrEgressLeaseMalformed
 	}
-	mac := hmac.New(sha256.New, key)
-	mac.Write(payload)
-	if !hmac.Equal(signature, mac.Sum(nil)) {
+	if !ed25519.Verify(key, payload, signature) {
 		return EgressLease{}, ErrEgressLeaseSignature
 	}
 	var lease EgressLease
@@ -142,8 +169,8 @@ func ParseEgressLease(token string, key []byte, now time.Time) (EgressLease, err
 	return lease, nil
 }
 
-// EgressKey decodes a base64 key in any of the usual alphabets and rejects
-// anything that is not exactly 32 bytes.
+// EgressKey decodes Hive's lease key seed (HIVE_EGRESS_KEY) in any of the
+// usual base64 alphabets and rejects anything that is not exactly 32 bytes.
 func EgressKey(value string) ([]byte, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {

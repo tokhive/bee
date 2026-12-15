@@ -2,6 +2,7 @@ package bee
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"io"
 	"log/slog"
@@ -23,8 +24,12 @@ import (
 // this block accepts streams that carry a signed Hive lease and dials the
 // arbitrary target the buyer named, instead of the fixed AI target allowlist.
 type residentialConfig struct {
-	Enabled bool   `json:"enabled"`
-	HiveKey string `json:"hive_key"`
+	Enabled bool `json:"enabled"`
+	// HiveKey is no longer read: Hive signs leases with a key only it holds
+	// and sends the verification key when the Bee connects. The field is
+	// still accepted, so a configuration written for the first residential
+	// release keeps loading, and a warning says to remove it.
+	HiveKey string `json:"hive_key,omitempty"`
 	// Ports are the destination ports a buyer may reach. Defaults to 80 and
 	// 443, and accepts only those: this is a web proxy, not an open relay.
 	Ports []int `json:"ports,omitempty"`
@@ -58,7 +63,10 @@ var (
 // bounded by the leases Hive signed: a token cannot be replayed past its
 // expiry, stream ceiling or byte ceiling.
 type residential struct {
-	key          []byte
+	// key verifies leases. It and seller come from the current connection:
+	// Hive sends the key when the Bee connects, so a Bee never holds anything
+	// that could sign a lease, and a new key reaches it on reconnection.
+	key          ed25519.PublicKey
 	seller       string
 	ports        map[int]bool
 	maxBPS       int64
@@ -82,9 +90,8 @@ type residentialLease struct {
 }
 
 func newResidential(cfg *residentialConfig) (*residential, error) {
-	key, err := beewire.EgressKey(cfg.HiveKey)
-	if err != nil {
-		return nil, fail("BEE-CONFIG-EGRESS-KEY", "")
+	if strings.TrimSpace(cfg.HiveKey) != "" {
+		slog.Warn("residential.hive_key is no longer used and can be removed: Hive sends the key that verifies leases when the Bee connects", "module", "egress")
 	}
 	ports := cfg.Ports
 	if len(ports) == 0 {
@@ -106,7 +113,6 @@ func newResidential(cfg *residentialConfig) (*residential, error) {
 		return nil, err
 	}
 	return &residential{
-		key:          key,
 		ports:        allowed,
 		maxBPS:       cfg.MaxBPS,
 		maxStreams:   maxStreams,
@@ -126,12 +132,17 @@ func newResidential(cfg *residentialConfig) (*residential, error) {
 // Hive tunnel.
 func (r *residential) serve(ctx context.Context, stream io.ReadWriteCloser, hostport, token string) {
 	defer stream.Close()
-	lease, err := beewire.ParseEgressLease(token, r.key, r.now())
+	seller, key := r.connection()
+	if key == nil {
+		residentialReject(hostport, "key", errEgressLease)
+		return
+	}
+	lease, err := beewire.ParseEgressLease(token, key, r.now())
 	if err != nil {
 		residentialReject(hostport, "lease", err)
 		return
 	}
-	if seller := r.sellerID(); seller == "" || lease.Seller != seller {
+	if seller == "" || lease.Seller != seller {
 		residentialReject(hostport, "seller", errEgressLease)
 		return
 	}
@@ -190,20 +201,21 @@ func (r *residential) serve(ctx context.Context, stream io.ReadWriteCloser, host
 	egressDebug("residential stream for %q closed after %d bytes", hostport, state.used.Load())
 }
 
-// sellerID is the device ID this Bee connected as. It is read on every
-// stream, so the connection that sets it on a reconnect and the streams still
-// open take the same lock.
-func (r *residential) sellerID() string {
+// connection is the device ID this Bee connected as and the key Hive sent
+// on that connection. They are read on every stream, so the connection that
+// sets them on a reconnect and the streams still open take the same lock.
+func (r *residential) connection() (string, ed25519.PublicKey) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.seller
+	return r.seller, r.key
 }
 
-// setSeller records the device ID of the connection that will serve streams.
-func (r *residential) setSeller(id string) {
+// setConnection records the device ID and lease key of the connection that
+// will serve streams. A nil key refuses every lease until Hive sends one.
+func (r *residential) setConnection(id string, key ed25519.PublicKey) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.seller = id
+	r.seller, r.key = id, key
 }
 
 // residentialRules normalises the configured suffixes and orders them longest

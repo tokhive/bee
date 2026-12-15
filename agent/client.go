@@ -257,7 +257,7 @@ func connect(ctx context.Context, state localState, egress *egressConfig, out io
 				// is the tunnel torn down. Ending both at once would close
 				// the connection before the close frame could be written.
 				sessionCtx, stopSession := context.WithCancel(context.WithoutCancel(beeSession(ctx)))
-				session := egress.start(sessionCtx, conn, out, state.Identity)
+				session := egress.start(sessionCtx, conn, out, state.Identity, response.Header.Get(beewire.EgressPublicKeyHeader))
 				stopLeaving := context.AfterFunc(ctx, func() {
 					leave(conn, beewire.CloseStopping)
 					stopSession()

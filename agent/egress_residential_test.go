@@ -2,7 +2,7 @@ package bee
 
 import (
 	"context"
-	"encoding/base64"
+	"crypto/ed25519"
 	"io"
 	"net"
 	"net/netip"
@@ -13,12 +13,14 @@ import (
 	"github.com/tokhive/bee/beewire"
 )
 
-func residentialKey() []byte {
-	key := make([]byte, beewire.EgressKeyBytes)
-	for i := range key {
-		key[i] = byte(31 - i)
+// residentialKey is the signing key a test Hive holds; the Bee only ever
+// gets its public half.
+func residentialKey() ed25519.PrivateKey {
+	seed := make([]byte, beewire.EgressKeyBytes)
+	for i := range seed {
+		seed[i] = byte(31 - i)
 	}
-	return key
+	return ed25519.NewKeyFromSeed(seed)
 }
 
 // echoListener accepts connections and echoes them until closed.
@@ -51,12 +53,11 @@ func echoListener(t *testing.T) (string, func()) {
 	}
 }
 
-func residentialForTest(t *testing.T, target string, allowPrivate bool) (*residential, []byte) {
+func residentialForTest(t *testing.T, target string, allowPrivate bool) (*residential, ed25519.PrivateKey) {
 	t.Helper()
 	key := residentialKey()
 	plane, err := newResidential(&residentialConfig{
 		Enabled:      true,
-		HiveKey:      base64.RawURLEncoding.EncodeToString(key),
 		Ports:        []int{80},
 		MaxStreams:   2,
 		AllowPrivate: allowPrivate,
@@ -64,7 +65,7 @@ func residentialForTest(t *testing.T, target string, allowPrivate bool) (*reside
 	if err != nil {
 		t.Fatal(err)
 	}
-	plane.setSeller("seller-1")
+	plane.setConnection("seller-1", key.Public().(ed25519.PublicKey))
 	plane.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
 	}
@@ -75,7 +76,7 @@ func residentialForTest(t *testing.T, target string, allowPrivate bool) (*reside
 	return plane, key
 }
 
-func residentialToken(t *testing.T, key []byte, lease beewire.EgressLease) string {
+func residentialToken(t *testing.T, key ed25519.PrivateKey, lease beewire.EgressLease) string {
 	t.Helper()
 	if lease.Version == 0 {
 		lease.Version = beewire.EgressLeaseVersion
@@ -289,7 +290,7 @@ func TestResidentialByteCap(t *testing.T) {
 func TestResidentialAdmission(t *testing.T) {
 	plane, key := residentialForTest(t, "127.0.0.1:9", true)
 	token := residentialToken(t, key, beewire.EgressLease{ID: "admit", MaxStreams: 1, ByteCap: 10})
-	lease, err := beewire.ParseEgressLease(token, key, time.Now())
+	lease, err := beewire.ParseEgressLease(token, key.Public().(ed25519.PublicKey), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +323,6 @@ func TestResidentialAdmission(t *testing.T) {
 func TestResidentialDomainRules(t *testing.T) {
 	plane, err := newResidential(&residentialConfig{
 		Enabled: true,
-		HiveKey: base64.RawURLEncoding.EncodeToString(residentialKey()),
 		Rules: []residentialRule{
 			{Suffix: "CN", BPS: 0},
 			{Suffix: ".example.cn", BPS: 1000},
@@ -359,7 +359,6 @@ func TestResidentialRuleValidation(t *testing.T) {
 	} {
 		_, err := newResidential(&residentialConfig{
 			Enabled: true,
-			HiveKey: base64.RawURLEncoding.EncodeToString(residentialKey()),
 			Rules:   []residentialRule{rule},
 		})
 		if err == nil {
@@ -421,5 +420,60 @@ func TestResidentialRuleDeniesAbsoluteName(t *testing.T) {
 				t.Fatal("a denied host was dialled")
 			}
 		})
+	}
+}
+
+// refusedStream serves one stream with token and reports whether the target
+// was dialled: a refused lease closes the stream without dialling.
+func refusedStream(t *testing.T, plane *residential, token string) bool {
+	t.Helper()
+	dialled := false
+	plane.dial = func(context.Context, string, string) (net.Conn, error) {
+		dialled = true
+		return nil, errEgressLease
+	}
+	client, server := net.Pipe()
+	defer client.Close()
+	done := make(chan struct{})
+	go func() {
+		plane.serve(context.Background(), server, "target.test:80", token)
+		close(done)
+	}()
+	client.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if n, err := client.Read(make([]byte, 1)); n != 0 || err == nil {
+		t.Fatalf("refused stream read n=%d err=%v", n, err)
+	}
+	<-done
+	return dialled
+}
+
+// Until Hive sends its key on a connection, every lease is refused rather
+// than trusted unverified.
+func TestResidentialRefusesLeasesWithoutHiveKey(t *testing.T) {
+	plane, key := residentialForTest(t, "127.0.0.1:1", true)
+	plane.setConnection("seller-1", nil)
+	if refusedStream(t, plane, residentialToken(t, key, beewire.EgressLease{})) {
+		t.Fatal("a lease was served with no key from Hive")
+	}
+}
+
+// A lease signed by any key but the one Hive sent is refused, whoever made it.
+func TestResidentialRefusesLeasesFromAnotherKey(t *testing.T) {
+	plane, _ := residentialForTest(t, "127.0.0.1:1", true)
+	forger := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+	if refusedStream(t, plane, residentialToken(t, forger, beewire.EgressLease{})) {
+		t.Fatal("a lease from another key was served")
+	}
+}
+
+// A configuration written for the first residential release still loads:
+// hive_key is accepted and ignored.
+func TestResidentialIgnoresLegacyHiveKey(t *testing.T) {
+	plane, err := newResidential(&residentialConfig{Enabled: true, HiveKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seller, key := plane.connection(); seller != "" || key != nil {
+		t.Fatalf("hive_key was used: %q %x", seller, key)
 	}
 }

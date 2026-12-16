@@ -40,10 +40,41 @@ type OfficialAPIStatus struct {
 	KeyFingerprint string   `json:"key_fingerprint"`
 	Ready          bool     `json:"ready"`
 	Models         []string `json:"models"`
+	// Quota is what a Zhipu Coding Plan key's account has left, as Bee last
+	// read it from Zhipu, sent only to a Hive whose registration answer says
+	// it takes one (key_quota). Hive shows it to the Provider and does not
+	// dispatch by it: Zhipu's own refusals stop the key (Hive ADR 0059).
+	Quota *KeyQuota `json:"quota,omitempty"`
 }
 
 func (s OfficialAPIStatus) Valid() bool {
-	return s.Lease != "" && validFingerprint(s.KeyFingerprint) && ValidModelIDs(s.Models)
+	return s.Lease != "" && validFingerprint(s.KeyFingerprint) && ValidModelIDs(s.Models) && (s.Quota == nil || s.Quota.Valid())
+}
+
+// KeyQuota is a plan key's quota: its tier, as the vendor names it (lite,
+// pro, max), and its windows, a five-hour one and, for newer plans, a weekly
+// one.
+type KeyQuota struct {
+	ObservedAt time.Time     `json:"observed_at"`
+	Plan       string        `json:"plan,omitempty"`
+	Windows    []QuotaWindow `json:"windows"`
+}
+
+func (q KeyQuota) Valid() bool {
+	if q.ObservedAt.IsZero() || len(q.Plan) > 32 || len(q.Windows) == 0 || len(q.Windows) > 4 {
+		return false
+	}
+	for _, r := range q.Plan {
+		if r < 0x21 || r > 0x7e {
+			return false
+		}
+	}
+	for _, w := range q.Windows {
+		if w.Seconds <= 0 || len(w.Scope) > 32 || w.UsedPercent != nil && (*w.UsedPercent < 0 || *w.UsedPercent > 100) {
+			return false
+		}
+	}
+	return true
 }
 
 // OfficialAPISupply is Hive's answer to a Bee asking about its Provider's

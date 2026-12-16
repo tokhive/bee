@@ -222,6 +222,9 @@ type officialAPISource struct {
 	listedUntil  time.Time
 	listFailure  string
 	listFailures int
+	// quota is a Coding Plan key's last quota, for its reports to a Hive
+	// that takes it.
+	quota keyQuotaReading
 }
 
 // The key is re-sealed every 10 seconds, and each re-seal reports the models
@@ -578,9 +581,11 @@ func (s *officialAPISource) sync(ctx context.Context, state localState, lease st
 	}
 	registration := beewire.CredentialRegistration{Lease: lease, Envelope: envelope}
 	p.register(&registration, &beewire.OfficialAPIKey{KeyFingerprint: print, Project: s.Project})
-	// A Hive that holds several OpenAI API keys for a Provider says how many.
+	// A Hive that holds several OpenAI API keys for a Provider says how many;
+	// one that shows a Coding Plan key's quota says it takes one.
 	var registered struct {
-		MaxKeys int `json:"max_keys"`
+		MaxKeys  int  `json:"max_keys"`
+		KeyQuota bool `json:"key_quota"`
 	}
 	if err = callState(ctx, httpClient(), state, "/api/bee/credentials", "POST", registration, &registered); err != nil {
 		return false, err
@@ -591,6 +596,16 @@ func (s *officialAPISource) sync(ctx context.Context, state localState, lease st
 	report.Ready = report.Models != nil
 	if report.Models == nil {
 		report.Models = []string{}
+	}
+	if registered.KeyQuota && p == &zhipuCoding {
+		report.Quota = s.quota.last(print, func(ctx context.Context) (*keyUsage, error) {
+			origin := p.origin
+			if s.LocalURL != "" {
+				origin = s.LocalURL
+			}
+			client := &http.Client{Transport: s.transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+			return zhipuQuota(ctx, client, origin, key)
+		})
 	}
 	if err = callState(ctx, httpClient(), state, p.statusPath, "POST", report, nil); err != nil {
 		return true, err

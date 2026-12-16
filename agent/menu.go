@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -34,9 +35,12 @@ type managementMenu struct {
 	configure              func() error
 	pair                   func() error
 	depth, navigation      int
-	updates                *updater
-	updateCheckFile        string
-	reopen                 func(file, lang string) error
+	// trail holds the titles of the menus above the current page.
+	trail           []string
+	languageFile    string
+	updates         *updater
+	updateCheckFile string
+	reopen          func(file, lang string) error
 }
 
 func (m *managementMenu) text(en, zh string) string { return m.ui.text(en, zh) }
@@ -68,17 +72,45 @@ func (m *managementMenu) rawLine(prompt string) (string, error) {
 		return strings.TrimSuffix(strings.TrimSuffix(a.s, "\n"), "\r"), nil
 	}
 }
+
+// errMenuQuit leaves the whole menu from any depth: q at any numbered prompt.
+var errMenuQuit = errors.New("menu closed")
+
+// parseChoice reads one answer to a numbered prompt. b is the same as 0
+// (back or cancel); q leaves the menu. ok is false for anything else.
+func parseChoice(answer string, max int) (n int, ok bool, err error) {
+	switch strings.ToLower(answer) {
+	case "b":
+		return 0, true, nil
+	case "q":
+		return 0, false, errMenuQuit
+	}
+	n, e := strconv.Atoi(answer)
+	return n, e == nil && n >= 0 && n <= max, nil
+}
+
+func (m *managementMenu) invalidChoice(max int) {
+	fmt.Fprintf(m.out, m.text("Enter a number from 0 to %d (b back, q quit).\n", "请输入 0 到 %d 之间的数字（b 返回，q 退出）。\n"), max)
+}
+
 func (m *managementMenu) choose(prompt string, max int) (int, error) {
 	for {
 		a, e := m.line(prompt)
 		if e != nil {
 			return 0, e
 		}
-		n, e := strconv.Atoi(a)
-		if e == nil && n >= 0 && n <= max {
+		if a == "" {
+			// A stray Enter is not a mistake worth a message.
+			continue
+		}
+		n, ok, e := parseChoice(a, max)
+		if e != nil {
+			return 0, e
+		}
+		if ok {
 			return n, nil
 		}
-		fmt.Fprintf(m.out, m.text("Enter a number from 0 to %d.\n", "请输入 0 到 %d 之间的数字。\n"), max)
+		m.invalidChoice(max)
 	}
 }
 func (m *managementMenu) confirm(summary string) (bool, error) {
@@ -88,46 +120,90 @@ func (m *managementMenu) confirm(summary string) (bool, error) {
 		if e != nil {
 			return false, e
 		}
-		switch a {
+		switch strings.ToLower(a) {
 		case "1":
 			return true, nil
-		case "", "0":
+		case "", "0", "b":
+			fmt.Fprintln(m.out, m.text("Cancelled.", "已取消。"))
 			return false, m.back()
+		case "q":
+			return false, errMenuQuit
 		default:
 			fmt.Fprintln(m.out, m.text("Enter 1 or 0.", "请输入 1 或 0。"))
 		}
 	}
 }
+
+// menuPrompt is the line under a menu. afterResult says the menu itself has
+// scrolled away behind a result, so Enter brings it back.
+func (m *managementMenu) menuPrompt(max int, afterResult bool) string {
+	var hints []string
+	if afterResult {
+		hints = append(hints, m.text("Enter shows the menu", "回车显示菜单"))
+	}
+	if m.depth > 1 {
+		hints = append(hints, m.text("b back", "b 返回"))
+	}
+	hints = append(hints, m.text("q quit", "q 退出"))
+	return fmt.Sprintf(m.text("\nSelect [0–%d] (%s): ", "\n请选择 [0–%d]（%s）："), max, strings.Join(hints, m.text(", ", " · ")))
+}
+
+func (m *managementMenu) drawMenu(title string, actions []menuAction) {
+	if m.depth == 1 {
+		m.page("")
+		m.field("Device configuration", "设备配置", m.configPath)
+		m.updateNotice()
+	} else {
+		m.page(title)
+	}
+	for i, a := range actions {
+		m.option(i+1, m.text(a.en, a.zh))
+	}
+	fmt.Fprintln(m.out)
+	back := m.text("Back", "返回上级")
+	if m.depth == 1 {
+		back = m.text("Exit", "退出")
+	}
+	m.option(0, back)
+}
+
 func (m *managementMenu) loop(title string, actions []menuAction) error {
 	m.navigation++
 	m.depth++
 	defer func() { m.depth-- }()
+	if m.depth > 1 && title != "" {
+		m.trail = append(m.trail, title)
+		defer func() { m.trail = m.trail[:len(m.trail)-1] }()
+	}
+	// A result stays on screen under the prompt instead of waiting for Enter;
+	// the next number runs from there, and Enter draws the menu again.
+	draw, afterResult := true, false
 	for {
 		if e := m.ctx.Err(); e != nil {
 			return e
 		}
-		if m.depth == 1 {
-			m.page("")
-			m.field("Device configuration", "设备配置", m.configPath)
-			m.updateNotice()
-		} else {
-			m.page(title)
+		if draw {
+			m.drawMenu(title, actions)
+			draw, afterResult = false, false
 		}
-		for i, a := range actions {
-			m.option(i+1, m.text(a.en, a.zh))
-		}
-		fmt.Fprintln(m.out)
-		back := m.text("Back", "返回上级")
-		if m.depth == 1 {
-			back = m.text("Exit", "退出")
-		}
-		m.option(0, back)
-		n, e := m.choose(fmt.Sprintf(m.text("\nSelect [0–%d]: ", "\n请选择 [0–%d]："), len(actions)), len(actions))
+		a, e := m.line(m.menuPrompt(len(actions), afterResult))
 		if errors.Is(e, io.EOF) {
 			return nil
 		}
 		if e != nil {
 			return e
+		}
+		if a == "" {
+			draw = afterResult
+			continue
+		}
+		n, ok, e := parseChoice(a, len(actions))
+		if e != nil {
+			return e
+		}
+		if !ok {
+			m.invalidChoice(len(actions))
+			continue
 		}
 		if n == 0 {
 			return nil
@@ -137,20 +213,17 @@ func (m *managementMenu) loop(title string, actions []menuAction) error {
 		if errors.Is(e, io.EOF) {
 			return io.EOF
 		}
-		if errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded) {
+		if errors.Is(e, errMenuQuit) || errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded) {
 			return e
 		}
 		if e != nil {
 			m.reportError(e)
 		}
 		if e == nil && navigation != m.navigation {
+			draw = true
 			continue
 		}
-		if _, e = m.line(m.text("\nPress Enter to return...", "\n按回车返回…")); errors.Is(e, io.EOF) {
-			return nil
-		} else if e != nil {
-			return e
-		}
+		afterResult = true
 	}
 }
 func (m *managementMenu) language() error {
@@ -162,12 +235,56 @@ func (m *managementMenu) language() error {
 	if e != nil {
 		return e
 	}
-	if n == 1 {
-		m.ui.lang = "zh"
-	} else if n == 2 {
-		m.ui.lang = "en"
+	if n == 0 {
+		return m.back()
+	}
+	m.ui.lang = map[int]string{1: "zh", 2: "en"}[n]
+	if m.languageFile != "" {
+		if e = saveMenuLanguage(m.languageFile, m.ui.lang); e != nil {
+			fmt.Fprintf(m.out, m.text("Language changed for this session; it could not be saved: %v\n", "已切换语言，但未能保存，下次打开仍需重新选择：%v\n"), e)
+			return nil
+		}
 	}
 	return m.back()
+}
+
+// menuLanguageFile keeps the language chosen in the menu, beside the default
+// device configuration. BEE_LANG, when set, still wins.
+func menuLanguageFile() string {
+	config := defaultConfigPath()
+	if config == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(config), "menu-language")
+}
+
+func saveMenuLanguage(file, lang string) error {
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(file, []byte(lang+"\n"), 0o600)
+}
+
+// initialMenuLanguage is the language the menu opens in when BEE_LANG is not
+// set: the one last chosen in it, else Chinese for a Chinese locale. An empty
+// result keeps the default.
+func initialMenuLanguage(file string, getenv func(string) string) string {
+	if file != "" {
+		if saved, err := os.ReadFile(file); err == nil {
+			if lang := strings.TrimSpace(string(saved)); lang == "zh" || lang == "en" {
+				return lang
+			}
+		}
+	}
+	for _, name := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
+		if value := getenv(name); value != "" {
+			if strings.HasPrefix(strings.ToLower(value), "zh") {
+				return "zh"
+			}
+			return ""
+		}
+	}
+	return ""
 }
 func (m *managementMenu) readDevice() (localState, error) {
 	state, err := readState(m.configPath)
@@ -206,7 +323,12 @@ func runManagement(ctx context.Context, out io.Writer) error {
 	if config == "" {
 		return errors.New("cannot locate device configuration directory")
 	}
-	m := &managementMenu{ctx: ctx, in: bufio.NewReader(os.Stdin), terminalIn: os.Stdin, out: out, ui: ui, configPath: config, egressPath: defaultEgressPath(config)}
+	m := &managementMenu{ctx: ctx, in: bufio.NewReader(os.Stdin), terminalIn: os.Stdin, out: out, ui: ui, configPath: config, egressPath: defaultEgressPath(config), languageFile: menuLanguageFile()}
+	if os.Getenv("BEE_LANG") == "" {
+		if lang := initialMenuLanguage(m.languageFile, os.Getenv); lang != "" {
+			m.ui.lang = lang
+		}
+	}
 	m.service, m.serviceErr = newManagedService(m.configPath, m.egressPath, os.Stdin, out)
 	m.checks.codex.Store, m.checks.codex.KeyringBackend = "file", "direct"
 	m.checks.claudeStore = defaultClaudeStore()
@@ -229,7 +351,7 @@ func runManagement(ctx context.Context, out io.Writer) error {
 		{"Help and version", "帮助与版本", m.help},
 		{"Change language", "切换语言", m.language},
 	})
-	if errors.Is(e, io.EOF) {
+	if errors.Is(e, io.EOF) || errors.Is(e, errMenuQuit) {
 		return nil
 	}
 	return e

@@ -44,7 +44,8 @@ func TestMenuSharedReaderKeepsConsecutiveAnswers(t *testing.T) {
 	}
 }
 func TestMenuLoopReturnsAfterFailureAndSwitchesLanguage(t *testing.T) {
-	m, out := menuFixture(t, "1\n\n2\n0\n")
+	// After a result the menu waits under it; Enter draws the menu again.
+	m, out := menuFixture(t, "1\n\n2\n\n0\n")
 	count := 0
 	e := m.loop("管理", []menuAction{{en: "Fail", zh: "失败", run: func() error { count++; return errors.New("evidence 7") }}, {en: "English", zh: "英文", run: func() error { m.ui.lang = "en"; return nil }}})
 	if e != nil {
@@ -72,7 +73,7 @@ func TestMenuNestedReturnDoesNotConsumeNextAction(t *testing.T) {
 	if err != nil || called != 1 {
 		t.Fatalf("action calls=%d error=%v\n%s", called, err, out)
 	}
-	if strings.Count(out.String(), "按回车返回") != 1 || strings.Contains(out.String(), "返回 / 退出") {
+	if strings.Contains(out.String(), "按回车返回") || strings.Count(out.String(), "回车显示菜单") != 1 || strings.Contains(out.String(), "返回 / 退出") {
 		t.Fatal(out.String())
 	}
 }
@@ -175,5 +176,85 @@ func TestMenuLogElevationNeedsExplicitConfirmation(t *testing.T) {
 				t.Fatal(*calls)
 			}
 		})
+	}
+}
+
+func TestMenuResultStaysUnderPromptUntilEnter(t *testing.T) {
+	m, out := menuFixture(t, "1\n1\n\n\n0\n")
+	count := 0
+	if e := m.loop("管理", []menuAction{{"Show", "查看", func() error { count++; fmt.Fprintln(m.out, "result-line"); return nil }}}); e != nil {
+		t.Fatal(e)
+	}
+	// Two results without a menu between them, then one Enter redraws and a
+	// second Enter on a fresh menu does nothing.
+	if count != 2 || strings.Count(out.String(), "1  查看") != 2 || strings.Contains(out.String(), "请输入 0 到") {
+		t.Fatalf("count=%d\n%s", count, out)
+	}
+}
+
+func TestMenuShortcutsGoBackAndQuit(t *testing.T) {
+	m, out := menuFixture(t, "1\nB\n1\nq\n")
+	opened := 0
+	e := m.loop("", []menuAction{{"Sub", "子菜单", func() error {
+		opened++
+		return m.loop("子菜单", []menuAction{{"Never", "不执行", func() error { t.Fatal("ran"); return nil }}})
+	}}})
+	if !errors.Is(e, errMenuQuit) || opened != 2 {
+		t.Fatalf("opened=%d error=%v\n%s", opened, e, out)
+	}
+	if !strings.Contains(out.String(), "b 返回 · q 退出") {
+		t.Fatal(out.String())
+	}
+}
+
+func TestMenuChooseIgnoresBlankAndTakesShortcuts(t *testing.T) {
+	m, out := menuFixture(t, "\n\nb\nq\n")
+	if n, e := m.choose("选择", 3); n != 0 || e != nil {
+		t.Fatal(n, e)
+	}
+	if _, e := m.choose("选择", 3); !errors.Is(e, errMenuQuit) {
+		t.Fatal(e)
+	}
+	if strings.Contains(out.String(), "请输入 0 到") {
+		t.Fatal(out.String())
+	}
+}
+
+func TestMenuConfirmSaysCancelled(t *testing.T) {
+	m, out := menuFixture(t, "b\n")
+	if ok, e := m.confirm("变更"); ok || e != nil || !strings.Contains(out.String(), "已取消") {
+		t.Fatal(ok, e, out.String())
+	}
+}
+
+func TestMenuPageShowsFullPath(t *testing.T) {
+	m, out := menuFixture(t, "1\n1\n0\n0\n")
+	err := m.loop("", []menuAction{{"Accounts", "供给账号", func() error {
+		return m.loop("供给账号", []menuAction{{"Status", "接单状态", func() error { m.page("接单状态"); return m.back() }}})
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Bee › 供给账号 › 接单状态") || strings.Contains(out.String(), "供给账号 › 供给账号") {
+		t.Fatal(out.String())
+	}
+}
+
+func TestMenuLanguageIsRememberedOrTakenFromLocale(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "dir", "menu-language")
+	env := func(values map[string]string) func(string) string { return func(k string) string { return values[k] } }
+	if got := initialMenuLanguage(file, env(map[string]string{"LANG": "zh_CN.UTF-8"})); got != "zh" {
+		t.Fatal(got)
+	}
+	if got := initialMenuLanguage(file, env(map[string]string{"LC_ALL": "en_US.UTF-8", "LANG": "zh_CN.UTF-8"})); got != "" {
+		t.Fatal(got)
+	}
+	m, _ := menuFixture(t, "2\n")
+	m.languageFile = file
+	if e := m.language(); e != nil || m.ui.lang != "en" {
+		t.Fatal(e, m.ui.lang)
+	}
+	if got := initialMenuLanguage(file, env(map[string]string{"LANG": "zh_CN.UTF-8"})); got != "en" {
+		t.Fatal(got)
 	}
 }

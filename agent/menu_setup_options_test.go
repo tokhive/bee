@@ -25,16 +25,16 @@ func TestMenuSupplyQueryIsIndependentOfAccountFailure(t *testing.T) {
 		json.NewEncoder(w).Encode(beewire.PlatformSupply{Platform: "openai", Ready: true})
 	}))
 	defer server.Close()
-	m, out := pairedMenu(t, "1\n")
+	m, out := pairedMenu(t, "")
 	state, _ := readState(m.configPath)
 	state.Hive = server.URL
 	if err := saveState(m.configPath, state); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.supplyStatus(); err != nil {
+	if err := m.platformStatus("openai"); err != nil {
 		t.Fatal(err)
 	}
-	if len(calls) != 1 || calls[0] != "/api/bee/platforms/openai" || !strings.Contains(out.String(), "可以接收新任务") {
+	if len(calls) != 2 || calls[1] != "/api/bee/platforms/openai" || !strings.Contains(out.String(), "可以接收新任务") {
 		t.Fatal(calls, out.String())
 	}
 }

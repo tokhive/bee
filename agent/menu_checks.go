@@ -18,15 +18,16 @@ type menuCheckOptions struct {
 	claudeStore string
 }
 
-func (m *managementMenu) codexChecks() error {
+// codexCheckActions are the Codex items on the OpenAI (Codex) page.
+func (m *managementMenu) codexCheckActions() []menuAction {
 	if m.checks.codex.Store == "" {
 		m.checks.codex.Store = "file"
 	}
-	return m.loop(m.text("Codex checks", "Codex 检查"), []menuAction{
+	return []menuAction{
 		{"Local sign-in · no network", "本地登录检查 · 不联网", func() error { return m.checkCodex(false) }},
 		{"Official models and subscription limits · online", "官方模型与订阅额度 · 联网查询", func() error { return m.checkCodex(true) }},
-		{"Directory and credential store", "目录与凭证存储", m.codexCheckOptions},
-	})
+		{"Codex directory and credential store", "Codex 目录与凭证存储", m.codexCheckOptions},
+	}
 }
 
 func (m *managementMenu) codexCheckOptions() error {
@@ -96,16 +97,17 @@ func (m *managementMenu) checkCodex(capabilities bool) error {
 	return nil
 }
 
-func (m *managementMenu) claudeChecks() error {
+// claudeCheckActions are the sign-in items on the Claude Code page.
+func (m *managementMenu) claudeCheckActions() []menuAction {
 	if m.checks.claudeStore == "" {
 		m.checks.claudeStore = defaultClaudeStore()
 	}
-	return m.loop(m.text("Claude Code checks", "Claude Code 检查"), []menuAction{
+	return []menuAction{
 		{"Local sign-in · no network", "本地登录检查 · 不联网", func() error { return m.checkClaude("local") }},
 		{"Official account identity · online", "官方账号身份 · 联网验证", func() error { return m.checkClaude("verify") }},
 		{"Official models and subscription limits · online", "官方模型与订阅额度 · 联网查询", func() error { return m.checkClaude("capabilities") }},
-		{"Directory and credential store", "目录与凭证存储", m.claudeCheckOptions},
-	})
+		{"Claude Code directory and credential store", "Claude Code 目录与凭证存储", m.claudeCheckOptions},
+	}
 }
 
 func (m *managementMenu) claudeCheckOptions() error {
@@ -166,17 +168,17 @@ func (m *managementMenu) checkClaude(mode string) error {
 	return nil
 }
 
-// antigravityChecks is where a Google account is signed in and inspected: Bee
-// keeps this sign-in itself, so there is no official client to send the
+// antigravityActions are where a Google account is signed in and inspected:
+// Bee keeps this sign-in itself, so there is no official client to send the
 // Provider to.
-func (m *managementMenu) antigravityChecks() error {
-	return m.loop(m.text("Google (Antigravity)", "Google (Antigravity)"), []menuAction{
+func (m *managementMenu) antigravityActions() []menuAction {
+	return []menuAction{
 		{"Sign in to Google · opens a browser here", "登录 Google 账号 · 在本机打开浏览器", func() error { return m.antigravityLogin(false) }},
 		{"Sign in to Google · browser elsewhere, paste the address", "登录 Google 账号 · 使用其他设备的浏览器并粘贴地址", func() error { return m.antigravityLogin(true) }},
 		{"Stored sign-in · no network", "已保存的登录 · 不联网", func() error { return m.checkAntigravity("local") }},
 		{"Google account and tier · online", "Google 账号与方案 · 联网验证", func() error { return m.checkAntigravity("verify") }},
 		{"Gemini and Claude models and quota · online", "Gemini 与 Claude 模型及额度 · 联网查询", func() error { return m.checkAntigravity("capabilities") }},
-	})
+	}
 }
 
 // antigravityLogin is bee antigravity-login from the menu; manual is its

@@ -64,7 +64,7 @@ func (m *managementMenu) checkUpdate() error {
 		m.note("The background service still runs the previous release.", "后台服务仍在运行旧版本。")
 		if err = m.serviceAction("restart"); err != nil {
 			// Ctrl+C and Ctrl+D leave the menu, as they do everywhere else in it.
-			if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if errors.Is(err, io.EOF) || errors.Is(err, errMenuQuit) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return err
 			}
 			m.reportError(err)

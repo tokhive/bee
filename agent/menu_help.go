@@ -15,7 +15,8 @@ func (m *managementMenu) help() error {
 			m.note("Advanced options → Run existing configuration in foreground uses existing configuration; without a default supply file, Bee connects without supplying accounts.", "高级选项 → 按现有配置前台运行：使用已有配置；没有默认供给配置时，仅保持在线，不供给账号。")
 			m.note("Ctrl+C stops this foreground Bee and exits. Run bee again to reopen the menu.", "Ctrl+C 停止本次前台 Bee 并退出程序；再次输入 bee 可重新打开菜单。")
 			m.note("A background service keeps running after you exit this menu. Boot startup requires the Linux installer service.", "后台服务在退出菜单后继续运行。开机自启需要 Linux 安装脚本配置的服务。")
-			m.note("Advanced options select session paths and allow explicit foreground operation. Pairing and account changes ask for confirmation; 0 goes back or cancels.", "高级选项可选择本次会话的路径或手动前台运行。配对与账号变更会先确认；0 返回或取消。")
+			m.note("Advanced options select session paths, allow explicit foreground operation and change the language, which is remembered. Pairing and account changes ask for confirmation; 0 or b goes back or cancels, q leaves the menu.", "高级选项可选择本次会话的路径、手动前台运行，或切换语言（会被记住）。配对与账号变更会先确认；0 或 b 返回或取消，q 退出菜单。")
+			m.note("In a terminal a number acts at once; ↑↓ (or j/k) move the highlight and Enter selects it. After a result, a number runs that item and Enter shows the menu again. BEE_MENU=lines types numbers and Enter instead.", "在终端中按数字立即执行；↑↓（或 j/k）移动高亮，回车确认。查看结果后可直接按数字执行，回车重新显示菜单。设置 BEE_MENU=lines 可改为输入数字后回车。")
 			m.note("CLI aliases: help / -h / --help; version / --version. Check for updates needs GitHub access; the other items here work offline. All subcommands keep their existing options.", "命令别名：help / -h / --help；version / --version。「检查更新」需要访问 GitHub，其余项目可离线使用。各子命令保留原有参数。")
 			return nil
 		}},

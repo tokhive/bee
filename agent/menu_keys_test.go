@@ -182,3 +182,19 @@ func TestMenuBackKeysDoNotLeaveMainMenu(t *testing.T) {
 		t.Fatal(ran, e)
 	}
 }
+
+func TestMenuHighlightKeepsItemsInLine(t *testing.T) {
+	m, _ := keyFixture(t, "")
+	m.ui.color = true
+	m.depth = 2
+	list := optionList{labels: []string{"甲", "乙 · 联网查询"}, zero: "返回上级", back: "b 返回"}
+	block := m.optionsBlock(list, 2)
+	lines := strings.Split(ansiStyle.ReplaceAllString(block, ""), "\n")
+	// Highlighted or not, every label starts in the same column.
+	if lines[1] != "  1  甲" || lines[2] != "› 2  乙 · 联网查询" || lines[4] != "  0  返回上级" {
+		t.Fatalf("%q", lines)
+	}
+	if strings.Contains(block, "\x1b[1;7m") || !strings.Contains(block, "\x1b[1;36m乙\x1b[0m\x1b[90m · 联网查询") {
+		t.Fatalf("%q", block)
+	}
+}

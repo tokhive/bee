@@ -639,7 +639,10 @@ const zh = {
     apiKey: "API Key",
     egress: "配置文件",
     payg: "无额度窗口",
-    noQuota: "智谱不提供额度查询",
+    noQuota: "还没读到额度",
+    balance: (amount: string) => `余额 ¥${amount}`,
+    balanceHead: "账户余额",
+    tier: (plan: string) => `${plan} 套餐`,
     quotaOut: (when: string) => `${when} 重置`,
     status: {
       ready: "可接单",
@@ -1353,7 +1356,10 @@ const en: Messages = {
     apiKey: "API key",
     egress: "Configuration file",
     payg: "No quota window",
-    noQuota: "Zhipu does not report the quota",
+    noQuota: "Quota not read yet",
+    balance: (amount: string) => `Balance ¥${amount}`,
+    balanceHead: "Account balance",
+    tier: (plan: string) => `${plan} plan`,
     quotaOut: (when: string) => `Resets ${when}`,
     status: {
       ready: "Ready",

@@ -88,6 +88,45 @@ describe("API keys", () => {
     expect(within(plan).getByText(/^.+ 重置$/)).toBeInTheDocument();
   });
 
+  it("a Zhipu key shows what Zhipu says it has left", async () => {
+    const soon = new Date(Date.now() + 2 * 3600e3).toISOString();
+    const windows = [
+      { seconds: 18000, used_percent: 62, reset_at: soon },
+      { seconds: 604800, used_percent: 30, reset_at: new Date(Date.now() + 4 * 86400e3).toISOString() },
+    ];
+    const ready = supply({ platform: "zhipu_coding", key_fingerprint: print("c0d1"), models: ["glm-5.4"], unsold_models: [] });
+    const plan: ApiKey = { ...coding, supply: ready, usage: { observed_at: new Date().toISOString(), plan: "lite", windows } };
+    const payg: ApiKey = { ...coding, id: "acc_key3", kind: "zhipu_api", last4: "Pa9g", key_fingerprint: print("9a96"), supply: { ...ready, platform: "zhipu_api", key_fingerprint: print("9a96") }, usage: { observed_at: new Date().toISOString(), balance: "14.68" } };
+    const broke: ApiKey = { ...payg, id: "acc_key4", last4: "Br0k", key_fingerprint: print("b40c"), usage: { observed_at: new Date().toISOString(), balance: "0.00" } };
+    await show([plan, payg, broke]);
+
+    // The row shows the window closest to running out; opened, every window and the tier.
+    const row = await screen.findByRole("article", { name: "智谱 GLM ·mT3e" });
+    expect(within(row).getByText("5 小时 · 已用 62%")).toBeInTheDocument();
+    expect(within(row).getByRole("progressbar", { name: "5 小时" })).toHaveAttribute("aria-valuenow", "62");
+    await userEvent.click(within(row).getByRole("button", { name: "展开详情" }));
+    const list = within(row).getByRole("list", { name: "额度" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(list).getByText("每周 · 已用 30%")).toBeInTheDocument();
+    expect(within(row).getByText(/Lite 套餐/)).toBeInTheDocument();
+
+    // A pay-as-you-go key shows its account's balance, an empty one in warning.
+    const paygRow = screen.getByRole("article", { name: "智谱 GLM ·Pa9g" });
+    expect(within(paygRow).getByText("余额 ¥14.68")).toBeInTheDocument();
+    expect(within(paygRow).queryByText("无额度窗口")).not.toBeInTheDocument();
+    expect(within(screen.getByRole("article", { name: "智谱 GLM ·Br0k" })).getByText("余额 ¥0.00")).toHaveClass("text-warn");
+  });
+
+  it("Hive's word that a Coding Plan ran out wins, and an unread quota says so", async () => {
+    const out: ApiKey = { ...coding, usage: { observed_at: new Date().toISOString(), plan: "lite", windows: [{ seconds: 18000, used_percent: 40 }] } };
+    const unread: ApiKey = { ...coding, id: "acc_key5", last4: "Un7d", key_fingerprint: print("u47d"), supply: supply({ platform: "zhipu_coding", key_fingerprint: print("u47d"), models: ["glm-5.4"], unsold_models: [] }) };
+    await show([out, unread]);
+    const row = await screen.findByRole("article", { name: "智谱 GLM ·mT3e" });
+    expect(within(row).getByText(/^.+ 重置$/)).toBeInTheDocument();
+    expect(within(row).queryByText("5 小时 · 已用 40%")).not.toBeInTheDocument();
+    expect(within(screen.getByRole("article", { name: "智谱 GLM ·Un7d" })).getByText("还没读到额度")).toBeInTheDocument();
+  });
+
   it("choose models offers what any key of the kind reached, unselected", async () => {
     const more: ApiKey = { ...company, id: "acc_key9", name: "", last4: "Zz99", key_fingerprint: print("9999"), listed_models: ["gpt-6", "o5"] };
     await show([{ ...company, listed_models: ["gpt-6", "gpt-6-mini"] }, more]);

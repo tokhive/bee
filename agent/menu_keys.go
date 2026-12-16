@@ -14,11 +14,11 @@ import (
 )
 
 // In a terminal the menu reads single keys: a number acts at once, arrows
-// move a highlight and Enter takes it. Nothing is cleared: only the block of
-// options under the cursor is drawn again in place, so results and messages
-// above it stay on screen. Anything else (pipes, TERM=dumb, BEE_MENU=lines)
+// move a highlight and Enter takes it, in menus and in the questions inside
+// them alike. Each page starts on a cleared screen; within a page only the
+// block of options under the cursor is drawn again in place, so results and
+// messages above it stay. Anything else (pipes, TERM=dumb, BEE_MENU=lines)
 // keeps the numbered line prompts.
-
 const (
 	keyUp        = "\x00up"
 	keyDown      = "\x00down"
@@ -158,6 +158,29 @@ type menuSelection struct {
 	redraw bool
 }
 
+// optionList is a numbered list on screen: a menu's actions or the answers
+// to one question. Item 0 (Back, Exit or Cancel) sits below the others.
+type optionList struct {
+	labels []string
+	zero   string
+	// back is the hint for b, Esc and ←, which choose item 0; empty where
+	// they do nothing (the main menu, whose 0 leaves Bee).
+	back string
+	// yesNo lets y and n answer a confirmation.
+	yesNo bool
+}
+
+func (m *managementMenu) actionList(actions []menuAction) optionList {
+	list := optionList{zero: m.text("Exit", "退出")}
+	if m.depth > 1 {
+		list.zero, list.back = m.text("Back", "返回上级"), m.text("b back", "b 返回")
+	}
+	for _, a := range actions {
+		list.labels = append(list.labels, m.text(a.en, a.zh))
+	}
+	return list
+}
+
 // order is the highlight's path: the actions, then Back/Exit below them.
 func moveCursor(cursor, max, step int) int {
 	i := cursor - 1
@@ -171,12 +194,12 @@ func moveCursor(cursor, max, step int) int {
 	return i + 1
 }
 
-func (m *managementMenu) selectKey(actions []menuAction, cursor *int, afterResult bool, rows *int) (menuSelection, error) {
-	max := len(actions)
+func (m *managementMenu) selectKey(list optionList, cursor *int, afterResult bool, rows *int) (menuSelection, error) {
+	max := len(list.labels)
 	if afterResult {
 		hints := []string{m.text("Enter shows the menu", "回车显示菜单"), m.text("a number runs it", "数字直接执行")}
-		if m.depth > 1 {
-			hints = append(hints, m.text("b back", "b 返回"))
+		if list.back != "" {
+			hints = append(hints, list.back)
 		}
 		hints = append(hints, m.text("q quit", "q 退出"))
 		fmt.Fprintln(m.out, "\n"+m.styled("90", "  "+strings.Join(hints, " · ")))
@@ -187,6 +210,14 @@ func (m *managementMenu) selectKey(actions []menuAction, cursor *int, afterResul
 		if err != nil {
 			return menuSelection{}, err
 		}
+		if list.yesNo {
+			switch k {
+			case "y", "Y":
+				k = "1"
+			case "n", "N":
+				k = "0"
+			}
+		}
 		switch k {
 		case keyCtrlC, "q", "Q":
 			return menuSelection{}, errMenuQuit
@@ -194,7 +225,7 @@ func (m *managementMenu) selectKey(actions []menuAction, cursor *int, afterResul
 			return menuSelection{}, io.EOF
 		case "b", "B", keyEsc, keyLeft:
 			// The main menu has nowhere to go back to; 0 and q leave it.
-			if m.depth > 1 {
+			if list.back != "" {
 				return menuSelection{n: 0}, nil
 			}
 			continue
@@ -220,7 +251,7 @@ func (m *managementMenu) selectKey(actions []menuAction, cursor *int, afterResul
 			}
 			pending = ""
 			*cursor = moveCursor(*cursor, max, step)
-			m.redrawOptions(actions, *cursor, rows)
+			m.redrawOptions(list, *cursor, rows)
 			continue
 		}
 		if !isDigitKey(k) {
@@ -234,7 +265,7 @@ func (m *managementMenu) selectKey(actions []menuAction, cursor *int, afterResul
 		if done || next != "" {
 			*cursor = n
 			if !afterResult {
-				m.redrawOptions(actions, n, rows)
+				m.redrawOptions(list, n, rows)
 			}
 		}
 		if done {
@@ -243,87 +274,20 @@ func (m *managementMenu) selectKey(actions []menuAction, cursor *int, afterResul
 	}
 }
 
-// chooseKey is choose for a single key; the options are already printed.
-func (m *managementMenu) chooseKey(prompt string, max int) (int, error) {
-	fmt.Fprint(m.out, prompt)
-	pending := ""
-	for {
-		k, err := m.readKey()
-		if err != nil {
-			fmt.Fprintln(m.out)
-			return 0, err
-		}
-		switch k {
-		case keyCtrlC, "q", "Q":
-			fmt.Fprintln(m.out, "q")
-			return 0, errMenuQuit
-		case keyCtrlD:
-			fmt.Fprintln(m.out)
-			return 0, io.EOF
-		case "b", "B", keyEsc, keyLeft:
-			fmt.Fprintln(m.out, "0")
-			return 0, nil
-		case keyBackspace:
-			if pending != "" {
-				fmt.Fprint(m.out, strings.Repeat("\b \b", len(pending)))
-			}
-			pending = ""
-			continue
-		case keyEnter:
-			if pending != "" {
-				n, _ := strconv.Atoi(pending)
-				fmt.Fprintln(m.out)
-				return n, nil
-			}
-			continue
-		}
-		if !isDigitKey(k) {
-			continue
-		}
-		next, n, done := digitChoice(pending, k, max)
-		if done {
-			fmt.Fprintln(m.out, strconv.Itoa(n)[len(pending):])
-			return n, nil
-		}
-		if pending != "" {
-			fmt.Fprint(m.out, strings.Repeat("\b \b", len(pending)))
-		}
-		fmt.Fprint(m.out, next)
-		pending = next
-	}
+// pickKey asks one question as a list the arrows move through; the answer
+// stays highlighted on screen.
+func (m *managementMenu) pickKey(list optionList, cursor int) (int, error) {
+	rows := 0
+	m.drawOptions(list, cursor, &rows)
+	choice, err := m.selectKey(list, &cursor, false, &rows)
+	return choice.n, err
 }
 
-// confirmKey is the confirmation's single key: 1 or y confirms; 0, n, b,
-// Esc and Enter cancel.
-func (m *managementMenu) confirmKey(prompt string) (bool, error) {
-	fmt.Fprint(m.out, prompt)
-	for {
-		k, err := m.readKey()
-		if err != nil {
-			fmt.Fprintln(m.out)
-			return false, err
-		}
-		switch k {
-		case "1", "y", "Y":
-			fmt.Fprintln(m.out, "1")
-			return true, nil
-		case "0", "n", "N", "b", "B", keyEsc, keyEnter:
-			fmt.Fprintln(m.out, "0")
-			return false, nil
-		case "q", "Q", keyCtrlC:
-			fmt.Fprintln(m.out, "q")
-			return false, errMenuQuit
-		case keyCtrlD:
-			fmt.Fprintln(m.out)
-			return false, io.EOF
-		}
-	}
-}
-
-// optionsBlock is the menu's actions, Back/Exit and the key hint, with the
-// highlight on cursor.
-func (m *managementMenu) optionsBlock(actions []menuAction, cursor int) string {
+// optionsBlock is the list, item 0 and the key hint, with the highlight on
+// cursor. It opens with a blank line, so it stands apart from what is above.
+func (m *managementMenu) optionsBlock(list optionList, cursor int) string {
 	var b strings.Builder
+	b.WriteString("\n")
 	line := func(n int, label string) {
 		marker := "  "
 		number := m.styled("36", strconv.Itoa(n))
@@ -332,39 +296,46 @@ func (m *managementMenu) optionsBlock(actions []menuAction, cursor int) string {
 			if m.ui.color {
 				label = m.styled("1;7", " "+label+" ")
 			}
+		} else if head, tail, ok := strings.Cut(label, " · "); ok {
+			// What follows " · " qualifies the item; it stays quieter.
+			label = head + m.styled("90", " · "+tail)
 		}
 		fmt.Fprintf(&b, "%s%s  %s\n", marker, number, label)
 	}
-	for i, a := range actions {
-		line(i+1, m.text(a.en, a.zh))
+	for i, label := range list.labels {
+		line(i+1, label)
 	}
 	b.WriteString("\n")
-	back := m.text("Back", "返回上级")
-	if m.depth == 1 {
-		back = m.text("Exit", "退出")
-	}
-	line(0, back)
+	line(0, list.zero)
 	hints := []string{m.text("↑↓ move", "↑↓ 选择"), m.text("Enter select", "回车确认"), m.text("number jumps", "数字直达")}
-	if m.depth > 1 {
-		hints = append(hints, m.text("b back", "b 返回"))
+	if list.back != "" {
+		hints = append(hints, list.back)
 	}
 	hints = append(hints, m.text("q quit", "q 退出"))
 	b.WriteString("\n" + m.styled("90", "  "+strings.Join(hints, " · ")) + "\n")
 	return b.String()
 }
 
-func (m *managementMenu) drawOptions(actions []menuAction, cursor int, rows *int) {
-	block := m.optionsBlock(actions, cursor)
+func (m *managementMenu) drawOptions(list optionList, cursor int, rows *int) {
+	block := m.optionsBlock(list, cursor)
 	fmt.Fprint(m.out, block)
 	*rows = m.screenRows(block)
 }
 
 // redrawOptions moves back over the block just printed and prints it again.
-func (m *managementMenu) redrawOptions(actions []menuAction, cursor int, rows *int) {
+func (m *managementMenu) redrawOptions(list optionList, cursor int, rows *int) {
 	if *rows > 0 {
 		fmt.Fprintf(m.out, "\r\x1b[%dA\x1b[J", *rows)
 	}
-	m.drawOptions(actions, cursor, rows)
+	m.drawOptions(list, cursor, rows)
+}
+
+// clearScreen starts a page at the top of an empty screen in key mode, so
+// moving between pages does not stack one menu under another.
+func (m *managementMenu) clearScreen() {
+	if m.keys {
+		fmt.Fprint(m.out, "\x1b[H\x1b[2J")
+	}
 }
 
 var ansiStyle = regexp.MustCompile("\x1b\\[[0-9;]*m")
@@ -378,16 +349,21 @@ func (m *managementMenu) screenRows(text string) int {
 	}
 	rows := 0
 	for _, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
-		w := 0
-		for _, r := range ansiStyle.ReplaceAllString(line, "") {
-			switch width.LookupRune(r).Kind() {
-			case width.EastAsianWide, width.EastAsianFullwidth:
-				w += 2
-			default:
-				w++
-			}
-		}
-		rows += max(1, (w+columns-1)/columns)
+		rows += max(1, (displayWidth(line)+columns-1)/columns)
 	}
 	return rows
+}
+
+// displayWidth is how many terminal columns text takes, without its colours.
+func displayWidth(text string) int {
+	w := 0
+	for _, r := range ansiStyle.ReplaceAllString(text, "") {
+		switch width.LookupRune(r).Kind() {
+		case width.EastAsianWide, width.EastAsianFullwidth:
+			w += 2
+		default:
+			w++
+		}
+	}
+	return w
 }

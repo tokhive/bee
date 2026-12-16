@@ -26,8 +26,12 @@ func (m *managementMenu) pairingWithNext(offerNext bool) error {
 	}
 	reset := false
 	if state.Credential != "" {
-		fmt.Fprintf(m.out, m.text("Current Hive: %s\nDevice: %s\n  1) Validate / continue pairing\n  2) Pair again\n  0) Back\n", "当前 Hive：%s\n设备：%s\n  1) 验证 / 继续配对\n  2) 重新配对\n  0) 返回\n"), state.Hive, state.Name)
-		n, e := m.choose(m.text("Select [0–2]: ", "请选择 [0–2]："), 2)
+		m.field("Current Hive", "当前 Hive", state.Hive)
+		m.field("Device", "设备", state.Name)
+		n, e := m.pick(m.text("Select [0–2]: ", "请选择 [0–2]："), []string{
+			m.text("Validate / continue pairing", "验证 / 继续配对"),
+			m.text("Pair again", "重新配对"),
+		}, m.text("Back", "返回上级"))
 		if e != nil {
 			return e
 		}

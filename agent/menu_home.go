@@ -10,10 +10,12 @@ import (
 // and the service manager only, never Hive, so the menu opens offline and at
 // once; Status verifies with Hive.
 func (m *managementMenu) homeSummary() {
-	m.field("Device configuration", "设备配置", m.configPath)
-	m.field("Pairing", "设备配对", m.pairingSummary())
-	m.field("Background service", "后台服务", m.serviceSummary())
-	m.field("Supplied accounts", "供给账号", m.supplySummary())
+	m.fields(
+		[3]string{"Pairing", "设备配对", m.pairingSummary()},
+		[3]string{"Background service", "后台服务", m.serviceSummary()},
+		[3]string{"Supplied accounts", "供给账号", m.supplySummary()},
+		[3]string{"Device configuration", "设备配置", shownPath(m.configPath)},
+	)
 	m.updateNotice()
 }
 

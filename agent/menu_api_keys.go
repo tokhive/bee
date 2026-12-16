@@ -51,12 +51,12 @@ func (m *managementMenu) listKeys() error {
 
 // keyKind asks which kind of key; empty when the person goes back.
 func (m *managementMenu) keyKind(kinds []string) (string, error) {
-	for i, kind := range kinds {
+	var labels []string
+	for _, kind := range kinds {
 		label := apiKeyKindLabels[kind]
-		m.option(i+1, m.text(label.en, label.zh)+"  ("+kind+")")
+		labels = append(labels, m.text(label.en, label.zh)+"  ("+kind+")")
 	}
-	m.option(0, m.text("Back", "返回上级"))
-	n, err := m.choose(m.text("Key kind: ", "请选择 Key 类型："), len(kinds))
+	n, err := m.pick(m.text("Key kind: ", "请选择 Key 类型："), labels, m.text("Back", "返回上级"))
 	if err != nil || n == 0 {
 		return "", err
 	}
@@ -184,16 +184,16 @@ func (m *managementMenu) removeKey() error {
 		m.note("No API key is added.", "没有已添加的 API Key。")
 		return nil
 	}
-	for i, view := range views {
+	var labels []string
+	for _, view := range views {
 		label := apiKeyKindLabels[view.Kind]
 		text := m.text(label.en, label.zh)
 		if view.Name != "" {
 			text += " · " + view.Name
 		}
-		m.option(i+1, text+" · …"+view.Last4)
+		labels = append(labels, text+" · …"+view.Last4)
 	}
-	m.option(0, m.text("Back", "返回上级"))
-	n, err := m.choose(m.text("Key to remove: ", "请选择要删除的 Key："), len(views))
+	n, err := m.pick(m.text("Key to remove: ", "请选择要删除的 Key："), labels, m.text("Back", "返回上级"))
 	if err != nil {
 		return err
 	}

@@ -44,11 +44,7 @@ func (m *managementMenu) codexCheckOptions() error {
 			m.field("Current store", "当前存储", m.checks.codex.Store)
 			m.field("Keyring backend", "钥匙串后端", "direct")
 			m.note("Direct keyring reading is supported on macOS. On Linux, keyring and auto report an unsupported-source error.", "直接读取钥匙串仅支持 macOS；Linux 的 keyring 和 auto 会报告来源不受支持。")
-			for i, name := range []string{"file", "keyring", "auto"} {
-				m.option(i+1, name)
-			}
-			m.option(0, m.text("Cancel", "取消"))
-			n, err := m.choose(m.text("Select [0–3]: ", "请选择 [0–3]："), 3)
+			n, err := m.pick(m.text("Select [0–3]: ", "请选择 [0–3]："), []string{"file", "keyring", "auto"}, m.text("Cancel", "取消"))
 			if err != nil {
 				return err
 			}
@@ -124,10 +120,10 @@ func (m *managementMenu) claudeCheckOptions() error {
 		{"Credential store", "凭证存储", func() error {
 			m.field("Current store", "当前存储", m.checks.claudeStore)
 			m.field("Operating system", "操作系统", runtime.GOOS)
-			m.option(1, "file (.credentials.json)")
-			m.option(2, m.text("keychain · macOS only", "keychain · 仅 macOS"))
-			m.option(0, m.text("Cancel", "取消"))
-			n, err := m.choose(m.text("Select [0–2]: ", "请选择 [0–2]："), 2)
+			n, err := m.pick(m.text("Select [0–2]: ", "请选择 [0–2]："), []string{
+				"file (.credentials.json)",
+				m.text("keychain · macOS only", "keychain · 仅 macOS"),
+			}, m.text("Cancel", "取消"))
 			if err != nil {
 				return err
 			}

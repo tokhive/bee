@@ -2,6 +2,9 @@ package bee
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -45,6 +48,38 @@ func (m *managementMenu) field(en, zh, value string) {
 	}
 	fmt.Fprintf(m.out, "  %s  %s\n", m.styled("90", m.text(en, zh)), value)
 }
+
+// fields prints label/value rows with the values lined up in one column.
+func (m *managementMenu) fields(rows ...[3]string) {
+	labels := make([]string, len(rows))
+	widest := 0
+	for i, row := range rows {
+		labels[i] = m.text(row[0], row[1])
+		widest = max(widest, displayWidth(labels[i]))
+	}
+	for i, row := range rows {
+		value := row[2]
+		if value == "" {
+			value = "—"
+		}
+		pad := strings.Repeat(" ", widest-displayWidth(labels[i]))
+		fmt.Fprintf(m.out, "  %s%s  %s\n", m.styled("90", labels[i]), pad, value)
+	}
+}
+
+// shownPath shortens the home directory to ~ for reading on screen; Windows
+// shells do not expand ~, so its paths stay whole.
+func shownPath(path string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" || runtime.GOOS == "windows" {
+		return path
+	}
+	if rest, ok := strings.CutPrefix(path, home+string(filepath.Separator)); ok {
+		return "~" + string(filepath.Separator) + rest
+	}
+	return path
+}
+
 func (m *managementMenu) note(en, zh string) {
 	fmt.Fprintln(m.out, "  "+m.text(en, zh))
 }

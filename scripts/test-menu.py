@@ -350,6 +350,17 @@ class MenuTest(unittest.TestCase):
         self.assertIn('Bee › 供给账号 › Claude Code › 确认账号变更', out)
         self.assertIn('BEE-DEVICE-NOT-PAIRED', out)
 
+    def test_keys_answer_questions_and_clear_between_pages(self):
+        # Platforms to detect is a question inside a page: the arrows pick
+        # Claude Code, and the setup page shows it once back there.
+        code, out = self.terminal([('数字直达', '4'), ('当前供给', '4'), ('逐个选择账号', '3'),
+                                   ('本地 HTTP CONNECT 代理', '2'), ('b 取消', '\x1b[B\rb'),
+                                   ('检测平台     Claude Code', 'q')], BEE_MENU='', NO_COLOR='1')
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('请选择 [', out)
+        self.assertIn('\x1b[2J', out)
+        self.assertIn('Bee › 供给账号 › 选择供给账号 › 账号配置选项', out)
+
     def test_keys_ctrl_c_and_eof_exit_menu(self):
         for answer in ('\x03', '\x04'):
             code, out = self.terminal([('数字直达', answer)], BEE_MENU='')

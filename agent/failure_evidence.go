@@ -49,8 +49,8 @@ func safeResponseBody(raw []byte, secrets ...string) string {
 		safe, _ := json.Marshal(redact(value))
 		return boundedFailureText(string(safe), 24000)
 	}
-	if summary, ok := htmlPageSummary(raw); ok {
-		return boundedFailureText(safeText(summary, secrets...), 1024)
+	if summary, ok := htmlPageSummary(raw, secrets...); ok {
+		return boundedFailureText(summary, 1024)
 	}
 	return boundedFailureText(safeText(string(raw), secrets...), 24000)
 }
@@ -58,7 +58,9 @@ func safeResponseBody(raw []byte, secrets ...string) string {
 // htmlPageSummary reduces an HTML error page, such as a CDN block page or a
 // region refusal, to its title and visible text. The markup, styles, scripts
 // and inline images say nothing about the failure and fill a log screen.
-func htmlPageSummary(raw []byte) (string, bool) {
+// The extracted text is redacted before it is cut and quoted, so a secret the
+// page echoes is matched whole.
+func htmlPageSummary(raw []byte, secrets ...string) (string, bool) {
 	if !strings.HasPrefix(http.DetectContentType(raw), "text/html") {
 		return "", false
 	}
@@ -91,10 +93,10 @@ func htmlPageSummary(raw []byte) (string, bool) {
 	walk(root, false)
 	summary := fmt.Sprintf("html page bytes=%d", len(raw))
 	if len(title) > 0 {
-		summary += " title=" + strconv.Quote(boundedFailureText(strings.Join(title, " "), 200))
+		summary += " title=" + strconv.Quote(boundedFailureText(safeText(strings.Join(title, " "), secrets...), 200))
 	}
 	if len(text) > 0 {
-		summary += " text=" + strconv.Quote(boundedFailureText(strings.Join(text, " "), 600))
+		summary += " text=" + strconv.Quote(boundedFailureText(safeText(strings.Join(text, " "), secrets...), 600))
 	}
 	return summary, true
 }

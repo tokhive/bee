@@ -156,3 +156,17 @@ func TestOfficialTransportSummarizesHTMLRefusal(t *testing.T) {
 		t.Fatalf("unexpected evidence: %s", got)
 	}
 }
+
+func TestFailureEvidenceRedactsHTMLBeforeCutting(t *testing.T) {
+	const secret = `fixture-"secret"-é-` + "MARKER-tail"
+	padding := strings.Repeat("word ", 118)
+	for _, page := range []string{
+		`<html><head><title>denied</title></head><body><p>` + padding + secret + `</p></body></html>`,
+		`<html><head><title>` + strings.Repeat("t", 190) + secret + `</title></head><body><p>blocked</p></body></html>`,
+	} {
+		safe := safeResponseBody([]byte(page), secret)
+		if strings.Contains(safe, "fixture-") || strings.Contains(safe, "MARKER") || !strings.Contains(safe, "html page") {
+			t.Fatalf("secret leaked or summary lost: %s", safe)
+		}
+	}
+}

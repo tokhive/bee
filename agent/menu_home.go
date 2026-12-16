@@ -37,6 +37,9 @@ func (m *managementMenu) pairingSummary() string {
 func (m *managementMenu) serviceSummary() string {
 	state, err := m.serviceState()
 	if errors.Is(err, errServiceUnavailable) {
+		if m.deviceInUse() {
+			return m.styled("32", m.text("None here; Bee is running in another terminal", "本机无后台服务；Bee 正在另一个终端运行"))
+		}
 		return m.text("None here; Start Bee runs in the foreground", "本机无后台服务，「启动 Bee」将前台运行")
 	}
 	if err != nil {
@@ -76,4 +79,11 @@ func (m *managementMenu) supplySummaryAt(path string) string {
 		return m.styled("33", m.text("None selected", "尚未选择"))
 	}
 	return strings.Join(names, m.text(", ", "、"))
+}
+
+func (m *managementMenu) deviceInUse() bool {
+	if m.inUse != nil {
+		return m.inUse()
+	}
+	return deviceInUse(m.configPath)
 }

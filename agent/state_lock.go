@@ -3,6 +3,7 @@ package bee
 import (
 	"errors"
 	"fmt"
+	"os"
 )
 
 // lockHeldError is a lock another process holds, as opposed to one that could
@@ -27,6 +28,21 @@ const beeAlreadyRunningLine = "a Bee process is already running with this config
 // its device configuration. The command line prints it as it is, for bee run
 // too, so that its first line stands alone for install.sh.
 var ErrAlreadyRunning = errors.New(beeAlreadyRunningLine)
+
+// deviceInUse says whether another Bee runs with this device configuration
+// now, by trying its lock for a moment. A configuration not saved yet has no
+// Bee and gets no lock file.
+func deviceInUse(configPath string) bool {
+	if _, err := os.Stat(configPath); err != nil {
+		return false
+	}
+	unlock, err := lockState(configPath)
+	if err != nil {
+		return errors.Is(err, errLockHeld)
+	}
+	unlock()
+	return false
+}
 
 // lockDevice takes the device configuration's lock for a command that writes
 // it or runs as this device. Another Bee holding it is the usual reason it is

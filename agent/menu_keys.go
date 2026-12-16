@@ -335,6 +335,7 @@ func (m *managementMenu) redrawOptions(list optionList, cursor int, rows *int) {
 func (m *managementMenu) clearScreen() {
 	if m.keys {
 		fmt.Fprint(m.out, "\x1b[H\x1b[2J")
+		m.repaints++
 	}
 }
 

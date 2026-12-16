@@ -76,6 +76,12 @@ func (m *managementMenu) catalogProblem(code string) (problem, bool) {
 }
 
 func (m *managementMenu) reportError(err error) {
+	if errors.Is(err, ErrAlreadyRunning) {
+		m.ui.status(m.out, "❌", "31", "Another Bee is already running with this device configuration.", "已有一个 Bee 在用这份设备配置运行。")
+		m.note("It is the background service or Bee running in another terminal; see Status.", "它是后台服务，或在另一个终端运行的 Bee；可在「运行状态」查看。")
+		m.next(m.text("Press Ctrl+C in that terminal, or stop it under Background service, then try again.", "在那个终端按 Ctrl+C，或在「后台服务」中停止它，然后重试。"))
+		return
+	}
 	// Keep wrappers visible as context, without painting an entire error chain red.
 	for {
 		if _, ok := err.(*codedError); ok {
@@ -85,7 +91,9 @@ func (m *managementMenu) reportError(err error) {
 			break
 		}
 		child := errors.Unwrap(err)
-		if child == nil {
+		// Only a wrapper that puts words in front is context; one that adds
+		// them after (an error, then a hint) is reported whole, once.
+		if child == nil || !strings.HasSuffix(err.Error(), child.Error()) {
 			break
 		}
 		prefix := strings.TrimSuffix(err.Error(), child.Error())

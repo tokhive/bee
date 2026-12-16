@@ -3,6 +3,7 @@ package bee
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 
@@ -29,13 +30,18 @@ func (m *managementMenu) starts() error {
 	if background {
 		if state.ActiveState == "active" {
 			m.ui.status(m.out, "✅", "32", "Bee is already running in the background.", "Bee 已在后台运行。")
-			return m.back()
+			return nil
 		}
 		if state.ActiveState != "inactive" && state.ActiveState != "failed" {
 			return fmt.Errorf("tokhive-bee ActiveState=%q; wait for a stable service state before start", state.ActiveState)
 		}
 		m.note("Bee will run in the background; closing this terminal will not stop it.", "将自动在后台运行；关闭终端后 Bee 仍会运行。")
 	} else {
+		if m.deviceInUse() {
+			m.ui.status(m.out, "✅", "32", "Bee is already running in another terminal.", "Bee 已在另一个终端运行。")
+			m.note("To stop it, press Ctrl+C in that terminal.", "要停止它，请在那个终端按 Ctrl+C。")
+			return nil
+		}
 		m.note("No supported background service is available. Bee will run in this terminal; closing it or pressing Ctrl+C stops Bee.", "当前没有可用的后台服务，将在本终端运行；关闭终端或按 Ctrl+C 会停止 Bee。")
 	}
 	ready, err := m.prepareStart()
@@ -112,6 +118,11 @@ func (m *managementMenu) prepareStartPairing(state localState) (bool, error) {
 		var identity beewire.Identity
 		err := callState(m.ctx, httpClient(), state, "/api/bee/identity", "GET", nil, &identity)
 		if err == nil {
+			hive := state.Hive
+			if origin, e := hiveOrigin(hive); e == nil {
+				hive = origin
+			}
+			m.ui.status(m.out, "✅", "32", "Device pairing is valid · "+hive, "设备配对有效 · "+hive)
 			return true, nil
 		}
 		var failure *apiFailure
@@ -144,8 +155,12 @@ func (m *managementMenu) foreground() error {
 	return m.runForeground(true)
 }
 
+// runForeground runs Bee in this terminal. confirm marks the Advanced options
+// action, a page of its own; Start Bee has already shown the same paths.
 func (m *managementMenu) runForeground(confirm bool) error {
-	m.page(m.text("Foreground run", "前台运行"))
+	if confirm {
+		m.page(m.text("Foreground run", "前台运行"))
+	}
 	if err := m.requirePairing(); err != nil {
 		return err
 	}
@@ -153,8 +168,12 @@ func (m *managementMenu) runForeground(confirm bool) error {
 	if err != nil {
 		return err
 	}
-	m.field("Hive", "市场地址", state.Hive)
-	m.configurationPaths()
+	if confirm {
+		m.fields(append([][3]string{{"Hive", "市场地址", state.Hive}}, m.configurationPathRows()...)...)
+		if m.deviceInUse() {
+			return ErrAlreadyRunning
+		}
+	}
 	args := []string{"run", "--config", m.configPath}
 	// Absence of the default file means presence only, exactly like bee run.
 	if _, err = os.Lstat(m.egressPath); err == nil || m.egressExplicit {
@@ -175,8 +194,11 @@ func (m *managementMenu) runForeground(confirm bool) error {
 		}
 	}
 	m.ui.status(m.out, "⏳", "1;33", "Starting Bee…", "正在启动 Bee…")
-	m.note("Runtime logs (original):", "运行日志（原文）：")
-	console := newConsole(m.out)
+	// The heading comes with the first log line, so a start that fails at
+	// once leaves no empty heading above its error.
+	console := consoleTo(&firstWrite{w: m.out, before: func(w io.Writer) {
+		fmt.Fprintln(w, "  "+m.styled("90", m.text("Runtime logs (original):", "运行日志（原文）：")))
+	}}, logx.Readable(m.out))
 	console.onConnected = func() {
 		fmt.Fprintln(m.out)
 		m.ui.status(m.out, "✅", "1;32", "Bee is running… (connected to Hive)", "Bee 持续运行中…（已连接 Hive）")
@@ -192,4 +214,19 @@ func (m *managementMenu) runForeground(confirm bool) error {
 	}
 	fmt.Fprintln(m.out, m.text("Foreground Bee stopped.", "本次前台 Bee 已停止。"))
 	return m.ctx.Err()
+}
+
+// firstWrite calls before once, ahead of the first write to w.
+type firstWrite struct {
+	w       io.Writer
+	before  func(io.Writer)
+	written bool
+}
+
+func (f *firstWrite) Write(p []byte) (int, error) {
+	if !f.written {
+		f.written = true
+		f.before(f.w)
+	}
+	return f.w.Write(p)
 }

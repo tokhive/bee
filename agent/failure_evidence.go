@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/net/html"
 )
 
 // A public error retains diagnostic text, never authorization or login material.
@@ -45,7 +49,54 @@ func safeResponseBody(raw []byte, secrets ...string) string {
 		safe, _ := json.Marshal(redact(value))
 		return boundedFailureText(string(safe), 24000)
 	}
+	if summary, ok := htmlPageSummary(raw); ok {
+		return boundedFailureText(safeText(summary, secrets...), 1024)
+	}
 	return boundedFailureText(safeText(string(raw), secrets...), 24000)
+}
+
+// htmlPageSummary reduces an HTML error page, such as a CDN block page or a
+// region refusal, to its title and visible text. The markup, styles, scripts
+// and inline images say nothing about the failure and fill a log screen.
+func htmlPageSummary(raw []byte) (string, bool) {
+	if !strings.HasPrefix(http.DetectContentType(raw), "text/html") {
+		return "", false
+	}
+	root, err := html.Parse(bytes.NewReader(raw))
+	if err != nil {
+		return "", false
+	}
+	var title, text []string
+	var walk func(*html.Node, bool)
+	walk = func(n *html.Node, inTitle bool) {
+		if n.Type == html.ElementNode {
+			switch n.Data {
+			case "script", "style", "noscript", "template", "svg", "math", "iframe":
+				return
+			case "title":
+				inTitle = true
+			}
+		}
+		if n.Type == html.TextNode {
+			if inTitle {
+				title = append(title, strings.Fields(n.Data)...)
+			} else {
+				text = append(text, strings.Fields(n.Data)...)
+			}
+		}
+		for child := n.FirstChild; child != nil; child = child.NextSibling {
+			walk(child, inTitle)
+		}
+	}
+	walk(root, false)
+	summary := fmt.Sprintf("html page bytes=%d", len(raw))
+	if len(title) > 0 {
+		summary += " title=" + strconv.Quote(boundedFailureText(strings.Join(title, " "), 200))
+	}
+	if len(text) > 0 {
+		summary += " text=" + strconv.Quote(boundedFailureText(strings.Join(text, " "), 600))
+	}
+	return summary, true
 }
 
 func boundedFailureText(value string, limit int) string {

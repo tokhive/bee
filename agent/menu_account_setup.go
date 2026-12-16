@@ -65,8 +65,8 @@ func (m *managementMenu) configureAccountsWithNext(offerNext bool) error {
 			names = append(names, found.platform)
 			continue
 		}
-		fmt.Fprintln(m.out, m.text("  1) Supply this account  2) Skip  0) Cancel selection", "  1) 供给此账号  2) 跳过  0) 取消本次选择"))
-		n, e := m.choose(m.text("Select [0–2]: ", "请选择 [0–2]："), 2)
+		n, e := m.pick(m.text("Select [0–2]: ", "请选择 [0–2]："),
+			[]string{m.text("Supply this account", "供给此账号"), m.text("Skip", "跳过")}, m.text("Cancel selection", "取消本次选择"))
 		if e != nil {
 			return e
 		}

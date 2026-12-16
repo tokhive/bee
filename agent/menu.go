@@ -124,9 +124,6 @@ func (m *managementMenu) invalidChoice(max int) {
 }
 
 func (m *managementMenu) choose(prompt string, max int) (int, error) {
-	if m.keys {
-		return m.chooseKey(prompt, max)
-	}
 	for {
 		a, e := m.line(prompt)
 		if e != nil {
@@ -146,12 +143,32 @@ func (m *managementMenu) choose(prompt string, max int) (int, error) {
 		m.invalidChoice(max)
 	}
 }
+
+// pick asks one numbered question: labels are answers 1… and zero is answer
+// 0, Back or Cancel. In key mode the arrows move through the answers.
+func (m *managementMenu) pick(prompt string, labels []string, zero string) (int, error) {
+	if m.keys {
+		back := m.text("b back", "b 返回")
+		if zero != m.text("Back", "返回上级") {
+			back = "b " + zero
+		}
+		return m.pickKey(optionList{labels: labels, zero: zero, back: back}, 1)
+	}
+	for i, label := range labels {
+		m.option(i+1, label)
+	}
+	m.option(0, zero)
+	return m.choose(prompt, len(labels))
+}
+
 func (m *managementMenu) confirm(summary string) (bool, error) {
 	fmt.Fprintln(m.out, summary)
 	if m.keys {
-		ok, e := m.confirmKey(m.text("  1) Confirm  0) Cancel [0]: ", "  1) 确认  0) 取消 [0]："))
-		if e != nil || ok {
-			return ok, e
+		// The highlight starts on Cancel: Enter alone never confirms.
+		cancel := m.text("Cancel", "取消")
+		n, e := m.pickKey(optionList{labels: []string{m.text("Confirm", "确认")}, zero: cancel, back: "b " + cancel, yesNo: true}, 0)
+		if e != nil || n == 1 {
+			return n == 1, e
 		}
 		fmt.Fprintln(m.out, m.text("Cancelled.", "已取消。"))
 		return false, m.back()
@@ -199,12 +216,13 @@ func (m *managementMenu) drawMenu(title string, header func(), actions []menuAct
 	case header != nil:
 		header()
 	case m.depth == 1:
-		m.field("Device configuration", "设备配置", m.configPath)
+		m.field("Device configuration", "设备配置", shownPath(m.configPath))
 		m.updateNotice()
 	}
 }
 
 func (m *managementMenu) drawLineOptions(actions []menuAction) {
+	fmt.Fprintln(m.out)
 	for i, a := range actions {
 		m.option(i+1, m.text(a.en, a.zh))
 	}
@@ -241,9 +259,10 @@ func (m *managementMenu) loopWith(title string, header func(), actions []menuAct
 			return e
 		}
 		if draw {
+			m.clearScreen()
 			m.drawMenu(title, header, actions)
 			if m.keys {
-				m.drawOptions(actions, cursor, &rows)
+				m.drawOptions(m.actionList(actions), cursor, &rows)
 			} else {
 				m.drawLineOptions(actions)
 			}
@@ -251,7 +270,7 @@ func (m *managementMenu) loopWith(title string, header func(), actions []menuAct
 		}
 		var n int
 		if m.keys {
-			choice, e := m.selectKey(actions, &cursor, afterResult, &rows)
+			choice, e := m.selectKey(m.actionList(actions), &cursor, afterResult, &rows)
 			if errors.Is(e, io.EOF) {
 				return nil
 			}
@@ -309,10 +328,7 @@ func (m *managementMenu) loopWith(title string, header func(), actions []menuAct
 }
 func (m *managementMenu) language() error {
 	m.page(m.text("Language", "语言"))
-	m.option(1, "简体中文")
-	m.option(2, "English")
-	m.option(0, m.text("Back", "返回上级"))
-	n, e := m.choose("请选择语言 / Choose language: ", 2)
+	n, e := m.pick("请选择语言 / Choose language: ", []string{"简体中文", "English"}, m.text("Back", "返回上级"))
 	if e != nil {
 		return e
 	}

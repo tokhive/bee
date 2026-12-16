@@ -84,24 +84,43 @@ func TestMenuKeysAfterResultRunNumberOrRedraw(t *testing.T) {
 }
 
 func TestMenuKeysTwoDigitsAndPrompts(t *testing.T) {
-	m, out := keyFixture(t, "12"+"1\r"+"y"+"\r"+"\x1b")
-	if n, e := m.choose("选择：", 16); n != 12 || e != nil {
+	sixteen := make([]string, 16)
+	for i := range sixteen {
+		sixteen[i] = fmt.Sprint("选项", i+1)
+	}
+	three := []string{"甲", "乙", "丙"}
+	m, out := keyFixture(t, "12"+"1\r"+"\x1b[B\x1b[B\r"+"y"+"\r"+"\x1b[A\r"+"\x1b")
+	if n, e := m.pick("选择：", sixteen, "返回上级"); n != 12 || e != nil {
 		t.Fatal(n, e)
 	}
-	if n, e := m.choose("选择：", 16); n != 1 || e != nil {
+	if n, e := m.pick("选择：", sixteen, "返回上级"); n != 1 || e != nil {
+		t.Fatal(n, e)
+	}
+	// Arrows move through a question's answers as through a menu.
+	if n, e := m.pick("选择：", three, "取消"); n != 3 || e != nil {
 		t.Fatal(n, e)
 	}
 	if ok, e := m.confirm("变更"); !ok || e != nil {
 		t.Fatal(ok, e)
 	}
+	// The highlight starts on Cancel, so Enter alone cancels.
 	if ok, e := m.confirm("变更"); ok || e != nil {
 		t.Fatal(ok, e)
 	}
-	if n, e := m.choose("选择：", 3); n != 0 || e != nil {
+	if ok, e := m.confirm("变更"); !ok || e != nil {
+		t.Fatal(ok, e)
+	}
+	if n, e := m.pick("选择：", three, "取消"); n != 0 || e != nil {
 		t.Fatal(n, e)
 	}
-	if !strings.Contains(out.String(), "已取消") {
-		t.Fatal(out.String())
+	text := out.String()
+	for _, want := range []string{"已取消", "› 3  丙", "› 1  确认", "b 取消", "↑↓ 选择"} {
+		if !strings.Contains(text, want) {
+			t.Fatal(want, text)
+		}
+	}
+	if strings.Contains(text, "选择：") {
+		t.Fatal("key mode prints the list, not a typed prompt:", text)
 	}
 }
 

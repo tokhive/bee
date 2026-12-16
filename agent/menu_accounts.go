@@ -17,7 +17,11 @@ func (m *managementMenu) accounts() error {
 		actions = append(actions, menuAction{platformName(p), platformName(p), func() error { return m.platformMenu(p) }})
 	}
 	actions = append(actions,
-		menuAction{"Select supplied accounts", "选择供给账号", func() error { return m.accountSetup(true) }},
+		menuAction{"Select supplied accounts", "选择供给账号", func() error {
+			// A page of its own, like the platform pages beside it.
+			m.clearScreen()
+			return m.accountSetup(true)
+		}},
 		menuAction{"API keys (Zhipu / OpenAI)", "API Key（智谱 / OpenAI）", m.apiKeys},
 	)
 	return m.loopWith(m.text("Supplied accounts", "供给账号"), func() {

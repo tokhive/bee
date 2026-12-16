@@ -26,11 +26,18 @@ func (m *managementMenu) options() error {
 }
 
 func (m *managementMenu) configurationPaths() {
-	m.field("Device configuration", "设备配置", m.configPath)
-	m.field("Supply configuration", "供给配置", m.egressPath)
-	if m.egressPath != defaultEgressPath(m.configPath) {
-		m.field("Start / status use", "启动 / 运行状态使用", defaultEgressPath(m.configPath))
+	m.fields(m.configurationPathRows()...)
+}
+
+func (m *managementMenu) configurationPathRows() [][3]string {
+	rows := [][3]string{
+		{"Device configuration", "设备配置", shownPath(m.configPath)},
+		{"Supply configuration", "供给配置", shownPath(m.egressPath)},
 	}
+	if m.egressPath != defaultEgressPath(m.configPath) {
+		rows = append(rows, [3]string{"Start / status use", "启动 / 运行状态使用", shownPath(defaultEgressPath(m.configPath))})
+	}
+	return rows
 }
 
 func (m *managementMenu) pathInput(current string) (string, bool, error) {
@@ -70,7 +77,7 @@ func (m *managementMenu) selectConfig() error {
 
 func (m *managementMenu) selectEgress() error {
 	if m.setupTargetFixed {
-		m.field("Supply file fixed by this start action", "本次启动固定使用的供给配置", m.egressPath)
+		m.field("Supply file fixed by this start action", "本次启动固定使用的供给配置", shownPath(m.egressPath))
 		return m.back()
 	}
 	m.note("Used by account setup, direct foreground run and diagnostics. Start Bee and status use egress.json beside the device file.", "用于账号配置、直接前台运行和诊断。启动 Bee 与运行状态使用设备文件旁的 egress.json。")

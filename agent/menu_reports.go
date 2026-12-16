@@ -11,7 +11,7 @@ import (
 func (m *managementMenu) status() error {
 	m.page(m.text("Status", "运行状态"))
 	m.field("Version", "程序版本", versionLine())
-	m.field("Configuration", "设备配置", m.configPath)
+	m.field("Configuration", "设备配置", shownPath(m.configPath))
 	state, e := m.serviceState()
 	if e != nil {
 		m.serviceNotice(e)
@@ -32,7 +32,7 @@ func (m *managementMenu) status() error {
 	m.field("Device", "设备名称", identity.Name)
 	m.field("Owner", "所属账号", identity.OwnerEmail)
 	egressPath := defaultEgressPath(m.configPath)
-	m.field("Supply configuration for status", "状态查询使用的供给配置", egressPath)
+	m.field("Supply configuration for status", "状态查询使用的供给配置", shownPath(egressPath))
 	if !fileExists(egressPath) {
 		fmt.Fprintln(m.out, m.text("No supplied accounts selected; choose Supplied accounts → Select supplied accounts.", "尚未选择供给账号，请选择「供给账号 → 选择供给账号」。"))
 		return nil

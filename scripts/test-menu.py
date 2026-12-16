@@ -38,7 +38,10 @@ class MenuTest(unittest.TestCase):
         self.env = dict(os.environ, HOME=self.temp.name, XDG_CONFIG_HOME=self.temp.name + '/config',
                         CODEX_HOME=self.temp.name + '/codex', CLAUDE_CONFIG_DIR=self.temp.name + '/claude',
                         CLAUDE_SECURESTORAGE_CONFIG_DIR=self.temp.name + '/claude',
-                        BEE_LANG='zh', TERM='xterm-256color', NO_COLOR='')
+                        BEE_LANG='zh', TERM='xterm-256color', NO_COLOR='',
+                        # Typed numbers and Enter; the single-key mode a terminal
+                        # gets by default has its own tests (test_keys_*).
+                        BEE_MENU='lines')
 
     def terminal(self, answers, args=(), after_fork=None, **env):
         child_env = dict(self.env, **env)
@@ -88,28 +91,38 @@ class MenuTest(unittest.TestCase):
     def test_bare_bee_opens_chinese_management_menu(self):
         code, out = self.terminal([('请选择 [', '0\n')])
         self.assertEqual(code, 0, out)
-        for label in ('启动 Bee', '运行状态', '设备配对', '供给账号', '后台服务', '日志与诊断', '高级选项', '帮助与版本', '切换语言'):
+        for label in ('启动 Bee', '运行状态', '设备配对', '供给账号', '后台服务', '日志与诊断', '高级选项', '帮助与版本',
+                      '未配对', '尚未选择'):
             self.assertIn(label, out)
+        self.assertNotIn('切换语言', out)
 
-    def test_default_english_skips_language_menu_and_keeps_fast_input(self):
-        code, out = self.terminal([('Select [', '4\n0\n0\n')], BEE_LANG='', LC_ALL='zh_CN.UTF-8')
+    def test_locale_picks_language_without_prompt_and_platform_holds_actions(self):
+        code, out = self.terminal([('Select [', '4\n1\n0\n0\n0\n')], BEE_LANG='', LC_ALL='en_US.UTF-8')
         self.assertEqual(code, 0, out)
         self.assertNotIn('Choose language', out)
         self.assertIn('Supplied accounts', out)
         self.assertNotIn('供给账号', out)
         self.assertNotIn('Press Enter', out)
         self.assertNotIn('Back / Exit', out)
+        self.assertIn('Bee › Supplied accounts › OpenAI (Codex)', out)
         self.assertIn('Confirm account change', out)
+        self.assertNotIn('Platform:', out)
+        code, out = self.terminal([('请选择 [', '0\n')], BEE_LANG='', LC_ALL='zh_CN.UTF-8')
+        self.assertEqual(code, 0, out)
+        self.assertIn('供给账号', out)
 
     def test_switch_language_updates_next_page_without_pause(self):
-        code, out = self.terminal([('请选择 [', '9\n2\n2\n\n0\n')])
+        code, out = self.terminal([('请选择 [', '7\n5\n2\n0\n2\n\n0\n')])
         self.assertEqual(code, 0, out)
+        self.assertIn('Bee › Advanced options', out)
         english = out.split('Bee management', 1)[1]
         self.assertIn('Device pairing', english)
         self.assertIn('Bee › Status', english)
         self.assertIn('BEE-DEVICE-NOT-PAIRED', english)
         self.assertNotIn('设备配对', english)
-        self.assertEqual(english.count('Press Enter'), 1)
+        self.assertNotIn('Press Enter', english)
+        saved = list(Path(self.temp.name).rglob('menu-language'))
+        self.assertEqual([p.read_text() for p in saved], ['en\n'])
 
     def test_replaced_pairing_keeps_http_evidence_and_localized_recovery(self):
         requests = []
@@ -326,6 +339,21 @@ class MenuTest(unittest.TestCase):
             finally:
                 server.shutdown()
                 worker.join()
+
+    def test_keys_select_without_enter_and_redraw_in_place(self):
+        code, out = self.terminal([('数字直达', '4'), ('当前供给', '2'),
+                                   ('Bee › 供给账号 › Claude Code', '\x1b[B\x1b[B\r'),
+                                   ('回车显示菜单', 'b'), ('API Key', 'q')], BEE_MENU='')
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('请选择 [', out)
+        self.assertIn('\x1b[J', out)
+        self.assertIn('Bee › 供给账号 › Claude Code › 确认账号变更', out)
+        self.assertIn('BEE-DEVICE-NOT-PAIRED', out)
+
+    def test_keys_ctrl_c_and_eof_exit_menu(self):
+        for answer in ('\x03', '\x04'):
+            code, out = self.terminal([('数字直达', answer)], BEE_MENU='')
+            self.assertEqual(code, 0, out)
 
     def test_help_and_version_without_pairing(self):
         code, out = self.terminal([('请选择 [', '8\n1\n\n3\n\n0\n0\n')])

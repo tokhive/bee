@@ -34,7 +34,7 @@ func (m *managementMenu) status() error {
 	egressPath := defaultEgressPath(m.configPath)
 	m.field("Supply configuration for status", "状态查询使用的供给配置", egressPath)
 	if !fileExists(egressPath) {
-		fmt.Fprintln(m.out, m.text("No supplied accounts selected; choose Manage accounts.", "尚未选择供给账号，请进入账号管理。"))
+		fmt.Fprintln(m.out, m.text("No supplied accounts selected; choose Supplied accounts → Select supplied accounts.", "尚未选择供给账号，请选择「供给账号 → 选择供给账号」。"))
 		return nil
 	}
 	cfg, e := readEgress(m.ctx, egressPath)
@@ -56,13 +56,24 @@ func (m *managementMenu) status() error {
 	return nil
 }
 func (m *managementMenu) showPlatform(device localState, p string) error {
-	var supply beewire.PlatformSupply
-	if e := callState(m.ctx, httpClient(), device, "/api/bee/platforms/"+p, "GET", nil, &supply); e != nil {
+	supply, e := m.platformSupply(device, p)
+	if e != nil {
 		return e
 	}
-	if supply.Platform != p {
-		return fmt.Errorf("Hive platform=%q; expected %q", supply.Platform, p)
+	m.printSupply(p, supply)
+	return nil
+}
+func (m *managementMenu) platformSupply(device localState, p string) (beewire.PlatformSupply, error) {
+	var supply beewire.PlatformSupply
+	if e := callState(m.ctx, httpClient(), device, "/api/bee/platforms/"+p, "GET", nil, &supply); e != nil {
+		return supply, e
 	}
+	if supply.Platform != p {
+		return supply, fmt.Errorf("Hive platform=%q; expected %q", supply.Platform, p)
+	}
+	return supply, nil
+}
+func (m *managementMenu) printSupply(p string, supply beewire.PlatformSupply) {
 	ready := m.text("not taking work", "暂不可接单")
 	if supply.Ready {
 		ready = m.text("taking new work", "可以接收新任务")
@@ -76,7 +87,6 @@ func (m *managementMenu) showPlatform(device localState, p string) error {
 	for _, r := range supply.Reasons {
 		fmt.Fprintf(m.out, "  %s %s\n", m.reason(r), m.styled("90", "["+r+"]"))
 	}
-	return nil
 }
 func (m *managementMenu) reason(r string) string {
 	if m.ui.lang == "zh" {
@@ -184,13 +194,13 @@ func (m *managementMenu) reasonFix(reason string, admin bool) string {
 	case "codex_account_in_use", "claude_account_in_use", "antigravity_account_in_use":
 		return "请换用其他账号，或请原 Provider 解绑（bee remove-account）或确认换走账号；断开或暂停 Bee 不会释放归属。"
 	case "manually_paused":
-		return "选择「供给账号 → 恢复接单」。"
+		return "选择「供给账号 → 对应平台 → 暂停 / 恢复接单」。"
 	case "offline":
 		return "启动 Bee，并检查与 Hive 的连接。"
 	case "not_configured":
 		return "选择供给账号并重启 Bee；已配置时，请向管理员确认市场是否开放该平台。"
 	case "codex_confirmation_required", "claude_confirmation_required", "antigravity_confirmation_required":
-		return "选择「供给账号 → 确认账号变更」，检查待确认的账号。"
+		return "选择「供给账号 → 对应平台 → 确认账号变更」，检查待确认的账号。"
 	case "antigravity_authorization_rejected", "antigravity_source_unavailable":
 		return "运行 bee antigravity-login 重新登录 Google 账号，等待 Bee 同步。"
 	case "codex_authorization_rejected", "codex_source_unavailable":

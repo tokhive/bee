@@ -21,6 +21,7 @@ func (m *managementMenu) options() error {
 			return m.back()
 		}},
 		{"Run existing configuration in foreground", "按现有配置前台运行", m.foreground},
+		{"Language / 语言", "语言 / Language", m.language},
 	})
 }
 

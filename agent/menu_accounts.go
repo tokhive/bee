@@ -9,33 +9,37 @@ import (
 	"github.com/tokhive/bee/beewire"
 )
 
-func (m *managementMenu) platform() (string, error) {
-	for i, platform := range supplyPlatforms {
-		m.option(i+1, platformName(platform))
-	}
-	m.option(0, m.text("Back", "返回上级"))
-	n, e := m.choose(m.text("Platform: ", "请选择平台："), len(supplyPlatforms))
-	if e != nil {
-		return "", e
-	}
-	if n == 0 {
-		return "", m.back()
-	}
-	return supplyPlatforms[n-1], nil
-}
+// accounts lists each platform once; everything about a platform is on its
+// own page, so no action asks which platform it is for.
 func (m *managementMenu) accounts() error {
-	return m.loop(m.text("Supplied accounts", "供给账号"), []menuAction{
-		{"Registered accounts", "已登记账号", m.accountStatus},
-		{"Supply status", "接单状态", m.supplyStatus},
-		{"Select supplied accounts", "选择供给账号", func() error { return m.accountSetup(true) }},
-		{"Pause new work", "暂停接单", func() error { return m.changeSupply(true) }},
-		{"Resume new work", "恢复接单", func() error { return m.changeSupply(false) }},
-		{"Confirm account change", "确认账号变更", m.confirmAccount},
-		{"Codex checks", "Codex 检查", m.codexChecks},
-		{"Claude Code checks", "Claude Code 检查", m.claudeChecks},
-		{"Google (Antigravity) sign-in and checks", "Google (Antigravity) 登录与检查", m.antigravityChecks},
-		{"API keys (Zhipu / OpenAI)", "API Key（智谱 / OpenAI）", m.apiKeys},
-	})
+	actions := []menuAction{}
+	for _, p := range supplyPlatforms {
+		actions = append(actions, menuAction{platformName(p), platformName(p), func() error { return m.platformMenu(p) }})
+	}
+	actions = append(actions,
+		menuAction{"Select supplied accounts", "选择供给账号", func() error { return m.accountSetup(true) }},
+		menuAction{"API keys (Zhipu / OpenAI)", "API Key（智谱 / OpenAI）", m.apiKeys},
+	)
+	return m.loopWith(m.text("Supplied accounts", "供给账号"), func() {
+		m.field("Supplied now", "当前供给", m.supplySummaryAt(m.egressPath))
+	}, actions)
+}
+
+func (m *managementMenu) platformMenu(p string) error {
+	actions := []menuAction{
+		{"Account and supply status · online", "账号与接单状态 · 联网查询", func() error { return m.platformStatus(p) }},
+		{"Pause or resume new work · online", "暂停 / 恢复接单 · 联网查询", func() error { return m.toggleSupply(p) }},
+		{"Confirm account change · online", "确认账号变更 · 联网查询", func() error { return m.confirmAccount(p) }},
+	}
+	switch p {
+	case "openai":
+		actions = append(actions, m.codexCheckActions()...)
+	case "claude":
+		actions = append(actions, m.claudeCheckActions()...)
+	case beewire.GooglePlatform:
+		actions = append(actions, m.antigravityActions()...)
+	}
+	return m.loop(platformName(p), actions)
 }
 func (m *managementMenu) printAccount(a beewire.PlatformAccount) {
 	labels := map[string]string{"not_configured": m.text("No registered account", "尚未注册账号"), "ready": m.text("Authorization synchronized", "授权已同步"), "source_unavailable": m.text("Waiting for official sign-in recovery", "等待官方账号登录恢复"), "confirmation_required": m.text("Account change needs confirmation", "账号变更等待确认"), "authorization_rejected": m.text("Authorization rejected", "授权被拒绝")}
@@ -53,50 +57,37 @@ func (m *managementMenu) printAccount(a beewire.PlatformAccount) {
 		m.field("Pending fingerprint", "待确认账号指纹", a.PendingFingerprint)
 	}
 }
-func (m *managementMenu) accountStatus() error {
-	m.page(m.text("Registered accounts", "已登记账号"))
-	p, e := m.platform()
-	if e != nil || p == "" {
-		return e
-	}
-	state, e := m.readDevice()
-	if e != nil {
-		return e
-	}
-	a, e := readPlatformAccount(m.ctx, state, p)
-	if e != nil {
-		return e
-	}
-	m.printAccount(a)
-	return nil
-}
 
-func (m *managementMenu) supplyStatus() error {
-	m.page(m.text("Supply status", "接单状态"))
-	p, e := m.platform()
-	if e != nil || p == "" {
-		return e
-	}
+// platformStatus shows what Hive knows of the account beside whether it
+// takes work; the second is shown even when the first cannot be read.
+func (m *managementMenu) platformStatus(p string) error {
+	m.page(m.text("Account and supply status", "账号与接单状态"))
 	state, e := m.readDevice()
 	if e != nil {
 		return e
+	}
+	if a, err := readPlatformAccount(m.ctx, state, p); err != nil {
+		m.field("Platform", "供给平台", platformName(p))
+		m.reportError(err)
+	} else {
+		m.printAccount(a)
 	}
 	return m.showPlatform(state, p)
 }
-func (m *managementMenu) changeSupply(paused bool) error {
-	title := m.text("Resume new work", "恢复接单")
-	if paused {
-		title = m.text("Pause new work", "暂停接单")
-	}
-	m.page(title)
-	p, e := m.platform()
-	if e != nil || p == "" {
-		return e
-	}
+
+// toggleSupply shows whether p is manually paused and offers the opposite.
+func (m *managementMenu) toggleSupply(p string) error {
+	m.page(m.text("Pause or resume new work", "暂停 / 恢复接单"))
 	state, e := m.readDevice()
 	if e != nil {
 		return e
 	}
+	supply, e := m.platformSupply(state, p)
+	if e != nil {
+		return e
+	}
+	m.printSupply(p, supply)
+	paused := !supply.Paused
 	summary := fmt.Sprintf(m.text("Resume new work for %s? Other readiness requirements still apply.", "恢复 %s 的新任务接单？仍需满足其他接单条件。"), platformName(p))
 	if paused {
 		summary = fmt.Sprintf(m.text("Pause new work for %s? This does not stop Bee or other platforms.", "暂停 %s 接收新任务？这不会停止 Bee 或其他平台。"), platformName(p))
@@ -114,12 +105,8 @@ func (m *managementMenu) changeSupply(paused bool) error {
 	// Query the final state separately; clearing pause alone does not imply ready.
 	return m.showPlatform(state, p)
 }
-func (m *managementMenu) confirmAccount() error {
+func (m *managementMenu) confirmAccount(p string) error {
 	m.page(m.text("Confirm account change", "确认账号变更"))
-	p, e := m.platform()
-	if e != nil || p == "" {
-		return e
-	}
 	state, e := m.readDevice()
 	if e != nil {
 		return e

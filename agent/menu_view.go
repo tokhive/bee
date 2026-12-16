@@ -2,7 +2,6 @@ package bee
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 )
 
@@ -17,9 +16,12 @@ func (m *managementMenu) styled(code, text string) string {
 func (m *managementMenu) page(title string) {
 	heading := m.text("Bee management", "Bee 管理")
 	// The full path from the main menu, so a page always says where it is.
-	parts := m.trail
-	if title != "" && (len(parts) == 0 || parts[len(parts)-1] != title) {
-		parts = append(slices.Clone(parts), title)
+	var parts []string
+	for _, part := range m.trail {
+		parts = append(parts, m.translated(part))
+	}
+	if title = m.translated(title); title != "" && (len(parts) == 0 || parts[len(parts)-1] != title) {
+		parts = append(parts, title)
 	}
 	if len(parts) > 0 {
 		heading = "Bee › " + strings.Join(parts, " › ")

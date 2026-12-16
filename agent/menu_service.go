@@ -66,7 +66,7 @@ func (m *managementMenu) serviceAction(op string) error {
 				return e
 			}
 			if m.configure == nil {
-				return fmt.Errorf("supply configuration missing: %s; choose Manage accounts", m.egressPath)
+				return fmt.Errorf("supply configuration missing: %s; choose Supplied accounts → Select supplied accounts", m.egressPath)
 			}
 			ok, err := m.confirm(m.text("Select supplied accounts now?", "现在选择供给账号？"))
 			if err != nil || !ok {
@@ -109,7 +109,10 @@ func (m *managementMenu) serviceAction(op string) error {
 	return nil
 }
 func (m *managementMenu) logsAndDoctor() error {
-	return m.loop(m.text("Logs and diagnostics", "日志与诊断"), []menuAction{{"Recent 50 service log lines", "最近 50 行服务日志", m.logs}, {"Run diagnostics", "运行诊断", m.diagnostics}, {"View diagnostic JSON", "查看诊断 JSON", m.diagnosticsJSON}, {"Supply configuration path", "诊断的供给配置路径", m.selectEgress}})
+	// The supply file diagnostics read is chosen under Advanced options.
+	return m.loopWith(m.text("Logs and diagnostics", "日志与诊断"), func() {
+		m.field("Supply configuration", "诊断使用的供给配置", m.egressPath)
+	}, []menuAction{{"Recent 50 service log lines", "最近 50 行服务日志", m.logs}, {"Run diagnostics", "运行诊断", m.diagnostics}, {"View diagnostic JSON", "查看诊断 JSON", m.diagnosticsJSON}})
 }
 func (m *managementMenu) logs() error {
 	m.page(m.text("Service logs", "服务日志"))

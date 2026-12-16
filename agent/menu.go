@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -36,14 +37,43 @@ type managementMenu struct {
 	pair                   func() error
 	depth, navigation      int
 	// trail holds the titles of the menus above the current page.
-	trail           []string
-	languageFile    string
+	trail        []string
+	labels       map[string][2]string
+	labelsMu     sync.Mutex
+	languageFile string
+	// keys reads single keys (see menu_keys.go); rawMode puts the terminal in
+	// raw mode for one key, and columns is its width.
+	keys            bool
+	rawMode         func() (func(), error)
+	columns         func() int
 	updates         *updater
 	updateCheckFile string
 	reopen          func(file, lang string) error
 }
 
-func (m *managementMenu) text(en, zh string) string { return m.ui.text(en, zh) }
+func (m *managementMenu) text(en, zh string) string {
+	// Remembered so a heading kept from before a language change can be
+	// shown in the new language (see translated). Sign-in helpers call this
+	// from their own goroutines.
+	m.labelsMu.Lock()
+	defer m.labelsMu.Unlock()
+	if m.labels == nil {
+		m.labels = map[string][2]string{}
+	}
+	m.labels[en], m.labels[zh] = [2]string{en, zh}, [2]string{en, zh}
+	return m.ui.text(en, zh)
+}
+
+// translated is s, a string m.text returned, in the current language.
+func (m *managementMenu) translated(s string) string {
+	m.labelsMu.Lock()
+	pair, ok := m.labels[s]
+	m.labelsMu.Unlock()
+	if ok {
+		return m.ui.text(pair[0], pair[1])
+	}
+	return s
+}
 func (m *managementMenu) line(prompt string) (string, error) {
 	value, err := m.rawLine(prompt)
 	return strings.TrimSpace(value), err
@@ -94,6 +124,9 @@ func (m *managementMenu) invalidChoice(max int) {
 }
 
 func (m *managementMenu) choose(prompt string, max int) (int, error) {
+	if m.keys {
+		return m.chooseKey(prompt, max)
+	}
 	for {
 		a, e := m.line(prompt)
 		if e != nil {
@@ -115,6 +148,14 @@ func (m *managementMenu) choose(prompt string, max int) (int, error) {
 }
 func (m *managementMenu) confirm(summary string) (bool, error) {
 	fmt.Fprintln(m.out, summary)
+	if m.keys {
+		ok, e := m.confirmKey(m.text("  1) Confirm  0) Cancel [0]: ", "  1) 确认  0) 取消 [0]："))
+		if e != nil || ok {
+			return ok, e
+		}
+		fmt.Fprintln(m.out, m.text("Cancelled.", "已取消。"))
+		return false, m.back()
+	}
 	for {
 		a, e := m.line(m.text("  1) Confirm  0) Cancel [0]: ", "  1) 确认  0) 取消 [0]："))
 		if e != nil {
@@ -148,14 +189,22 @@ func (m *managementMenu) menuPrompt(max int, afterResult bool) string {
 	return fmt.Sprintf(m.text("\nSelect [0–%d] (%s): ", "\n请选择 [0–%d]（%s）："), max, strings.Join(hints, m.text(", ", " · ")))
 }
 
-func (m *managementMenu) drawMenu(title string, actions []menuAction) {
+func (m *managementMenu) drawMenu(title string, header func(), actions []menuAction) {
 	if m.depth == 1 {
 		m.page("")
-		m.field("Device configuration", "设备配置", m.configPath)
-		m.updateNotice()
 	} else {
 		m.page(title)
 	}
+	switch {
+	case header != nil:
+		header()
+	case m.depth == 1:
+		m.field("Device configuration", "设备配置", m.configPath)
+		m.updateNotice()
+	}
+}
+
+func (m *managementMenu) drawLineOptions(actions []menuAction) {
 	for i, a := range actions {
 		m.option(i+1, m.text(a.en, a.zh))
 	}
@@ -168,6 +217,12 @@ func (m *managementMenu) drawMenu(title string, actions []menuAction) {
 }
 
 func (m *managementMenu) loop(title string, actions []menuAction) error {
+	return m.loopWith(title, nil, actions)
+}
+
+// loopWith is loop with a header drawn above the actions each time the menu
+// is drawn, so what it shows is never older than the menu itself.
+func (m *managementMenu) loopWith(title string, header func(), actions []menuAction) error {
 	m.navigation++
 	m.depth++
 	defer func() { m.depth-- }()
@@ -178,38 +233,64 @@ func (m *managementMenu) loop(title string, actions []menuAction) error {
 	// A result stays on screen under the prompt instead of waiting for Enter;
 	// the next number runs from there, and Enter draws the menu again.
 	draw, afterResult := true, false
+	// In key mode: the highlighted item, kept across visits to a submenu, and
+	// the rows its options take on screen.
+	cursor, rows := 1, 0
 	for {
 		if e := m.ctx.Err(); e != nil {
 			return e
 		}
 		if draw {
-			m.drawMenu(title, actions)
+			m.drawMenu(title, header, actions)
+			if m.keys {
+				m.drawOptions(actions, cursor, &rows)
+			} else {
+				m.drawLineOptions(actions)
+			}
 			draw, afterResult = false, false
 		}
-		a, e := m.line(m.menuPrompt(len(actions), afterResult))
-		if errors.Is(e, io.EOF) {
-			return nil
-		}
-		if e != nil {
-			return e
-		}
-		if a == "" {
-			draw = afterResult
-			continue
-		}
-		n, ok, e := parseChoice(a, len(actions))
-		if e != nil {
-			return e
-		}
-		if !ok {
-			m.invalidChoice(len(actions))
-			continue
+		var n int
+		if m.keys {
+			choice, e := m.selectKey(actions, &cursor, afterResult, &rows)
+			if errors.Is(e, io.EOF) {
+				return nil
+			}
+			if e != nil {
+				return e
+			}
+			if choice.redraw {
+				draw = true
+				continue
+			}
+			n = choice.n
+		} else {
+			a, e := m.line(m.menuPrompt(len(actions), afterResult))
+			if errors.Is(e, io.EOF) {
+				return nil
+			}
+			if e != nil {
+				return e
+			}
+			if a == "" {
+				draw = afterResult
+				continue
+			}
+			var ok bool
+			n, ok, e = parseChoice(a, len(actions))
+			if e != nil {
+				return e
+			}
+			// The main menu has nowhere to go back to; 0 and q leave it.
+			if !ok || (m.depth == 1 && strings.EqualFold(a, "b")) {
+				m.invalidChoice(len(actions))
+				continue
+			}
 		}
 		if n == 0 {
 			return nil
 		}
 		navigation := m.navigation
-		e = actions[n-1].run()
+		e := actions[n-1].run()
 		if errors.Is(e, io.EOF) {
 			return io.EOF
 		}
@@ -329,6 +410,7 @@ func runManagement(ctx context.Context, out io.Writer) error {
 			m.ui.lang = lang
 		}
 	}
+	m.enableKeys()
 	m.service, m.serviceErr = newManagedService(m.configPath, m.egressPath, os.Stdin, out)
 	m.checks.codex.Store, m.checks.codex.KeyringBackend = "file", "direct"
 	m.checks.claudeStore = defaultClaudeStore()
@@ -340,7 +422,7 @@ func runManagement(ctx context.Context, out io.Writer) error {
 		go refreshUpdateCheck(ctx, updates, m.updateCheckFile, time.Now())
 	}
 	m.configure = func() error { return m.accountSetup(false) }
-	e = m.loop("", []menuAction{
+	e = m.loopWith("", m.homeSummary, []menuAction{
 		{"Start Bee", "启动 Bee", m.starts},
 		{"Status", "运行状态", m.status},
 		{"Device pairing", "设备配对", m.pairing},
@@ -349,7 +431,6 @@ func runManagement(ctx context.Context, out io.Writer) error {
 		{"Logs and diagnostics", "日志与诊断", m.logsAndDoctor},
 		{"Advanced options", "高级选项", m.options},
 		{"Help and version", "帮助与版本", m.help},
-		{"Change language", "切换语言", m.language},
 	})
 	if errors.Is(e, io.EOF) || errors.Is(e, errMenuQuit) {
 		return nil

@@ -107,3 +107,66 @@ func TestFailureEvidenceSanitizesIncompleteSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestFailureEvidenceSummarizesHTMLPages(t *testing.T) {
+	page := `<html>
+  <head>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Unable to load site</title>
+    <style global>body{font-family:Arial,Helvetica,sans-serif}.container{display:flex}</style>
+    <script>window.__cf = {"token":"script-MARKER"}</script>
+  </head>
+  <body>
+    <div class="container">
+      <div class="logo"><svg width="41" height="41" viewBox="0 0 41 41"><path d="M37.5324 16.8707C37.9808 svg-MARKER"/></svg></div>
+      <div class="title">Unable to load site</div>
+      <div class="explanation">If you are using a VPN, try turning it off.
+        Check whether your region is supported.</div>
+      <div class="data">Ray ID: 8f2c1a</div>
+    </div>
+  </body>
+</html>` + strings.Repeat("<!-- padding -->\n", 2000)
+	safe := safeResponseBody([]byte(page))
+	for _, want := range []string{`title="Unable to load site"`, "If you are using a VPN, try turning it off. Check whether your region is supported.", "Ray ID: 8f2c1a", fmt.Sprintf("bytes=%d", len(page))} {
+		if !strings.Contains(safe, want) {
+			t.Fatalf("summary lost %q: %s", want, safe)
+		}
+	}
+	if strings.Contains(safe, "MARKER") || strings.Contains(safe, "<") || strings.Contains(safe, "\n") || len(safe) > 1100 {
+		t.Fatalf("summary kept markup: %s", safe)
+	}
+}
+
+func TestOfficialTransportSummarizesHTMLRefusal(t *testing.T) {
+	page := `<!DOCTYPE html><html><head><title>Access denied</title><style>` + strings.Repeat(".x{color:red}", 3000) + `</style></head><body><p>Sorry, you have been blocked</p></body></html>`
+	transport := &officialObservationTransport{base: claudeTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 403, Header: http.Header{"Content-Type": {"text/html"}}, Body: io.NopCloser(strings.NewReader(page))}, nil
+	})}
+	req, _ := http.NewRequest("GET", "https://chatgpt.com/backend-api/wham/usage", nil)
+	res, err := transport.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	if string(body) != page {
+		t.Fatal("caller lost the response body")
+	}
+	got := transport.failure.Error()
+	if !strings.Contains(got, "HTTP 403") || !strings.Contains(got, `title="Access denied"`) || !strings.Contains(got, "Sorry, you have been blocked") || len(got) > 1200 {
+		t.Fatalf("unexpected evidence: %s", got)
+	}
+}
+
+func TestFailureEvidenceRedactsHTMLBeforeCutting(t *testing.T) {
+	const secret = `fixture-"secret"-é-` + "MARKER-tail"
+	padding := strings.Repeat("word ", 118)
+	for _, page := range []string{
+		`<html><head><title>denied</title></head><body><p>` + padding + secret + `</p></body></html>`,
+		`<html><head><title>` + strings.Repeat("t", 190) + secret + `</title></head><body><p>blocked</p></body></html>`,
+	} {
+		safe := safeResponseBody([]byte(page), secret)
+		if strings.Contains(safe, "fixture-") || strings.Contains(safe, "MARKER") || !strings.Contains(safe, "html page") {
+			t.Fatalf("secret leaked or summary lost: %s", safe)
+		}
+	}
+}

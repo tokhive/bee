@@ -54,7 +54,12 @@ function QuotaSummary({ platform, account, syncing }: { platform?: PlatformState
   const { t } = useApp();
   const window = syncing ? null : tightest(platform?.capabilities.windows);
   if (!window) return <span className="text-[12.5px] text-faint">{t.quota.noData}</span>;
-  const name = windowName(window, t, account.platform);
+  return <WindowSummary window={window} name={windowName(window, t, account.platform)} />;
+}
+
+/** One window in a row's quota column: how much is used, and when it resets. */
+export function WindowSummary({ window, name }: { window: QuotaWindow; name: string }) {
+  const { t } = useApp();
   return (
     <div className="min-w-0">
       <div className="truncate text-xs text-fg2" title={t.card.quotaUsed(name, window.used_percent ?? 0)}>
@@ -122,23 +127,28 @@ export function Quota({ platform, account, syncing }: { platform?: PlatformState
           .map(([group, list]) => (
             <React.Fragment key={group || "all"}>
               {group && <div className="-mb-1 text-[11.5px] font-semibold text-muted">{group}</div>}
-              {list.map((window, i) => {
+              {list.map((window, i) => (
                 // Inside a group the group already names the models.
-                const name = group ? windowName({ ...window, scope: undefined }, t) : windowName(window, t, account.platform);
-                const used = window.used_percent;
-                return (
-                  <div key={i} role="listitem">
-                    <div className="mb-1 flex justify-between gap-3 text-xs">
-                      <span className="text-fg2">{used === null ? name : t.card.quotaUsed(name, used)}</span>
-                      <span className="text-muted tabular-nums">{used === null ? t.quota.noData : window.reset_at ? t.quota.resets(resetTime(window.reset_at, t)) : ""}</span>
-                    </div>
-                    <Bar used={used} label={name} />
-                  </div>
-                );
-              })}
+                <WindowItem key={i} window={window} name={group ? windowName({ ...window, scope: undefined }, t) : windowName(window, t, account.platform)} />
+              ))}
             </React.Fragment>
           ))}
       </div>
+    </div>
+  );
+}
+
+/** One window of an opened row's quota list. */
+export function WindowItem({ window, name }: { window: QuotaWindow; name: string }) {
+  const { t } = useApp();
+  const used = window.used_percent;
+  return (
+    <div role="listitem">
+      <div className="mb-1 flex justify-between gap-3 text-xs">
+        <span className="text-fg2">{used === null ? name : t.card.quotaUsed(name, used)}</span>
+        <span className="text-muted tabular-nums">{used === null ? t.quota.noData : window.reset_at ? t.quota.resets(resetTime(window.reset_at, t)) : ""}</span>
+      </div>
+      <Bar used={used} label={name} />
     </div>
   );
 }

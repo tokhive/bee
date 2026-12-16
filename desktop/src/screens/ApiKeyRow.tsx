@@ -1,7 +1,8 @@
 // One official API key as a row of the shared accounts list, in the same
 // columns as an account: its provider, its name and last four characters,
-// pay-as-you-go or Coding Plan, the quota Zhipu does not report, its status
-// in TokHive and what can be done. Opening it shows why, the models it shares
+// pay-as-you-go or Coding Plan, what a Zhipu key has left (a Coding Plan's
+// quota, a pay-as-you-go account's balance), its status in TokHive and what
+// can be done. Opening it shows why, every quota window, the models it shares
 // and its details. A key written into Bee's configuration by hand is only
 // shown: the app changes nothing it did not add.
 import * as React from "react";
@@ -14,10 +15,10 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Term } from "../components/ui/term";
 import type { ApiKey } from "../lib/bee";
 import { describeError } from "../lib/errors";
-import { monthDay, resetTime, shortFingerprint } from "../lib/format";
-import { keyNeedsPerson, severityTone, type KeyStatus } from "../lib/model";
+import { monthDay, planLabel, resetTime, shortFingerprint, staleMinutes, windowName } from "../lib/format";
+import { keyNeedsPerson, severityTone, tightest, type KeyStatus } from "../lib/model";
 import { cn } from "../lib/utils";
-import { ROW_GRID } from "./AccountRow";
+import { ROW_GRID, WindowItem, WindowSummary } from "./AccountRow";
 
 const dotTones = { good: "bg-good", warn: "bg-warn", bad: "bg-bad", idle: "border-[1.5px] border-current" };
 const textTones = { good: "text-good", warn: "text-warn", bad: "text-bad", idle: "text-muted" };
@@ -131,12 +132,20 @@ export function ApiKeyRow({ apiKey: key, status }: { apiKey: ApiKey; status: Key
     );
   }
 
-  // The quota column: a pay-as-you-go key has no quota window, which the plan
-  // column already says; Zhipu's Coding Plan has one, but does not report it.
+  // The quota column: a Coding Plan's window closest to running out, a
+  // pay-as-you-go Zhipu account's balance, and otherwise no quota window,
+  // which the plan column already explains. Hive's word that the quota ran
+  // out wins over a reading that may be minutes old.
+  const usage = key.usage;
+  const tight = tightest(usage?.windows);
+  const broke = usage?.balance !== undefined && Number(usage.balance) <= 0;
   let quota: React.ReactNode;
-  if (key.kind !== "zhipu_coding") quota = <span className="text-[12.5px] text-faint">{k.payg}</span>;
-  else if (id === "exhausted" && status?.until) quota = <span className="text-[12.5px] text-warn">{k.quotaOut(resetTime(status.until, t))}</span>;
-  else quota = <span className="text-[12.5px] text-faint">{k.noQuota}</span>;
+  if (key.kind === "zhipu_coding" && id === "exhausted" && status?.until) quota = <span className="text-[12.5px] text-warn">{k.quotaOut(resetTime(status.until, t))}</span>;
+  else if (key.kind === "zhipu_coding" && tight) quota = <WindowSummary window={tight} name={windowName(tight, t)} />;
+  else if (key.kind === "zhipu_coding") quota = <span className="text-[12.5px] text-faint">{k.noQuota}</span>;
+  else if (usage?.balance !== undefined) quota = <span className={cn("text-[12.5px] tabular-nums", broke ? "text-warn" : "text-fg2")}>{k.balance(usage.balance)}</span>;
+  else quota = <span className="text-[12.5px] text-faint">{k.payg}</span>;
+  const stale = staleMinutes(usage?.observed_at);
 
   // A key written by hand is mended in egress.json, as the note says.
   const fix = id && !(id === "unreadable" && !own) ? k.fix[id] : undefined;
@@ -234,6 +243,20 @@ export function ApiKeyRow({ apiKey: key, status }: { apiKey: ApiKey; status: Key
                 {id === "blocked" && status.reasons.length > 0 && <pre className="mt-1.5 mb-0 rounded-md bg-sunken p-2 font-mono text-[11.5px] whitespace-pre-wrap">{status.reasons.join("\n")}</pre>}
               </div>
             )}
+            {key.kind === "zhipu_coding" && usage?.windows?.length ? (
+              <div>
+                <div className="mb-1.5 text-[11.5px] text-faint">
+                  {t.quota.head}
+                  {usage.plan && ` · ${k.tier(planLabel(usage.plan))}`}
+                  {stale !== null && ` · ${t.quota.updated(stale)}`}
+                </div>
+                <div className="flex flex-col gap-2.5" role="list" aria-label={t.quota.label}>
+                  {usage.windows.map((window, i) => (
+                    <WindowItem key={i} window={window} name={windowName(window, t)} />
+                  ))}
+                </div>
+              </div>
+            ) : null}
             {key.kind === "zhipu_coding" && <p className="m-0 text-xs text-warn">{k.codingNote}</p>}
             {!own && <p className="m-0 text-xs text-muted">{k.egressNote}</p>}
             <div className="flex flex-col gap-2">
@@ -291,6 +314,15 @@ export function ApiKeyRow({ apiKey: key, status }: { apiKey: ApiKey; status: Key
               )}
               <dt>{k.source}</dt>
               <dd className="m-0 text-fg2">{own ? k.apiKey : k.egress}</dd>
+              {usage?.balance !== undefined && (
+                <>
+                  <dt>{k.balanceHead}</dt>
+                  <dd className={cn("m-0 tabular-nums", broke ? "text-warn" : "text-fg2")}>
+                    ¥{usage.balance}
+                    {stale !== null && <span className="text-muted"> · {t.quota.updated(stale)}</span>}
+                  </dd>
+                </>
+              )}
             </dl>
             {hive && (
               <button type="button" className="mt-3 cursor-pointer border-0 bg-transparent p-0 text-xs text-muted underline" onClick={() => shell.openUrl(`${hive}/devices`).catch(() => {})}>

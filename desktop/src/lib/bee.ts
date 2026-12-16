@@ -229,10 +229,22 @@ export type ApiKey = {
   supply?: OfficialSupply;
   /** Why Bee cannot read the key's file. */
   problem?: Problem;
+  /** What Zhipu last said the key has left; absent until Bee could ask. */
+  usage?: KeyUsage;
   /** The models the key's listing showed when the app added or replaced it; none for a key written by hand. */
   listed_models?: string[];
   /** In the answer to adding an OpenAI API key: the models it reaches that the shared selection leaves out. */
   unselected_models?: string[];
+};
+
+/** What a Zhipu key has left: a Coding Plan's windows, a pay-as-you-go account's balance. */
+export type KeyUsage = {
+  observed_at: string;
+  /** The Coding Plan's tier, as Zhipu names it: lite, pro, max. */
+  plan?: string;
+  windows?: QuotaWindow[];
+  /** The account's available balance in yuan, two places. */
+  balance?: string;
 };
 
 /** What a key's model listing showed: POST /v1/api-keys/check. */

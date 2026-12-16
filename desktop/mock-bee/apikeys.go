@@ -27,6 +27,8 @@ type apiKey struct {
 	Supply         *beewire.OfficialAPISupply `json:"supply,omitempty"`
 	Problem        *problem                   `json:"problem,omitempty"`
 	ListedModels   []string                   `json:"listed_models,omitempty"`
+	// Usage is what Zhipu says a Zhipu key has left.
+	Usage *keyUsage `json:"usage,omitempty"`
 	// UnselectedModels is only in the answer to adding an OpenAI API key.
 	UnselectedModels []string `json:"unselected_models,omitempty"`
 }
@@ -60,6 +62,34 @@ func supplyOf(kind, print string, models []string, reasons ...string) *beewire.O
 	return s
 }
 
+// keyUsage is a Coding Plan's windows or a pay-as-you-go account's balance.
+type keyUsage struct {
+	ObservedAt time.Time             `json:"observed_at"`
+	Plan       string                `json:"plan,omitempty"`
+	Windows    []beewire.QuotaWindow `json:"windows,omitempty"`
+	Balance    string                `json:"balance,omitempty"`
+}
+
+// usageOf is what the mock's Zhipu says a key of kind has left: a Lite plan
+// part used, or a balance, empty for a key added as "low".
+func usageOf(kind string, low bool) *keyUsage {
+	now := time.Now().UTC()
+	switch kind {
+	case "zhipu_coding":
+		five, week := 62, 30
+		return &keyUsage{ObservedAt: now, Plan: "lite", Windows: []beewire.QuotaWindow{
+			{Seconds: 18000, UsedPercent: &five, ResetAt: now.Add(2*time.Hour + 14*time.Minute)},
+			{Seconds: 604800, UsedPercent: &week, ResetAt: now.Add(4*24*time.Hour + 3*time.Hour)},
+		}}
+	case "zhipu_api":
+		if low {
+			return &keyUsage{ObservedAt: now, Balance: "0.00"}
+		}
+		return &keyUsage{ObservedAt: now, Balance: "14.68"}
+	}
+	return nil
+}
+
 func baseKeys() []apiKey {
 	added := time.Now().Add(-30 * time.Hour).UTC()
 	openai := []string{"gpt-6", "gpt-6-mini", "gpt-5.5", "o5", "gpt-image-2"}
@@ -75,7 +105,7 @@ func baseKeys() []apiKey {
 	return []apiKey{
 		{ID: "acc_key0001", Kind: "openai_api", Name: "公司账户", Last4: "x7Qa", KeyFingerprint: company, Managed: "desktop", AddedAt: &added, Models: openai, ListedModels: keyListings["openai_api"], Supply: companySupply},
 		{ID: "acc_key0002", Kind: "openai_api", Last4: "9fK2", KeyFingerprint: spare, Managed: "desktop", AddedAt: &added, Models: openai, Supply: spareSupply},
-		{ID: "acc_key0003", Kind: "zhipu_coding", Last4: "mT3e", KeyFingerprint: plan, Managed: "desktop", AddedAt: &added, Models: coding, Supply: planSupply},
+		{ID: "acc_key0003", Kind: "zhipu_coding", Last4: "mT3e", KeyFingerprint: plan, Managed: "desktop", AddedAt: &added, Models: coding, Supply: planSupply, Usage: usageOf("zhipu_coding", false)},
 		{ID: "egress_7d1c0a99e2b4f310", Kind: "openai_api", Last4: "Q0zd", KeyFingerprint: hand, Managed: "egress", Models: openai, Supply: supplyOf("openai_api", hand, openai)},
 	}
 }
@@ -221,6 +251,7 @@ func (m *mock) apiKeyRoutes(mux *http.ServeMux) {
 				} else {
 					m.w.apiKeys[i].Supply = supplyOf(kind, print, m.w.apiKeys[i].Models)
 				}
+				m.w.apiKeys[i].Usage = usageOf(kind, low)
 			}
 			m.mu.Unlock()
 			m.publish("api_keys")

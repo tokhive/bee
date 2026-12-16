@@ -77,7 +77,9 @@ type desktopRunner struct {
 	// streams; confirmWindow and confirmPoll bound confirming a new account.
 	// keyListing, set by tests, stands in for the providers' model
 	// listings when a key is checked.
-	keyListing    string
+	keyListing string
+	// keyUsage keeps what Zhipu last said its keys have left.
+	keyUsage      keyUsages
 	drainTimeout  time.Duration
 	confirmWindow time.Duration
 	confirmPoll   time.Duration

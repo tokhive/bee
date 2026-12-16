@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -76,6 +77,9 @@ type apiKeyView struct {
 	// Supply is what Hive says of the key, absent while it cannot be asked.
 	Supply  *beewire.OfficialAPISupply `json:"supply,omitempty"`
 	Problem *controlProblem            `json:"problem,omitempty"`
+	// Usage, for a Zhipu key, is what Zhipu last said it has left: a
+	// Coding Plan's quota windows, a pay-as-you-go account's balance.
+	Usage *keyUsage `json:"usage,omitempty"`
 	// ListedModels are the models the key's listing showed when the app
 	// added or replaced it; a key written by hand has none.
 	ListedModels []string `json:"listed_models,omitempty"`
@@ -214,17 +218,20 @@ func keyEntries(path string) (map[string]keyEntry, error) {
 }
 
 // apiKeys lists every key of the kinds the app adds, with what Hive says of
-// each while the Bee is paired and connected.
+// each while the Bee is paired and connected, and what Zhipu says its keys
+// have left. Hive and Zhipu are asked at once; each fills its own field.
 func (r *desktopRunner) apiKeys(ctx context.Context) ([]apiKeyView, error) {
 	views, err := r.keyViews(ctx)
 	if err != nil {
 		return nil, err
 	}
+	var wait sync.WaitGroup
+	wait.Go(func() { r.keyUsage.fill(ctx, r.keyTransport(), r.keyListing, views) })
 	state, binding := r.status.device()
-	if binding != bindingPaired || r.status.currentConnection() != connectionConnected {
-		return views, nil
+	if binding == bindingPaired && r.status.currentConnection() == connectionConnected {
+		keySupplies(ctx, r.client, state, views)
 	}
-	keySupplies(ctx, r.client, state, views)
+	wait.Wait()
 	return views, nil
 }
 

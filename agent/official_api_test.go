@@ -28,6 +28,8 @@ type officialHive struct {
 	inbox      tee.InboxPublic
 	registered []beewire.CredentialRegistration
 	reports    map[string][]beewire.OfficialAPIStatus
+	// keyQuota is a Hive that takes a Coding Plan key's quota.
+	keyQuota bool
 }
 
 func (h *officialHive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -41,7 +43,7 @@ func (h *officialHive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		json.NewDecoder(r.Body).Decode(&input)
 		h.registered = append(h.registered, input)
 		w.WriteHeader(http.StatusCreated)
-		io.WriteString(w, `{"status":"registered"}`)
+		json.NewEncoder(w).Encode(map[string]any{"status": "registered", "key_quota": h.keyQuota})
 	case "/api/bee/openai-api/status", "/api/bee/claude-api/status", "/api/bee/gemini-api/status", "/api/bee/vertex-api/status", "/api/bee/zhipu-api/status", "/api/bee/zhipu-coding/status":
 		var input beewire.OfficialAPIStatus
 		json.NewDecoder(r.Body).Decode(&input)
@@ -627,5 +629,89 @@ func TestOfficialAPIListingSaysWhyItGotNoAnswer(t *testing.T) {
 	}
 	if failure := unanswered("model check", errors.New("connection refused")); failure != "model check unreachable" {
 		t.Fatalf("refused: %q", failure)
+	}
+}
+
+// A Coding Plan key's quota goes with its status to a Hive that takes it,
+// read beside the synchronization; a pay-as-you-go key's never does, and a
+// Hive that does not say it takes one gets none.
+func TestZhipuCodingReportsQuota(t *testing.T) {
+	inbox, err := tee.GenerateInboxKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var quotaReads atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/paas/v4/models":
+			io.WriteString(w, `{"object":"list","data":[{"id":"glm-5.4","object":"model"}]}`)
+		case zhipuQuotaPath:
+			if r.Header.Get("Authorization") != "zhipu-coding.key" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			quotaReads.Add(1)
+			io.WriteString(w, zhipuQuotaBody)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+	for _, takes := range []bool{true, false} {
+		hive := &officialHive{inbox: inbox.Public(), reports: map[string][]beewire.OfficialAPIStatus{}, keyQuota: takes}
+		server := httptest.NewServer(hive)
+		cfg := &egressConfig{
+			Targets:     []string{"127.0.0.1:1"},
+			ZhipuAPI:    &officialAPISource{KeyFile: writeKey(t, "zhipu-payg.key", 0600), Models: []string{"glm-5.4"}, LocalURL: upstream.URL},
+			ZhipuCoding: &officialAPISource{KeyFile: writeKey(t, "zhipu-coding.key", 0600), Models: []string{"glm-5.4"}, LocalURL: upstream.URL},
+		}
+		cfg.ZhipuAPI.platform, cfg.ZhipuCoding.platform = &zhipuAPI, &zhipuCoding
+		state := localState{Hive: server.URL, Credential: "device-secret", Identity: &beewire.Identity{ID: "device-1"}}
+		var out strings.Builder
+		sync := func() {
+			if err := cfg.synchronizeZhipuCoding(context.Background(), state, "lease-1", &out, true); err != nil {
+				t.Fatal(err)
+			}
+			if err := cfg.synchronizeZhipuAPI(context.Background(), state, "lease-1", &out, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sync()
+		if takes {
+			// The first report goes before the read answers.
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				cfg.ZhipuCoding.quota.mu.Lock()
+				done := cfg.ZhipuCoding.quota.quota != nil
+				cfg.ZhipuCoding.quota.mu.Unlock()
+				if done || time.Now().After(deadline) {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		sync()
+		server.Close()
+		coding, payg := hive.reports["/api/bee/zhipu-coding/status"], hive.reports["/api/bee/zhipu-api/status"]
+		if len(coding) != 2 || len(payg) != 2 || payg[0].Quota != nil || payg[1].Quota != nil {
+			t.Fatalf("takes %v: reports %+v %+v", takes, coding, payg)
+		}
+		if !takes {
+			if coding[0].Quota != nil || coding[1].Quota != nil {
+				t.Fatalf("a Hive that takes no quota got %+v", coding[1].Quota)
+			}
+			continue
+		}
+		if coding[0].Quota != nil {
+			t.Fatalf("first report waited for the quota: %+v", coding[0].Quota)
+		}
+		quota := coding[1].Quota
+		if quota == nil || !quota.Valid() || quota.Plan != "lite" || len(quota.Windows) != 2 || quota.Windows[0].Seconds != 18000 || *quota.Windows[1].UsedPercent != 30 {
+			t.Fatalf("quota = %+v", quota)
+		}
+	}
+	// Read once, kept for keyUsageInterval; never read for a Hive that takes none.
+	if n := quotaReads.Load(); n != 1 {
+		t.Fatalf("quota read %d times", n)
 	}
 }

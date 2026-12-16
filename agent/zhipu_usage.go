@@ -24,7 +24,9 @@ import (
 // account rather than the key (Hive ADR 0059), so a pay-as-you-go key of an
 // account with a plan would read the plan's quota: each kind reads only what
 // it draws on. Bee asks Zhipu directly, as it reads the key's model listing;
-// the TEE does not admit either path. Only the desktop app shows the answer.
+// the TEE does not admit either path. The desktop app shows both answers, and
+// a Coding Plan key's quota also goes to a Hive that takes it, with the key's
+// status (keyQuotaReading).
 
 const (
 	zhipuQuotaPath   = "/api/monitor/usage/quota/limit"
@@ -256,4 +258,60 @@ func zhipuBalance(ctx context.Context, client *http.Client, origin, key string) 
 	// Two places, rounded down, so it never shows more than can be spent.
 	cents := math.Floor(*amount*100 + 1e-6)
 	return &keyUsage{ObservedAt: time.Now().UTC(), Balance: strconv.FormatFloat(cents/100, 'f', 2, 64)}, nil
+}
+
+// keyQuotaReading keeps a Coding Plan key's last quota for its status reports
+// to Hive. The quota is read beside the synchronization, never in its way: a
+// report carries what the read before it found, at most every
+// keyUsageInterval, and a failed read is tried again after keyUsageRetry
+// while the last answer stands.
+type keyQuotaReading struct {
+	mu      sync.Mutex
+	key     string
+	quota   *beewire.KeyQuota
+	due     time.Time
+	reading bool
+}
+
+// last is the quota of the key print last read, nil before the first answer
+// or after Zhipu refused the key; when a read is due it starts one with read.
+func (r *keyQuotaReading) last(print string, read func(context.Context) (*keyUsage, error)) *beewire.KeyQuota {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.key != print {
+		// Another key's quota would describe another account.
+		r.key, r.quota, r.due = print, nil, time.Time{}
+	}
+	if r.reading || time.Now().Before(r.due) {
+		return r.quota
+	}
+	r.reading, r.due = true, time.Now().Add(keyUsageRetry)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		usage, err := read(ctx)
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.reading = false
+		if r.key != print {
+			return
+		}
+		switch {
+		case err == nil:
+			quota := &beewire.KeyQuota{ObservedAt: usage.ObservedAt, Plan: usage.Plan, Windows: usage.Windows}
+			if !quota.Valid() {
+				// A tier Hive would refuse is left out, not the windows.
+				quota.Plan = ""
+			}
+			if quota.Valid() {
+				r.quota, r.due = quota, time.Now().Add(keyUsageInterval)
+			}
+		case errors.Is(err, errZhipuKeyRefused):
+			// The key's status says why; an old answer would mislead.
+			r.quota = nil
+		default:
+			slog.Warn("Zhipu Coding Plan quota could not be read", "module", "sync", "platform", "zhipu_coding", "cause", err)
+		}
+	}()
+	return r.quota
 }

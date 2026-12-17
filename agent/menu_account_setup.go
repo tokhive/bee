@@ -58,7 +58,7 @@ func (m *managementMenu) configureAccountsWithNext(offerNext bool) error {
 			continue
 		}
 		available++
-		m.ui.status(m.out, "✅", "32", "Official sign-in detected", "已检测到官方登录")
+		m.ui.status(m.out, "✓", "32", "Official sign-in detected", "已检测到官方登录")
 		m.note(found.summary, found.summary)
 		if m.setup.all {
 			chosen = append(chosen, found)
@@ -80,7 +80,7 @@ func (m *managementMenu) configureAccountsWithNext(offerNext bool) error {
 	}
 	if len(chosen) == 0 {
 		if available == 0 {
-			m.ui.status(m.out, "⚠️", "33", "No usable accounts detected. Existing configuration kept.", "未检测到可用账号，已有配置保持不变。")
+			m.ui.status(m.out, "!", "33", "No usable accounts detected. Existing configuration kept.", "未检测到可用账号，已有配置保持不变。")
 			return nil
 		}
 		m.note("No accounts selected; existing configuration kept. Use pause to stop new work.", "没有选择账号，已有配置保持不变。需要停止接单时可使用暂停功能。")
@@ -141,7 +141,7 @@ func (m *managementMenu) configureAccountsWithNext(offerNext bool) error {
 	if _, e = readEgress(m.ctx, m.egressPath); e != nil {
 		return e
 	}
-	m.ui.status(m.out, "✅", "32", "Configuration saved · "+shownPath(m.egressPath), "配置已保存 · "+shownPath(m.egressPath))
+	m.ui.status(m.out, "✓", "32", "Configuration saved · "+shownPath(m.egressPath), "配置已保存 · "+shownPath(m.egressPath))
 	if !offerNext {
 		// The start that asked for this selection follows at once.
 		return nil

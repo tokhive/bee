@@ -33,7 +33,7 @@ func (m *managementMenu) starts() error {
 	background := err == nil
 	if background {
 		if state.ActiveState == "active" {
-			m.ui.status(m.out, "✅", "32", "Bee is already running in the background.", "Bee 已在后台运行。")
+			m.ui.status(m.out, "✓", "32", "Bee is already running in the background.", "Bee 已在后台运行。")
 			return nil
 		}
 		if state.ActiveState != "inactive" && state.ActiveState != "failed" {
@@ -42,7 +42,7 @@ func (m *managementMenu) starts() error {
 		m.note("Bee will run in the background; closing this terminal will not stop it.", "将自动在后台运行；关闭终端后 Bee 仍会运行。")
 	} else {
 		if m.deviceInUse() {
-			m.ui.status(m.out, "✅", "32", "Bee is already running in another terminal.", "Bee 已在另一个终端运行。")
+			m.ui.status(m.out, "✓", "32", "Bee is already running in another terminal.", "Bee 已在另一个终端运行。")
 			m.note("To stop it, press Ctrl+C in that terminal.", "要停止它，请在那个终端按 Ctrl+C。")
 			return nil
 		}
@@ -66,7 +66,7 @@ func (m *managementMenu) starts() error {
 		return err
 	}
 	m.printServiceState(state)
-	m.ui.status(m.out, "✅", "32", "Bee is running in the background. You can close this terminal.", "Bee 已在后台运行，可以关闭终端。")
+	m.ui.status(m.out, "✓", "32", "Bee is running in the background. You can close this terminal.", "Bee 已在后台运行，可以关闭终端。")
 	return m.back()
 }
 
@@ -118,7 +118,7 @@ func (m *managementMenu) prepareStart() (bool, error) {
 func (m *managementMenu) prepareStartPairing(state localState) (bool, error) {
 	reset := false
 	if state.Identity != nil {
-		m.ui.status(m.out, "⏳", "33", "Checking device pairing…", "正在验证设备配对…")
+		m.ui.status(m.out, "*", "33", "Checking device pairing…", "正在验证设备配对…")
 		var identity beewire.Identity
 		err := callState(m.ctx, httpClient(), state, "/api/bee/identity", "GET", nil, &identity)
 		if err == nil {
@@ -126,7 +126,7 @@ func (m *managementMenu) prepareStartPairing(state localState) (bool, error) {
 			if origin, e := hiveOrigin(hive); e == nil {
 				hive = origin
 			}
-			m.ui.status(m.out, "✅", "32", "Device pairing is valid · "+hive, "设备配对有效 · "+hive)
+			m.ui.status(m.out, "✓", "32", "Device pairing is valid · "+hive, "设备配对有效 · "+hive)
 			return true, nil
 		}
 		var failure *apiFailure
@@ -135,7 +135,7 @@ func (m *managementMenu) prepareStartPairing(state localState) (bool, error) {
 			return false, fmt.Errorf(m.text("Verify device at %s (configuration kept): %w", "验证设备 %s（已保留配置）：%w"), state.Hive, hiveProblem(err))
 		}
 		p, _ := m.apiProblem(failure)
-		m.ui.status(m.out, "⚠️", "33", p.cause, p.cause)
+		m.ui.status(m.out, "!", "33", p.cause, p.cause)
 		m.field("Response", "响应信息", fmt.Sprintf("HTTP %d · %s", failure.Status, failure.Code))
 		m.note("Pairing is no longer valid. Follow the steps to pair again; changes require confirmation.", "原配对已失效，接下来重新配对；确认后才会修改配置。")
 		reset = true
@@ -197,7 +197,7 @@ func (m *managementMenu) runForeground(confirm bool) error {
 			return err
 		}
 	}
-	m.ui.status(m.out, "⏳", "1;33", "Starting Bee…", "正在启动 Bee…")
+	m.ui.status(m.out, "*", "1;33", "Starting Bee…", "正在启动 Bee…")
 	// The heading comes with the first log line, so a start that fails at
 	// once leaves no empty heading above its error.
 	console := consoleTo(&firstWrite{w: m.out, before: func(w io.Writer) {
@@ -205,7 +205,7 @@ func (m *managementMenu) runForeground(confirm bool) error {
 	}}, logx.Readable(m.out))
 	console.onConnected = func() {
 		fmt.Fprintln(m.out)
-		m.ui.status(m.out, "✅", "1;32", "Bee is running… (connected to Hive)", "Bee 持续运行中…（已连接 Hive）")
+		m.ui.status(m.out, "✓", "1;32", "Bee is running… (connected to Hive)", "Bee 持续运行中…（已连接 Hive）")
 		fmt.Fprintln(m.out)
 	}
 	previous := slog.Default()

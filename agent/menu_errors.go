@@ -77,7 +77,7 @@ func (m *managementMenu) catalogProblem(code string) (problem, bool) {
 
 func (m *managementMenu) reportError(err error) {
 	if errors.Is(err, ErrAlreadyRunning) {
-		m.ui.status(m.out, "❌", "31", "Another Bee is already running with this device configuration.", "已有一个 Bee 在用这份设备配置运行。")
+		m.ui.status(m.out, "✗", "31", "Another Bee is already running with this device configuration.", "已有一个 Bee 在用这份设备配置运行。")
 		m.note("It is the background service or Bee running in another terminal; see Status.", "它是后台服务，或在另一个终端运行的 Bee；可在「运行状态」查看。")
 		m.next(m.text("Press Ctrl+C in that terminal, or stop it under Background service, then try again.", "在那个终端按 Ctrl+C，或在「后台服务」中停止它，然后重试。"))
 		return
@@ -110,7 +110,7 @@ func (m *managementMenu) reportError(err error) {
 		if !ok {
 			p = problem{m.text("Hive request failed", "Hive 请求失败"), m.text("Check the response above.", "请根据上面的响应信息排查。")}
 		}
-		m.ui.status(m.out, "❌", "31", p.cause, p.cause)
+		m.ui.status(m.out, "✗", "31", p.cause, p.cause)
 		m.field("Response", "响应信息", fmt.Sprintf("HTTP %d · %s", e.Status, e.Code))
 		m.details(where)
 		m.next(p.fix)
@@ -120,7 +120,7 @@ func (m *managementMenu) reportError(err error) {
 			m.unknownError(err, where)
 			return
 		}
-		m.ui.status(m.out, "❌", "31", p.cause, p.cause)
+		m.ui.status(m.out, "✗", "31", p.cause, p.cause)
 		m.field("Error code", "错误标识", e.code)
 		if e.cause != nil {
 			m.details(where)
@@ -137,7 +137,7 @@ func (m *managementMenu) reportError(err error) {
 	}
 }
 func (m *managementMenu) unknownError(err error, where string) {
-	m.ui.status(m.out, "❌", "31", "This operation could not be completed.", "本次操作未完成。")
+	m.ui.status(m.out, "✗", "31", "This operation could not be completed.", "本次操作未完成。")
 	if where != "" {
 		m.details(where + "\n" + err.Error())
 		return
@@ -227,7 +227,7 @@ func (m *managementMenu) serviceNotice(err error) {
 		return
 	}
 	if errors.Is(err, errServiceUnavailable) {
-		m.ui.status(m.out, "ℹ️", "36", "No supported managed system service is available.", "当前没有可用的受管理系统服务。")
+		m.ui.status(m.out, "i", "36", "No supported managed system service is available.", "当前没有可用的受管理系统服务。")
 		m.next(m.text("Run install.sh on Linux, or choose Start Bee for foreground operation.", "在 Linux 上运行安装脚本配置服务，或选择「启动 Bee」使用前台运行。"))
 		m.details(err.Error())
 		return

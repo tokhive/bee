@@ -44,7 +44,7 @@ func (m *managementMenu) checkUpdate() error {
 	writeUpdateCheck(m.updateCheckFile, latest, time.Now())
 	m.field("Newest release", "最新版本", latest)
 	if !newerRelease(latest, current) {
-		m.ui.status(m.out, "✅", "32", "Bee is up to date.", "已是最新版本。")
+		m.ui.status(m.out, "✓", "32", "Bee is up to date.", "已是最新版本。")
 		return nil
 	}
 	file, err := u.target(latest)
@@ -59,7 +59,7 @@ func (m *managementMenu) checkUpdate() error {
 	if err = u.install(m.ctx, latest, file); err != nil {
 		return err
 	}
-	m.ui.status(m.out, "✅", "32", "Installed "+latest+".", "已安装 "+latest+"。")
+	m.ui.status(m.out, "✓", "32", "Installed "+latest+".", "已安装 "+latest+"。")
 	if state, e := m.serviceState(); e == nil && state.ActiveState == "active" {
 		m.note("The background service still runs the previous release.", "后台服务仍在运行旧版本。")
 		if err = m.serviceAction("restart"); err != nil {

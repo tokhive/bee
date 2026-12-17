@@ -47,7 +47,7 @@ func (m *managementMenu) pairingWithNext(offerNext bool) error {
 			if e = callState(m.ctx, httpClient(), device, "/api/bee/identity", "GET", nil, &identity); e != nil {
 				return fmt.Errorf(m.text("Verify device (configuration kept): %w", "验证设备（已保留配置）：%w"), e)
 			}
-			m.ui.status(m.out, "✅", "32", fmt.Sprintf("Pairing valid: %s (%s)", identity.Name, identity.OwnerEmail), fmt.Sprintf("配对有效：%s（%s）", identity.Name, identity.OwnerEmail))
+			m.ui.status(m.out, "✓", "32", fmt.Sprintf("Pairing valid: %s (%s)", identity.Name, identity.OwnerEmail), fmt.Sprintf("配对有效：%s（%s）", identity.Name, identity.OwnerEmail))
 			return nil
 		}
 	}

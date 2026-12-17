@@ -280,7 +280,7 @@ func loginWithUI(ctx context.Context, client *http.Client, path string, state lo
 	}
 	link := state.Pairing.VerificationURI + "?code=" + url.QueryEscape(state.Pairing.UserCode)
 	fmt.Fprintf(out, ui.text("Open this link in a browser where you are signed in to Hive, check the device name and confirm:\n\n  %s\n\nPairing code: %s (expires %s)\n", "请在浏览器中打开以下链接，登录 Hive，核对设备名称并确认绑定：\n\n  %s\n\n配对码：%s（有效期至 %s）\n"), link, state.Pairing.UserCode, state.Pairing.ExpiresAt.Local().Format("15:04"))
-	ui.status(out, "⏳", "33", "Waiting for confirmation...", "等待你在网页确认…")
+	ui.status(out, "*", "33", "Waiting for confirmation...", "等待你在网页确认…")
 	waitingReported := false
 	for {
 		if err = pause(ctx, 2*time.Second); err != nil {
@@ -339,7 +339,7 @@ func finishLoginWithUI(path string, state localState, identity beewire.Identity,
 	if !ui.installer {
 		slog.Info("device paired", "module", "identity", "device", identity.ID, "owner", identity.OwnerEmail)
 	}
-	ui.status(out, "✅", "32", fmt.Sprintf("Pairing complete: %s\nDevice: %s", identity.OwnerEmail, identity.ID), fmt.Sprintf("设备配对完成：%s\n设备：%s", identity.OwnerEmail, identity.ID))
+	ui.status(out, "✓", "32", fmt.Sprintf("Pairing complete: %s\nDevice: %s", identity.OwnerEmail, identity.ID), fmt.Sprintf("设备配对完成：%s\n设备：%s", identity.OwnerEmail, identity.ID))
 	return nil
 }
 

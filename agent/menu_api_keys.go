@@ -73,11 +73,11 @@ func (m *managementMenu) addKey() error {
 		}
 		return err
 	}
-	name, err := m.line(m.text("Name (optional, Enter to skip): ", "名称（可选，回车跳过）："))
+	name, err := m.ask("Name (optional, Enter to skip): ", "名称（可选，回车跳过）：")
 	if err != nil {
 		return err
 	}
-	key, err := m.secret(m.text("Paste the key (it is not shown): ", "粘贴 Key（输入内容不会显示）："))
+	key, err := m.secret("  " + m.text("Paste the key (it is not shown): ", "粘贴 Key（输入内容不会显示）："))
 	if err != nil {
 		return err
 	}
@@ -96,11 +96,11 @@ func (m *managementMenu) addKey() error {
 		return err
 	}
 	m.ui.status(m.out, "✅", "32", "Key added.", "Key 已添加。")
-	m.field("Key", "Key", "…"+view.Last4)
-	m.field("Models supplied", "共享模型", strings.Join(view.Models, ", "))
+	rows := [][3]string{{"Key", "Key", "…" + view.Last4}, {"Models supplied", "共享模型", strings.Join(view.Models, ", ")}}
 	if len(view.UnselectedModels) > 0 {
-		m.field("Also listed, not selected", "可用但未选中", strings.Join(view.UnselectedModels, ", "))
+		rows = append(rows, [3]string{"Also listed, not selected", "可用但未选中", strings.Join(view.UnselectedModels, ", ")})
 	}
+	m.fields(rows...)
 	return m.applyKeyChange(running)
 }
 
@@ -138,7 +138,7 @@ func (m *managementMenu) chooseKeyModels() error {
 		m.option(i+1, mark+model)
 	}
 	m.note("Enter the numbers to supply, separated by commas or spaces; you may also type other model IDs. Enter keeps the selection.", "输入要共享的模型编号，用逗号或空格分隔；也可以直接输入其他模型 ID。直接回车保持不变。")
-	answer, err := m.line(m.text("Models: ", "模型："))
+	answer, err := m.ask("Models: ", "模型：")
 	if err != nil {
 		return err
 	}

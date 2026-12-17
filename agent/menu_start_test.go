@@ -192,3 +192,23 @@ func TestMenuErrorWithHintAfterIsReportedOnce(t *testing.T) {
 		t.Fatal(got, out.String())
 	}
 }
+
+func TestMenuErrorContextFollowsTheError(t *testing.T) {
+	m, out := menuFixture(t, "")
+	m.reportError(fmt.Errorf("Hive request http://hive.test /api/bee/platforms/openai: %w", &apiFailure{Status: 503, Code: "unavailable"}))
+	text := out.String()
+	failed, context := strings.Index(text, "Hive 请求失败"), strings.Index(text, "/api/bee/platforms/openai")
+	if failed < 0 || context < failed || strings.Count(text, "技术详情") != 1 {
+		t.Fatal(text)
+	}
+}
+
+func TestMenuConfirmationIsIndentedLikeThePage(t *testing.T) {
+	m, out := menuFixture(t, "0\n")
+	if ok, e := m.confirm("第一行\n第二行"); ok || e != nil {
+		t.Fatal(ok, e)
+	}
+	if text := out.String(); !strings.Contains(text, "  第一行\n  第二行\n") || !strings.Contains(text, "  已取消。") {
+		t.Fatal(text)
+	}
+}

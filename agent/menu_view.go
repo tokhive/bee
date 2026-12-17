@@ -83,6 +83,16 @@ func shownPath(path string) string {
 func (m *managementMenu) note(en, zh string) {
 	fmt.Fprintln(m.out, "  "+m.text(en, zh))
 }
+
+// notef is note with the same arguments formatted into either language.
+func (m *managementMenu) notef(en, zh string, args ...any) {
+	fmt.Fprintln(m.out, "  "+fmt.Sprintf(m.text(en, zh), args...))
+}
+
+// ask is the prompt of a typed answer, indented like the page around it.
+func (m *managementMenu) ask(en, zh string) (string, error) {
+	return m.line("  " + m.text(en, zh))
+}
 func (m *managementMenu) next(step string) {
 	if step == "" {
 		return

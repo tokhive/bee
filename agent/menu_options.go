@@ -42,7 +42,7 @@ func (m *managementMenu) configurationPathRows() [][3]string {
 
 func (m *managementMenu) pathInput(current string) (string, bool, error) {
 	m.field("Current path", "当前路径", current)
-	value, err := m.rawLine(m.text("Path (Enter keeps current; 0 cancels): ", "路径（回车保持当前；0 取消）："))
+	value, err := m.rawLine("  " + m.text("Path (Enter keeps current; 0 cancels): ", "路径（回车保持当前；0 取消）："))
 	if err != nil {
 		return "", false, err
 	}

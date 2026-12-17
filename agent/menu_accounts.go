@@ -46,6 +46,10 @@ func (m *managementMenu) platformMenu(p string) error {
 	return m.loop(platformName(p), actions)
 }
 func (m *managementMenu) printAccount(a beewire.PlatformAccount) {
+	m.fields(m.accountRows(a)...)
+}
+
+func (m *managementMenu) accountRows(a beewire.PlatformAccount) [][3]string {
 	labels := map[string]string{"not_configured": m.text("No registered account", "尚未注册账号"), "ready": m.text("Authorization synchronized", "授权已同步"), "source_unavailable": m.text("Waiting for official sign-in recovery", "等待官方账号登录恢复"), "confirmation_required": m.text("Account change needs confirmation", "账号变更等待确认"), "authorization_rejected": m.text("Authorization rejected", "授权被拒绝")}
 	label := labels[a.Status]
 	if a.Status == "account_in_use" {
@@ -54,12 +58,15 @@ func (m *managementMenu) printAccount(a beewire.PlatformAccount) {
 	if label == "" {
 		label = a.Status
 	}
-	m.field("Platform", "供给平台", platformName(a.Platform))
-	m.field("Authorization", "账号状态", label)
-	m.field("Confirmed fingerprint", "当前账号指纹", a.AccountFingerprint)
-	if a.PendingFingerprint != "" {
-		m.field("Pending fingerprint", "待确认账号指纹", a.PendingFingerprint)
+	rows := [][3]string{
+		{"Platform", "供给平台", platformName(a.Platform)},
+		{"Authorization", "账号状态", label},
+		{"Confirmed fingerprint", "当前账号指纹", a.AccountFingerprint},
 	}
+	if a.PendingFingerprint != "" {
+		rows = append(rows, [3]string{"Pending fingerprint", "待确认账号指纹", a.PendingFingerprint})
+	}
+	return rows
 }
 
 // platformStatus shows what Hive knows of the account beside whether it
@@ -105,7 +112,7 @@ func (m *managementMenu) toggleSupply(p string) error {
 	if e != nil {
 		return e
 	}
-	fmt.Fprintf(m.out, m.text("Hive confirmed manual pause: %s (%s).\n", "Hive 已确认手动暂停状态：%s（%s）。\n"), m.yesNo(result.Paused), platformName(p))
+	m.ui.status(m.out, "✅", "32", fmt.Sprintf("Hive confirmed manual pause: %s (%s).", m.yesNo(result.Paused), platformName(p)), fmt.Sprintf("Hive 已确认手动暂停状态：%s（%s）。", m.yesNo(result.Paused), platformName(p)))
 	// Query the final state separately; clearing pause alone does not imply ready.
 	return m.showPlatform(state, p)
 }
@@ -119,10 +126,9 @@ func (m *managementMenu) confirmAccount(p string) error {
 	if e != nil {
 		return e
 	}
-	fmt.Fprintln(m.out, "Hive: "+state.Hive)
-	m.printAccount(observed)
+	m.fields(append([][3]string{{"Hive", "市场地址", state.Hive}}, m.accountRows(observed)...)...)
 	if observed.Status != "confirmation_required" || observed.PendingFingerprint == "" || observed.ConfirmationID == "" {
-		fmt.Fprintln(m.out, m.text("No pending account change.", "没有待确认的账号变更。"))
+		m.note("No pending account change.", "没有待确认的账号变更。")
 		return nil
 	}
 	ok, e := m.confirm(m.text("Confirm the displayed pending account? Manual pause state will be kept.", "确认切换到上面显示的待确认账号？手动暂停状态将保留。"))
@@ -134,7 +140,7 @@ func (m *managementMenu) confirmAccount(p string) error {
 		return e
 	}
 	m.printAccount(a)
-	fmt.Fprintln(m.out, m.text("Hive confirmed the switch; waiting for Bee to synchronize authorization.", "Hive 已确认账号切换，等待 Bee 同步授权。"))
+	m.ui.status(m.out, "✅", "32", "Hive confirmed the switch; waiting for Bee to synchronize authorization.", "Hive 已确认账号切换，等待 Bee 同步授权。")
 	return nil
 }
 func confirmAccountSnapshot(ctx context.Context, state localState, observed beewire.PlatformAccount) (beewire.PlatformAccount, error) {

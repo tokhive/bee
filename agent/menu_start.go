@@ -20,7 +20,11 @@ func (m *managementMenu) starts() error {
 	m.egressPath, m.egressExplicit = defaultEgressPath(m.configPath), false
 	m.setupTargetFixed = true
 	m.refreshServiceTarget()
-	m.page(m.text("Start Bee", "启动 Bee"))
+	title := m.text("Start Bee", "启动 Bee")
+	m.page(title)
+	// Pages it opens on the way (pairing, account selection) sit below it.
+	m.trail = append(m.trail, title)
+	defer func() { m.trail = m.trail[:len(m.trail)-1] }()
 	m.configurationPaths()
 	state, err := m.serviceState()
 	if err != nil && !errors.Is(err, errServiceUnavailable) {
@@ -212,7 +216,7 @@ func (m *managementMenu) runForeground(confirm bool) error {
 	if err = run(m.ctx, args, console); err != nil {
 		return err
 	}
-	fmt.Fprintln(m.out, m.text("Foreground Bee stopped.", "本次前台 Bee 已停止。"))
+	m.note("Foreground Bee stopped.", "本次前台 Bee 已停止。")
 	return m.ctx.Err()
 }
 

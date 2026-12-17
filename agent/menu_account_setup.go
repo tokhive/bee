@@ -16,8 +16,8 @@ func (m *managementMenu) configureAccounts() error {
 }
 
 func (m *managementMenu) configureAccountsWithNext(offerNext bool) error {
-	m.page(m.text("Select supplied accounts", "选择供给账号"))
-	fmt.Fprintf(m.out, m.text("Target configuration: %s\n", "目标配置：%s\n"), m.egressPath)
+	// Account setup's page above already names the supply file, and each
+	// platform found below opens with its own name.
 	before, e := configurationSnapshot(m.egressPath)
 	if e != nil {
 		return e
@@ -83,10 +83,15 @@ func (m *managementMenu) configureAccountsWithNext(offerNext bool) error {
 			m.ui.status(m.out, "⚠️", "33", "No usable accounts detected. Existing configuration kept.", "未检测到可用账号，已有配置保持不变。")
 			return nil
 		}
-		fmt.Fprintln(m.out, m.text("No accounts selected; existing configuration kept. Use pause to stop new work.", "没有选择账号，已有配置保持不变。需要停止接单时可使用暂停功能。"))
+		m.note("No accounts selected; existing configuration kept. Use pause to stop new work.", "没有选择账号，已有配置保持不变。需要停止接单时可使用暂停功能。")
 		return nil
 	}
-	fmt.Fprintf(m.out, m.text("Supply after saving: %s\n", "保存后的供给平台：%s\n"), strings.Join(names, ", "))
+	var shown []string
+	for _, n := range names {
+		shown = append(shown, platformName(n))
+	}
+	fmt.Fprintln(m.out)
+	rows := [][3]string{{"Supply after saving", "保存后的供给平台", strings.Join(shown, m.text(", ", "、"))}}
 	if existing != nil {
 		for _, p := range configuredPlatforms(existing) {
 			present := false
@@ -96,7 +101,7 @@ func (m *managementMenu) configureAccountsWithNext(offerNext bool) error {
 				}
 			}
 			if !present {
-				fmt.Fprintf(m.out, m.text("Will remove from supply: %s\n", "将从供给配置移除：%s\n"), p)
+				rows = append(rows, [3]string{"Will remove from supply", "将从供给配置移除", platformName(p)})
 			}
 		}
 	}
@@ -110,7 +115,7 @@ func (m *managementMenu) configureAccountsWithNext(offerNext bool) error {
 	if proxy == "" {
 		proxy = m.text("None", "不使用")
 	}
-	m.field("HTTP CONNECT proxy after saving", "保存后的 HTTP CONNECT 代理", proxy)
+	m.fields(append(rows, [3]string{"HTTP CONNECT proxy after saving", "保存后的 HTTP CONNECT 代理", proxy})...)
 	ok, e := m.confirm(m.text("Save this complete selection?", "保存以上完整供给选择？"))
 	if e != nil || !ok {
 		return e
@@ -136,19 +141,19 @@ func (m *managementMenu) configureAccountsWithNext(offerNext bool) error {
 	if _, e = readEgress(m.ctx, m.egressPath); e != nil {
 		return e
 	}
-	fmt.Fprintf(m.out, m.text("Configuration saved: %s\n", "配置已保存：%s\n"), m.egressPath)
+	m.ui.status(m.out, "✅", "32", "Configuration saved · "+shownPath(m.egressPath), "配置已保存 · "+shownPath(m.egressPath))
 	if !offerNext {
-		fmt.Fprintln(m.out, m.text("These changes apply on the next start or restart.", "这些变更将在下一次启动或重启时应用。"))
+		// The start that asked for this selection follows at once.
 		return nil
 	}
 	state, serviceErr := m.serviceState()
 	if serviceErr == nil && state.ActiveState == "active" {
-		fmt.Fprintln(m.out, m.text("The running process has not loaded this change yet.", "当前运行进程尚未加载此变更。"))
+		m.note("The running process has not loaded this change yet.", "当前运行进程尚未加载此变更。")
 		if e = m.serviceAction("restart"); e != nil {
 			return fmt.Errorf("configuration saved, application to the running process unconfirmed: %w", e)
 		}
 	} else {
-		fmt.Fprintln(m.out, m.text("Apply on the next start. Restart any foreground or custom Bee process to apply it.", "下次启动时应用。前台或自定义服务需自行重启以加载变更。"))
+		m.note("Apply on the next start. Restart any foreground or custom Bee process to apply it.", "下次启动时应用。前台或自定义服务需自行重启以加载变更。")
 	}
 	return nil
 }

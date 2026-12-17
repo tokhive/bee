@@ -8,6 +8,10 @@ import (
 )
 
 func (m *managementMenu) printServiceState(s serviceState) {
+	m.fields(m.serviceRows(s)...)
+}
+
+func (m *managementMenu) serviceRows(s serviceState) [][3]string {
 	active, boot := s.ActiveState, s.UnitFileState
 	if m.ui.lang == "zh" {
 		if label := map[string]string{"active": "运行中", "inactive": "已停止", "failed": "运行失败", "activating": "正在启动", "deactivating": "正在停止", "reloading": "正在重新加载"}[active]; label != "" {
@@ -23,8 +27,7 @@ func (m *managementMenu) printServiceState(s serviceState) {
 	} else if s.ActiveState == "failed" {
 		color = "31"
 	}
-	m.field("Service", "后台服务", m.styled(color, active))
-	m.field("Boot startup", "开机自启", boot)
+	return [][3]string{{"Service", "后台服务", m.styled(color, active)}, {"Boot startup", "开机自启", boot}}
 }
 func (m *managementMenu) services() error {
 	if _, e := m.serviceState(); e != nil {

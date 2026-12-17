@@ -172,7 +172,9 @@ func (m *managementMenu) pick(prompt string, labels []string, zero string) (int,
 }
 
 func (m *managementMenu) confirm(summary string) (bool, error) {
-	fmt.Fprintln(m.out, summary)
+	for _, line := range strings.Split(summary, "\n") {
+		fmt.Fprintln(m.out, "  "+line)
+	}
 	if m.keys {
 		// The highlight starts on Cancel: Enter alone never confirms.
 		cancel := m.text("Cancel", "取消")
@@ -180,7 +182,7 @@ func (m *managementMenu) confirm(summary string) (bool, error) {
 		if e != nil || n == 1 {
 			return n == 1, e
 		}
-		fmt.Fprintln(m.out, m.text("Cancelled.", "已取消。"))
+		m.note("Cancelled.", "已取消。")
 		return false, m.back()
 	}
 	for {
@@ -192,7 +194,7 @@ func (m *managementMenu) confirm(summary string) (bool, error) {
 		case "1":
 			return true, nil
 		case "", "0", "b":
-			fmt.Fprintln(m.out, m.text("Cancelled.", "已取消。"))
+			m.note("Cancelled.", "已取消。")
 			return false, m.back()
 		case "q":
 			return false, errMenuQuit
@@ -355,7 +357,7 @@ func (m *managementMenu) language() error {
 	m.repaints++
 	if m.languageFile != "" {
 		if e = saveMenuLanguage(m.languageFile, m.ui.lang); e != nil {
-			fmt.Fprintf(m.out, m.text("Language changed for this session; it could not be saved: %v\n", "已切换语言，但未能保存，下次打开仍需重新选择：%v\n"), e)
+			m.notef("Language changed for this session; it could not be saved: %v", "已切换语言，但未能保存，下次打开仍需重新选择：%v", e)
 			return nil
 		}
 	}

@@ -271,6 +271,11 @@ func (c Capabilities) ValidFor(platform string, now time.Time) bool {
 	if c.ClientBuild != "" && (c.Status != "ready" || platform != GooglePlatform || !ValidClientBuild(c.ClientBuild)) {
 		return false
 	}
+	// A notice is what Google asked while refusing the query, so only a
+	// Google report that is not ready carries one, and only one Hive can show.
+	if c.Notice != nil && (platform != GooglePlatform || c.Status == "ready" || !c.Notice.Valid()) {
+		return false
+	}
 	seen := map[string]bool{}
 	for _, model := range c.Models {
 		if !capabilityModelID.MatchString(model) || seen[model] || platform == "claude" && ClaudeModelFamily(model) == "" {

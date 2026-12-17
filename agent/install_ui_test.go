@@ -153,7 +153,8 @@ func TestSetupChinesePerAccountChoice(t *testing.T) {
 	if cfg["claude"] != nil || cfg["codex"] == nil {
 		t.Fatalf("wrong per-account consent: %v", cfg)
 	}
-	for _, want := range []string{"Claude Code 登录位置", "供给：openai", "跳过：claude", "请输入 yes 或 no"} {
+	// The supplied platforms are a line of their own, indented once like Skipped.
+	for _, want := range []string{"Claude Code 登录位置", "\n  供给：openai\n", "\n  跳过：claude", "请输入 yes 或 no"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %s: %s", want, out)
 		}

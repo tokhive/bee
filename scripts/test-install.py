@@ -343,7 +343,7 @@ else:
         self.assertIn('程序已安装', result.stdout)
         self.assertIn('手动配置并启动', result.stdout)
         self.assertNotIn('Select [1-2]:', result.stdout)
-        for decoration in ('\x1b', '🐝', '✓', '━', '─'):
+        for decoration in ('\x1b', '🐝', '✅', '━', '─'):
             self.assertNotIn(decoration, result.stdout)
 
     def test_default_language_is_english_regardless_of_locale(self):
@@ -374,7 +374,7 @@ else:
         self.assertNotIn('\x1b', result.stdout)
         result = self.run_terminal_install([('Set up and start Bee now?', 'n\n')], TERM='dumb')
         self.assert_success(result)
-        for decoration in ('\x1b', '🐝', '✓', '━', '─'):
+        for decoration in ('\x1b', '🐝', '✅', '━', '─'):
             self.assertNotIn(decoration, result.stdout)
 
     def test_chinese_start_failure_keeps_diagnostics_without_success(self):

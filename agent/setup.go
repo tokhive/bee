@@ -203,7 +203,10 @@ func setupWith(ctx context.Context, args []string, out io.Writer, standalone boo
 	for _, found := range chosen {
 		names = append(names, found.platform)
 	}
-	ui.status(out, "✓", "32", fmt.Sprintf("Wrote %s supplying %s.", *egressPath, strings.Join(names, " and ")), fmt.Sprintf("供给配置已保存：%s\n  供给：%s", *egressPath, strings.Join(names, "、")))
+	ui.status(out, "✓", "32", fmt.Sprintf("Wrote %s supplying %s.", *egressPath, strings.Join(names, " and ")), fmt.Sprintf("供给配置已保存：%s", *egressPath))
+	// A line of its own, indented like Skipped and Kept below, in plain and
+	// terminal output alike.
+	fmt.Fprint(out, ui.text("", fmt.Sprintf("  供给：%s\n", strings.Join(names, "、"))))
 	if len(skipped) > 0 {
 		fmt.Fprintf(out, ui.text("  Skipped: %s\n", "  跳过：%s\n"), strings.Join(skipped, ", "))
 	}

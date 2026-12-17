@@ -357,7 +357,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"structured_output":
 	}
 }
 
-// claude reporting its usage limit near (allowed_warning) or reached stops
+// claude reporting its 5-hour window near the limit (allowed_warning) stops
 // the Bee offering claude until the window resets, and only claude: the Bee
 // goes on claiming agy tasks, and claims nothing while it has nothing else.
 func TestReviewWorkerHoldsBackOnlyClaudeAtItsUsageLimit(t *testing.T) {
@@ -428,6 +428,32 @@ echo '{"type":"result","subtype":"success","is_error":false,"structured_output":
 	w.mu.Unlock()
 	if executors := w.executors(); !slices.Equal(executors, both) {
 		t.Fatalf("after the window resets the Bee offers %v", executors)
+	}
+}
+
+// Only a 5-hour warning or a reached limit holds claude back: a warning for
+// the weekly window lets requests through for days and is not waited out.
+func TestReviewRateLimitPausesClaude(t *testing.T) {
+	resets := time.Now().Add(time.Hour).Unix()
+	for _, tc := range []struct {
+		info *reviewRateLimit
+		want bool
+	}{
+		{&reviewRateLimit{Status: "allowed_warning", RateLimitType: "five_hour", ResetsAt: resets}, true},
+		{&reviewRateLimit{Status: "allowed_warning", RateLimitType: "seven_day", ResetsAt: resets}, false},
+		{&reviewRateLimit{Status: "allowed_warning", RateLimitType: "seven_day_opus", ResetsAt: resets}, false},
+		{&reviewRateLimit{Status: "allowed_warning", RateLimitType: "overage", ResetsAt: resets}, false},
+		{&reviewRateLimit{Status: "allowed_warning", ResetsAt: resets}, false},
+		{&reviewRateLimit{Status: "rejected", RateLimitType: "five_hour", ResetsAt: resets}, true},
+		{&reviewRateLimit{Status: "rejected", RateLimitType: "seven_day", ResetsAt: resets}, true},
+		{&reviewRateLimit{Status: "rejected", ResetsAt: resets}, true},
+		{&reviewRateLimit{Status: "rejected", RateLimitType: "five_hour"}, false},
+		{&reviewRateLimit{Status: "allowed", RateLimitType: "five_hour", ResetsAt: resets}, false},
+		{nil, false},
+	} {
+		if got := tc.info.pausesClaude(); got != tc.want {
+			t.Errorf("%+v pauses claude: %v, want %v", tc.info, got, tc.want)
+		}
 	}
 }
 

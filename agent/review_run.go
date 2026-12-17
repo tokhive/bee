@@ -390,7 +390,7 @@ func (w *reviewWorker) runClaude(ctx context.Context, run *reviewRun, task beewi
 				run.halt(beewire.AgentReviewCapReached)
 			}
 		case "rate_limit_event":
-			if info := event.RateLimit; info != nil && info.Status != "" && info.Status != "allowed" && info.ResetsAt > 0 {
+			if info := event.RateLimit; info.pausesClaude() {
 				w.limited(time.Unix(info.ResetsAt, 0))
 			}
 		case "result":
@@ -509,8 +509,28 @@ type reviewMessageUsage struct {
 }
 
 type reviewRateLimit struct {
-	Status   string `json:"status"`
-	ResetsAt int64  `json:"resetsAt"`
+	Status        string `json:"status"`
+	ResetsAt      int64  `json:"resetsAt"`
+	RateLimitType string `json:"rateLimitType"`
+}
+
+// pausesClaude reports whether claude stops taking review tasks until
+// ResetsAt: its limit is reached (rejected), whichever window, or its 5-hour
+// window is near the limit. A warning for a longer window (seven_day and the
+// like) is let through: claude warns there as early as a quarter of the week
+// used, and waiting for that window would hold claude back for days while
+// requests still go through.
+func (info *reviewRateLimit) pausesClaude() bool {
+	if info == nil || info.ResetsAt <= 0 {
+		return false
+	}
+	switch info.Status {
+	case "rejected":
+		return true
+	case "allowed_warning":
+		return info.RateLimitType == "five_hour"
+	}
+	return false
 }
 
 type reviewResultEvent struct {

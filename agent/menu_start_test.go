@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -144,8 +145,70 @@ func TestMenuGuidedStartOnMacOSRunsForeground(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unlock()
+	// The lock makes the run end at once; Start Bee's own check for a
+	// running Bee is left out so the run is reached.
+	m.inUse = func() bool { return false }
 	m.service = &managedService{platform: "darwin"}
-	if err := m.starts(); err == nil || !strings.Contains(out.String(), "运行日志（原文）") {
+	if err := m.starts(); !errors.Is(err, ErrAlreadyRunning) || !strings.Contains(out.String(), "正在启动 Bee") {
 		t.Fatalf("foreground not attempted: %v\n%s", err, out)
+	}
+	// Nothing was logged, so no empty log heading sits above the error.
+	if strings.Contains(out.String(), "运行日志（原文）") {
+		t.Fatal(out.String())
+	}
+}
+
+func TestMenuStartSeesBeeRunningElsewhere(t *testing.T) {
+	m, out, _ := automaticStartFixture(t, "")
+	m.service = &managedService{platform: "darwin"}
+	unlock, err := lockState(m.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if !m.deviceInUse() || !strings.Contains(m.serviceSummary(), "另一个终端运行") {
+		t.Fatal("a held lock is a Bee running elsewhere")
+	}
+	if err := m.starts(); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	if !strings.Contains(text, "Bee 已在另一个终端运行") || strings.Contains(text, "正在启动") || strings.Contains(text, "正在验证") {
+		t.Fatal(text)
+	}
+	// Reported from anywhere else, the same condition reads the same way, once.
+	out.Reset()
+	m.reportError(fmt.Errorf("%w\nIt is the background service or bee run in another terminal.", ErrAlreadyRunning))
+	text = out.String()
+	if !strings.Contains(text, "已有一个 Bee 在用这份设备配置运行") || strings.Contains(text, "本次操作未完成") || strings.Contains(text, "技术详情") {
+		t.Fatal(text)
+	}
+}
+
+func TestMenuErrorWithHintAfterIsReportedOnce(t *testing.T) {
+	m, out := menuFixture(t, "")
+	m.reportError(fmt.Errorf("%w\nhint after", errors.New("first line")))
+	if got := strings.Count(out.String(), "first line"); got != 1 {
+		t.Fatal(got, out.String())
+	}
+}
+
+func TestMenuErrorContextFollowsTheError(t *testing.T) {
+	m, out := menuFixture(t, "")
+	m.reportError(fmt.Errorf("Hive request http://hive.test /api/bee/platforms/openai: %w", &apiFailure{Status: 503, Code: "unavailable"}))
+	text := out.String()
+	failed, context := strings.Index(text, "Hive 请求失败"), strings.Index(text, "/api/bee/platforms/openai")
+	if failed < 0 || context < failed || strings.Count(text, "技术详情") != 1 {
+		t.Fatal(text)
+	}
+}
+
+func TestMenuConfirmationIsIndentedLikeThePage(t *testing.T) {
+	m, out := menuFixture(t, "0\n")
+	if ok, e := m.confirm("第一行\n第二行"); ok || e != nil {
+		t.Fatal(ok, e)
+	}
+	if text := out.String(); !strings.Contains(text, "  第一行\n  第二行\n") || !strings.Contains(text, "  已取消。") {
+		t.Fatal(text)
 	}
 }

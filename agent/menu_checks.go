@@ -41,8 +41,7 @@ func (m *managementMenu) codexCheckOptions() error {
 			return m.back()
 		}},
 		{"Credential store", "凭证存储", func() error {
-			m.field("Current store", "当前存储", m.checks.codex.Store)
-			m.field("Keyring backend", "钥匙串后端", "direct")
+			m.fields([3]string{"Current store", "当前存储", m.checks.codex.Store}, [3]string{"Keyring backend", "钥匙串后端", "direct"})
 			m.note("Direct keyring reading is supported on macOS. On Linux, keyring and auto report an unsupported-source error.", "直接读取钥匙串仅支持 macOS；Linux 的 keyring 和 auto 会报告来源不受支持。")
 			n, err := m.pick(m.text("Select [0–3]: ", "请选择 [0–3]："), []string{"file", "keyring", "auto"}, m.text("Cancel", "取消"))
 			if err != nil {
@@ -76,14 +75,13 @@ func (m *managementMenu) codexCheckSource() codexSource {
 func (m *managementMenu) checkCodex(capabilities bool) error {
 	m.page(m.text("Codex check", "Codex 检查"))
 	source := m.codexCheckSource()
-	m.field("Directory", "客户端目录", source.Home)
-	m.field("Store", "凭证存储", source.Store)
-	m.field("Keyring backend", "钥匙串后端", source.KeyringBackend)
+	rows := [][3]string{{"Directory", "客户端目录", shownPath(source.Home)}, {"Store", "凭证存储", source.Store}, {"Keyring backend", "钥匙串后端", source.KeyringBackend}}
 	report, err := readCodexStatus(m.ctx, source, capabilities)
 	if err != nil {
+		m.fields(rows...)
 		return err
 	}
-	m.showSignIn(report)
+	m.fields(append(rows, m.signInRows(report)...)...)
 	if snapshot, ok := report["capabilities"].(beewire.Capabilities); ok {
 		m.showCapabilities(snapshot)
 	}
@@ -118,8 +116,7 @@ func (m *managementMenu) claudeCheckOptions() error {
 			return m.back()
 		}},
 		{"Credential store", "凭证存储", func() error {
-			m.field("Current store", "当前存储", m.checks.claudeStore)
-			m.field("Operating system", "操作系统", runtime.GOOS)
+			m.fields([3]string{"Current store", "当前存储", m.checks.claudeStore}, [3]string{"Operating system", "操作系统", runtime.GOOS})
 			n, err := m.pick(m.text("Select [0–2]: ", "请选择 [0–2]："), []string{
 				"file (.credentials.json)",
 				m.text("keychain · macOS only", "keychain · 仅 macOS"),
@@ -145,9 +142,9 @@ func (m *managementMenu) checkClaude(mode string) error {
 	if err != nil {
 		return err
 	}
-	m.field("Directory", "客户端目录", source.directory)
-	m.field("Store", "凭证存储", source.kind)
+	rows := [][3]string{{"Directory", "客户端目录", shownPath(source.directory)}, {"Store", "凭证存储", source.kind}}
 	if mode == "capabilities" {
+		m.fields(rows...)
 		snapshot, err := readClaudeCapabilities(m.ctx, source.read, nil)
 		if err != nil {
 			return err
@@ -158,9 +155,10 @@ func (m *managementMenu) checkClaude(mode string) error {
 	}
 	report, err := readClaudeStatus(m.ctx, source.kind, source.read, mode == "verify", nil)
 	if err != nil {
+		m.fields(rows...)
 		return err
 	}
-	m.showSignIn(report)
+	m.fields(append(rows, m.signInRows(report)...)...)
 	return nil
 }
 
@@ -239,11 +237,12 @@ func (m *managementMenu) checkAntigravity(mode string) error {
 	if err != nil {
 		return err
 	}
-	m.showSignIn(report)
+	m.fields(m.signInRows(report)...)
 	return nil
 }
 
-func (m *managementMenu) showSignIn(report map[string]any) {
+// signInRows are the sign-in fields a check reported, in a fixed order.
+func (m *managementMenu) signInRows(report map[string]any) (rows [][3]string) {
 	fields := []struct{ key, en, zh string }{
 		{"source", "Source", "凭证来源"}, {"status", "Local status", "本地状态"}, {"email", "Account", "登录账号"},
 		{"account_fingerprint", "Account fingerprint", "账号指纹"}, {"plan", "Plan", "订阅方案"},
@@ -269,8 +268,9 @@ func (m *managementMenu) showSignIn(report map[string]any) {
 		} else if label, ok := labels[display]; ok {
 			display = label
 		}
-		m.field(f.en, f.zh, display)
+		rows = append(rows, [3]string{f.en, f.zh, display})
 	}
+	return rows
 }
 
 func (m *managementMenu) showCapabilities(snapshot beewire.Capabilities) {
@@ -278,16 +278,19 @@ func (m *managementMenu) showCapabilities(snapshot beewire.Capabilities) {
 	if label, ok := map[string]string{"ready": m.text("Available", "可用"), "unknown": m.text("Unknown", "未知"), "rate_limited": m.text("Rate limited", "查询被限流")}[status]; ok {
 		status = label
 	}
-	m.field("Capabilities", "账号能力", status)
-	m.field("Plan", "订阅方案", snapshot.Plan)
-	m.field("Official client version", "官方客户端版本", snapshot.ClientVersion)
-	m.field("Models", "可用模型", strings.Join(snapshot.Models, ", "))
+	rows := [][3]string{
+		{"Capabilities", "账号能力", status},
+		{"Plan", "订阅方案", snapshot.Plan},
+		{"Official client version", "官方客户端版本", snapshot.ClientVersion},
+		{"Models", "可用模型", strings.Join(snapshot.Models, ", ")},
+	}
 	if !snapshot.ObservedAt.IsZero() {
-		m.field("Observed at", "查询时间", snapshot.ObservedAt.Local().Format(time.RFC3339))
+		rows = append(rows, [3]string{"Observed at", "查询时间", snapshot.ObservedAt.Local().Format(time.RFC3339)})
 	}
 	if snapshot.RetryAt != nil {
-		m.field("Retry after", "可重试时间", snapshot.RetryAt.Local().Format(time.RFC3339))
+		rows = append(rows, [3]string{"Retry after", "可重试时间", snapshot.RetryAt.Local().Format(time.RFC3339)})
 	}
+	m.fields(rows...)
 	for _, window := range snapshot.Windows {
 		used := m.text("unknown", "未知")
 		if window.UsedPercent != nil {

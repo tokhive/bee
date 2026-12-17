@@ -76,7 +76,15 @@ func (m *managementMenu) catalogProblem(code string) (problem, bool) {
 }
 
 func (m *managementMenu) reportError(err error) {
-	// Keep wrappers visible as context, without painting an entire error chain red.
+	if errors.Is(err, ErrAlreadyRunning) {
+		m.ui.status(m.out, "❌", "31", "Another Bee is already running with this device configuration.", "已有一个 Bee 在用这份设备配置运行。")
+		m.note("It is the background service or Bee running in another terminal; see Status.", "它是后台服务，或在另一个终端运行的 Bee；可在「运行状态」查看。")
+		m.next(m.text("Press Ctrl+C in that terminal, or stop it under Background service, then try again.", "在那个终端按 Ctrl+C，或在「后台服务」中停止它，然后重试。"))
+		return
+	}
+	// Keep wrappers visible as context, without painting an entire error chain
+	// red: what they add goes with the technical details, under the error.
+	var context []string
 	for {
 		if _, ok := err.(*codedError); ok {
 			break
@@ -85,46 +93,55 @@ func (m *managementMenu) reportError(err error) {
 			break
 		}
 		child := errors.Unwrap(err)
-		if child == nil {
+		// Only a wrapper that puts words in front is context; one that adds
+		// them after (an error, then a hint) is reported whole, once.
+		if child == nil || !strings.HasSuffix(err.Error(), child.Error()) {
 			break
 		}
-		prefix := strings.TrimSuffix(err.Error(), child.Error())
-		if prefix != "" {
-			m.details(strings.TrimSuffix(prefix, ": "))
+		if prefix := strings.TrimSuffix(strings.TrimSuffix(err.Error(), child.Error()), ": "); prefix != "" {
+			context = append(context, prefix)
 		}
 		err = child
 	}
+	where := strings.Join(context, "\n")
 	switch e := err.(type) {
 	case *apiFailure:
 		p, ok := m.apiProblem(e)
 		if !ok {
-			p = problem{m.text("Hive request failed", "Hive 请求失败"), m.text("Check the response code below.", "请根据下方响应码排查。")}
+			p = problem{m.text("Hive request failed", "Hive 请求失败"), m.text("Check the response above.", "请根据上面的响应信息排查。")}
 		}
 		m.ui.status(m.out, "❌", "31", p.cause, p.cause)
 		m.field("Response", "响应信息", fmt.Sprintf("HTTP %d · %s", e.Status, e.Code))
+		m.details(where)
 		m.next(p.fix)
 	case *codedError:
 		p, ok := m.catalogProblem(e.code)
 		if !ok {
-			m.unknownError(err)
+			m.unknownError(err, where)
 			return
 		}
 		m.ui.status(m.out, "❌", "31", p.cause, p.cause)
 		m.field("Error code", "错误标识", e.code)
 		if e.cause != nil {
+			m.details(where)
 			m.reportCause(e.cause)
 		} else {
-			m.details(e.detail)
+			m.details(strings.Trim(where+"\n"+e.detail, "\n"))
 		}
 		m.next(p.fix)
 	case *credentialError:
 		m.reportCause(e)
+		m.details(where)
 	default:
-		m.unknownError(err)
+		m.unknownError(err, where)
 	}
 }
-func (m *managementMenu) unknownError(err error) {
+func (m *managementMenu) unknownError(err error, where string) {
 	m.ui.status(m.out, "❌", "31", "This operation could not be completed.", "本次操作未完成。")
+	if where != "" {
+		m.details(where + "\n" + err.Error())
+		return
+	}
 	m.details(err.Error())
 }
 

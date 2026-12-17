@@ -43,7 +43,12 @@ type managementMenu struct {
 	languageFile string
 	// keys reads single keys (see menu_keys.go); rawMode puts the terminal in
 	// raw mode for one key, and columns is its width.
-	keys            bool
+	keys bool
+	// repaints counts pages that cleared the screen, or that must be drawn
+	// anew (a language change): the menu under them is drawn again.
+	repaints int
+	// inUse replaces deviceInUse in tests that hold the lock themselves.
+	inUse           func() bool
 	rawMode         func() (func(), error)
 	columns         func() int
 	updates         *updater
@@ -152,7 +157,12 @@ func (m *managementMenu) pick(prompt string, labels []string, zero string) (int,
 		if zero != m.text("Back", "返回上级") {
 			back = "b " + zero
 		}
-		return m.pickKey(optionList{labels: labels, zero: zero, back: back}, 1)
+		n, err := m.pickKey(optionList{labels: labels, zero: zero, back: back}, 1)
+		if n == 0 && err == nil {
+			// A cancelled question leaves nothing worth keeping on screen.
+			m.repaints++
+		}
+		return n, err
 	}
 	for i, label := range labels {
 		m.option(i+1, label)
@@ -162,7 +172,9 @@ func (m *managementMenu) pick(prompt string, labels []string, zero string) (int,
 }
 
 func (m *managementMenu) confirm(summary string) (bool, error) {
-	fmt.Fprintln(m.out, summary)
+	for _, line := range strings.Split(summary, "\n") {
+		fmt.Fprintln(m.out, "  "+line)
+	}
 	if m.keys {
 		// The highlight starts on Cancel: Enter alone never confirms.
 		cancel := m.text("Cancel", "取消")
@@ -170,7 +182,7 @@ func (m *managementMenu) confirm(summary string) (bool, error) {
 		if e != nil || n == 1 {
 			return n == 1, e
 		}
-		fmt.Fprintln(m.out, m.text("Cancelled.", "已取消。"))
+		m.note("Cancelled.", "已取消。")
 		return false, m.back()
 	}
 	for {
@@ -182,7 +194,7 @@ func (m *managementMenu) confirm(summary string) (bool, error) {
 		case "1":
 			return true, nil
 		case "", "0", "b":
-			fmt.Fprintln(m.out, m.text("Cancelled.", "已取消。"))
+			m.note("Cancelled.", "已取消。")
 			return false, m.back()
 		case "q":
 			return false, errMenuQuit
@@ -308,7 +320,7 @@ func (m *managementMenu) loopWith(title string, header func(), actions []menuAct
 		if n == 0 {
 			return nil
 		}
-		navigation := m.navigation
+		navigation, repaints := m.navigation, m.repaints
 		e := actions[n-1].run()
 		if errors.Is(e, io.EOF) {
 			return io.EOF
@@ -320,8 +332,14 @@ func (m *managementMenu) loopWith(title string, header func(), actions []menuAct
 			m.reportError(e)
 		}
 		if e == nil && navigation != m.navigation {
-			draw = true
-			continue
+			// Back from another page, or a change the menu should show. In
+			// key mode only a page that cleared the screen is drawn anew;
+			// otherwise what the action printed stays on screen, and Enter
+			// brings the menu back with its header up to date.
+			if !m.keys || repaints != m.repaints {
+				draw = true
+				continue
+			}
 		}
 		afterResult = true
 	}
@@ -336,9 +354,10 @@ func (m *managementMenu) language() error {
 		return m.back()
 	}
 	m.ui.lang = map[int]string{1: "zh", 2: "en"}[n]
+	m.repaints++
 	if m.languageFile != "" {
 		if e = saveMenuLanguage(m.languageFile, m.ui.lang); e != nil {
-			fmt.Fprintf(m.out, m.text("Language changed for this session; it could not be saved: %v\n", "已切换语言，但未能保存，下次打开仍需重新选择：%v\n"), e)
+			m.notef("Language changed for this session; it could not be saved: %v", "已切换语言，但未能保存，下次打开仍需重新选择：%v", e)
 			return nil
 		}
 	}

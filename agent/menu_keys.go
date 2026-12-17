@@ -289,18 +289,20 @@ func (m *managementMenu) optionsBlock(list optionList, cursor int) string {
 	var b strings.Builder
 	b.WriteString("\n")
 	line := func(n int, label string) {
-		marker := "  "
-		number := m.styled("36", strconv.Itoa(n))
+		// The highlight changes colour and weight only, never width, so the
+		// item stays in line with the others; › marks it without colour too.
+		marker, number := "  ", m.styled("36", strconv.Itoa(n))
+		// What follows " · " qualifies the item; it stays quieter.
+		head, tail, qualified := strings.Cut(label, " · ")
 		if n == cursor {
 			marker = m.styled("1;36", "›") + " "
-			if m.ui.color {
-				label = m.styled("1;7", " "+label+" ")
-			}
-		} else if head, tail, ok := strings.Cut(label, " · "); ok {
-			// What follows " · " qualifies the item; it stays quieter.
-			label = head + m.styled("90", " · "+tail)
+			number = m.styled("1;36", strconv.Itoa(n))
+			head = m.styled("1;36", head)
 		}
-		fmt.Fprintf(&b, "%s%s  %s\n", marker, number, label)
+		if qualified {
+			head += m.styled("90", " · "+tail)
+		}
+		fmt.Fprintf(&b, "%s%s  %s\n", marker, number, head)
 	}
 	for i, label := range list.labels {
 		line(i+1, label)
@@ -335,6 +337,7 @@ func (m *managementMenu) redrawOptions(list optionList, cursor int, rows *int) {
 func (m *managementMenu) clearScreen() {
 	if m.keys {
 		fmt.Fprint(m.out, "\x1b[H\x1b[2J")
+		m.repaints++
 	}
 }
 

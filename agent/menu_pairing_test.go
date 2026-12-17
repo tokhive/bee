@@ -120,7 +120,7 @@ func TestMenuPairOffersTheDefaultHive(t *testing.T) {
 		t.Fatal(e)
 	}
 	text := out.String()
-	if !strings.Contains(text, "["+DefaultHive+"]: ") || !strings.Contains(text, "设备名称") {
+	if !strings.Contains(text, "回车使用 "+DefaultHive+"；") || !strings.Contains(text, "设备名称") {
 		t.Fatal(text)
 	}
 }

@@ -147,7 +147,7 @@ func (m *managementMenu) optionalInput(current *string, en, zh string) (*string,
 		empty := ""
 		return &empty, true, nil
 	default:
-		value, err := m.rawLine(m.text("Value (0 cancels): ", "请输入值（0 取消）："))
+		value, err := m.rawLine("  " + m.text("Value (0 cancels): ", "请输入值（0 取消）："))
 		if err != nil {
 			return nil, false, err
 		}

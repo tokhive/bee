@@ -85,7 +85,7 @@ func handoffWithInput(ctx context.Context, path string, input io.Reader, out io.
 			if err := process.stop(ctx, timeout); err != nil {
 				return err
 			}
-			ui.status(out, "✅", "32", "Previous Bee stopped and configuration lock released.", "旧 Bee 已停止，配置锁已释放。")
+			ui.status(out, "✓", "32", "Previous Bee stopped and configuration lock released.", "旧 Bee 已停止，配置锁已释放。")
 			return nil
 		case "", "n", "no":
 			fmt.Fprintln(out, ui.text("Existing Bee kept. The background service was not started.", "已保留原 Bee 进程，尚未启动后台服务。"))

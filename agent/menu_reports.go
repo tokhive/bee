@@ -31,7 +31,7 @@ func (m *managementMenu) status() error {
 		m.note("Account readiness could not be queried because device verification failed.", "设备验证失败，账号接单状态暂时无法查询。")
 		return e
 	}
-	m.ui.status(m.out, "✅", "32", "Device pairing verified", "设备配对有效")
+	m.ui.status(m.out, "✓", "32", "Device pairing verified", "设备配对有效")
 	m.fields(hive, [3]string{"Device", "设备名称", identity.Name}, [3]string{"Owner", "所属账号", identity.OwnerEmail})
 	// Status reads the supply file Start Bee uses, whatever this session chose.
 	egressPath := defaultEgressPath(m.configPath)
@@ -83,9 +83,9 @@ func (m *managementMenu) printSupply(p string, supply beewire.PlatformSupply) {
 	if supply.Ready {
 		ready = m.text("taking new work", "可以接收新任务")
 	}
-	icon, color := "⚠️", "33"
+	icon, color := "!", "33"
 	if supply.Ready {
-		icon, color = "✅", "32"
+		icon, color = "✓", "32"
 	}
 	m.ui.status(m.out, icon, color, platformName(p)+": "+ready, platformName(p)+"："+ready)
 	m.field("Manually paused", "手动暂停", m.yesNo(supply.Paused))
@@ -131,14 +131,14 @@ func (m *managementMenu) diagnostics() error {
 		if c.Platform != "" {
 			name += " · " + platformName(c.Platform)
 		}
-		icon, color := "✅", "32"
+		icon, color := "✓", "32"
 		switch c.Status {
 		case "warn":
-			icon, color = "⚠️", "33"
+			icon, color = "!", "33"
 		case "fail":
-			icon, color = "❌", "31"
+			icon, color = "✗", "31"
 		case "skip":
-			icon, color = "·", "90"
+			icon, color = "-", "90"
 		}
 		heading := name + " · " + labels[c.Status]
 		m.ui.status(m.out, icon, color, heading, heading)

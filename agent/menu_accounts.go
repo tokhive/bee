@@ -112,7 +112,7 @@ func (m *managementMenu) toggleSupply(p string) error {
 	if e != nil {
 		return e
 	}
-	m.ui.status(m.out, "✅", "32", fmt.Sprintf("Hive confirmed manual pause: %s (%s).", m.yesNo(result.Paused), platformName(p)), fmt.Sprintf("Hive 已确认手动暂停状态：%s（%s）。", m.yesNo(result.Paused), platformName(p)))
+	m.ui.status(m.out, "✓", "32", fmt.Sprintf("Hive confirmed manual pause: %s (%s).", m.yesNo(result.Paused), platformName(p)), fmt.Sprintf("Hive 已确认手动暂停状态：%s（%s）。", m.yesNo(result.Paused), platformName(p)))
 	// Query the final state separately; clearing pause alone does not imply ready.
 	return m.showPlatform(state, p)
 }
@@ -140,7 +140,7 @@ func (m *managementMenu) confirmAccount(p string) error {
 		return e
 	}
 	m.printAccount(a)
-	m.ui.status(m.out, "✅", "32", "Hive confirmed the switch; waiting for Bee to synchronize authorization.", "Hive 已确认账号切换，等待 Bee 同步授权。")
+	m.ui.status(m.out, "✓", "32", "Hive confirmed the switch; waiting for Bee to synchronize authorization.", "Hive 已确认账号切换，等待 Bee 同步授权。")
 	return nil
 }
 func confirmAccountSnapshot(ctx context.Context, state localState, observed beewire.PlatformAccount) (beewire.PlatformAccount, error) {

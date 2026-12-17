@@ -95,7 +95,7 @@ func (m *managementMenu) addKey() error {
 	if err != nil {
 		return err
 	}
-	m.ui.status(m.out, "✅", "32", "Key added.", "Key 已添加。")
+	m.ui.status(m.out, "✓", "32", "Key added.", "Key 已添加。")
 	rows := [][3]string{{"Key", "Key", "…" + view.Last4}, {"Models supplied", "共享模型", strings.Join(view.Models, ", ")}}
 	if len(view.UnselectedModels) > 0 {
 		rows = append(rows, [3]string{"Also listed, not selected", "可用但未选中", strings.Join(view.UnselectedModels, ", ")})
@@ -168,7 +168,7 @@ func (m *managementMenu) chooseKeyModels() error {
 	if err != nil {
 		return err
 	}
-	m.ui.status(m.out, "✅", "32", "Selection saved.", "模型选择已保存。")
+	m.ui.status(m.out, "✓", "32", "Selection saved.", "模型选择已保存。")
 	m.field("Models supplied", "共享模型", strings.Join(chosen, ", "))
 	return m.applyKeyChange(running)
 }
@@ -268,7 +268,7 @@ func (m *managementMenu) removeKey() error {
 
 // keyRemoved reports a removal and what Hive did not confirm about it.
 func (m *managementMenu) keyRemoved(warning string) {
-	m.ui.status(m.out, "✅", "32", "Key removed.", "Key 已删除。")
+	m.ui.status(m.out, "✓", "32", "Key removed.", "Key 已删除。")
 	if warning != "" {
 		m.note(warning, warning)
 	}

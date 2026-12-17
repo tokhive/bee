@@ -108,7 +108,7 @@ func (m *managementMenu) serviceAction(op string) error {
 		return e
 	}
 	m.printServiceState(state)
-	m.ui.status(m.out, "✅", "32", "Service operation verified.", "服务操作已验证。")
+	m.ui.status(m.out, "✓", "32", "Service operation verified.", "服务操作已验证。")
 	return nil
 }
 func (m *managementMenu) logsAndDoctor() error {

@@ -309,14 +309,15 @@ class MenuTest(unittest.TestCase):
                 self.assertIn('运行日志（原文）' if lang == 'zh' else 'Runtime logs (original)', out)
                 self.assertLess(out.index(starting), out.index('Bee connected to Hive'))
                 self.assertLess(out.index('Bee connected to Hive'), out.index(running))
-                if term != 'dumb':
-                    self.assertIn('✅ ' + running, out)
-                else:
-                    self.assertNotIn('✅', out)
-                if no_color or term == 'dumb':
+                if term == 'dumb':
+                    self.assertNotIn('✓', out)
+                    self.assertNotIn('\x1b', out)
+                elif no_color:
+                    self.assertIn('✓ ' + running, out)
                     self.assertNotIn('\x1b', out)
                 else:
-                    self.assertIn('\x1b[1;32m✅ ' + running, out)
+                    # Only the mark is colored; the message is bold.
+                    self.assertIn('\x1b[1;32m✓\x1b[0m \x1b[1m' + running, out)
                 self.assertNotIn('按回车返回', out)
                 self.assertEqual(out.count('Bee 管理' if lang == 'zh' else 'Bee management'), 1, out)
                 if not advanced:

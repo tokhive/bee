@@ -561,3 +561,81 @@ func TestAntigravityImageModelsAreTheOnesTheListingNames(t *testing.T) {
 		t.Fatalf("status=%s failure=%q models=%v", snapshot.Status, source.failure, snapshot.Models)
 	}
 }
+
+// Google refusing Bee's own query of an account, asking its owner to verify
+// it or appeal, reaches Hive with the report, so the Provider is told before
+// any request reaches the account; a query Google answers carries none.
+func TestAntigravityReportCarriesGooglesNotice(t *testing.T) {
+	credential := antigravitySample(time.Now().Add(time.Hour))
+	for name, test := range map[string]struct {
+		body, reason, url string
+	}{
+		"verification": {`{"error":{"code":403,"message":"Verify your account to continue.","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"VALIDATION_REQUIRED","metadata":{"validation_url":"https://accounts.google.com/v3/signin/continue?plt=synthetic&sarp=1"}}]}}`, beewire.NoticeValidationRequired, "https://accounts.google.com/v3/signin/continue?plt=synthetic&sarp=1"},
+		"suspension":   {`{"error":{"code":403,"message":"Gemini has been disabled in this account for violation of Terms of Service.","status":"PERMISSION_DENIED","details":[{"reason":"TOS_VIOLATION","metadata":{"appeal_url":"https://support.google.com/accounts/troubleshooter/2402620?ref=synthetic"}}]}}`, beewire.NoticeTermsOfService, "https://support.google.com/accounts/troubleshooter/2402620?ref=synthetic"},
+		"no address":   {`{"error":{"code":403,"message":"Verify your account to continue.","status":"PERMISSION_DENIED","details":[{"reason":"VALIDATION_REQUIRED","metadata":{"validation_url":"javascript:alert(1)"}}]}}`, beewire.NoticeValidationRequired, ""},
+		"forbidden":    {`{"error":{"code":403,"message":"The caller does not have permission","status":"PERMISSION_DENIED"}}`, "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			directory, _ := antigravityFixture(t, credential)
+			hive := newAntigravityHive(t, credential, "")
+			var reports []beewire.CapabilityReport
+			hive.capabilityReport = func(report beewire.CapabilityReport) int {
+				reports = append(reports, report)
+				return 200
+			}
+			google := antigravityCapabilityGoogle(t, googleDaily)
+			google.answer[googleDaily+"retrieveUserQuotaSummary"] = googleAnswer(403, test.body)
+			source := &antigravitySource{directory: directory, Capabilities: true, transport: google}
+			var output bytes.Buffer
+			if err := source.synchronize(context.Background(), hive.state(), "lease", &output, true); err != nil {
+				t.Fatal(err)
+			}
+			if len(reports) != 1 || reports[0].Status != "unknown" {
+				t.Fatalf("reports %+v", reports)
+			}
+			notice := reports[0].Notice
+			switch {
+			case test.reason == "" && notice != nil:
+				t.Fatalf("a refusal that asked nothing of the owner sent %+v", notice)
+			case test.reason != "" && (notice == nil || notice.Reason != test.reason || notice.URL != test.url || notice.At.IsZero() || !notice.Valid()):
+				t.Fatalf("notice %+v", notice)
+			}
+			if test.url != "" && !strings.Contains(output.String(), test.url) {
+				t.Fatalf("the operator was not shown the address: %s", output.String())
+			}
+			// Once Google answers, the next report carries no notice.
+			google.answer[googleDaily+"retrieveUserQuotaSummary"] = antigravityCapabilityGoogle(t, googleDaily).answer[googleDaily+"retrieveUserQuotaSummary"]
+			if err := source.synchronize(context.Background(), hive.state(), "lease", &output, true); err != nil {
+				t.Fatal(err)
+			}
+			if len(reports) != 2 || reports[1].Status != "ready" || reports[1].Notice != nil {
+				t.Fatalf("after Google answered: %+v", reports[1:])
+			}
+		})
+	}
+}
+
+// The address Google gives for verifying an account is printed on a line of
+// its own, where it can be copied whole, and kept as a field of the JSON.
+func TestAccountStatusShowsGooglesAddressOnItsOwnLine(t *testing.T) {
+	const link = "https://accounts.google.com/v3/signin/continue?plt=synthetic&sarp=1"
+	err := antigravityProblem(&antigravityFailure{call: "retrieveUserQuotaSummary", status: 403, detail: `{"error":{"code":403}}`, refusal: "validation", link: link})
+	report := newReportError(err)
+	if report.Code != "BEE-ANTIGRAVITY-VERIFY" || report.Link != link {
+		t.Fatalf("report %+v", report)
+	}
+	if text := formatReportError(report); !strings.Contains(text, "\n                Link: "+link+"\n") || !strings.Contains(text, "Fix: ") {
+		t.Fatalf("formatted %q", text)
+	}
+	raw, _ := json.Marshal(report)
+	var decoded struct {
+		Link string `json:"link"`
+	}
+	if json.Unmarshal(raw, &decoded) != nil || decoded.Link != link {
+		t.Fatalf("json %s", raw)
+	}
+	// A refusal without an address prints no line for it.
+	if text := formatReportError(newReportError(antigravityProblem(&antigravityFailure{call: "loadCodeAssist", status: 403, refusal: "forbidden"}))); strings.Contains(text, "Link:") {
+		t.Fatalf("formatted %q", text)
+	}
+}

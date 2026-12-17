@@ -51,6 +51,10 @@ type antigravityCapabilitySource struct {
 	// mends; announced is the one the operator was last shown.
 	problem   error
 	announced string
+	// notice is what Google asked of the account's owner in refusing the
+	// last query, nil when it asked nothing. It goes to Hive with the
+	// report, which shows it to the Provider.
+	notice *beewire.SupplyNotice
 	// staleToken is the revision of an access token Google answered 401 to
 	// although it has not expired. refreshRevision and refreshAt record the
 	// last time Bee asked Hive to refresh for that, as for OpenAI.
@@ -87,7 +91,7 @@ func (s *antigravityCapabilitySource) reusable(now time.Time) bool {
 func (s *antigravityCapabilitySource) observe(ctx context.Context, credential antigravityCredential, sequence int64, transport http.RoundTripper) beewire.Capabilities {
 	now := wallNow()
 	unknown := beewire.Capabilities{Sequence: sequence, ObservedAt: now, Status: "unknown", Models: []string{}, Windows: []beewire.QuotaWindow{}}
-	s.failure, s.problem, s.staleToken = "", nil, ""
+	s.failure, s.problem, s.staleToken, s.notice = "", nil, "", nil
 	fail := func(reason string) beewire.Capabilities {
 		s.failure = reason
 		return unknown
@@ -131,6 +135,7 @@ func (s *antigravityCapabilitySource) observe(ctx context.Context, credential an
 	}
 	s.retryAt = time.Time{}
 	refused := func(err error) beewire.Capabilities {
+		s.notice = googleNoticeOf(err, now)
 		// A tier Bee does not supply, or Google's word that it will not
 		// admit the account.
 		if _, summary, _, coded := Coded(err); coded {
@@ -444,9 +449,14 @@ func (s *antigravityCapabilitySource) announce(out io.Writer) {
 		return
 	}
 	s.announced = summary
-	if summary != "" {
-		notify(out, slog.LevelError, "capabilities", summary, "platform", beewire.GooglePlatform, "code", code, "fix", fix)
+	if summary == "" {
+		return
 	}
+	attrs := []any{"platform", beewire.GooglePlatform, "code", code, "fix", fix}
+	if link := CodedLink(s.problem); link != "" {
+		attrs = append(attrs, "link", link)
+	}
+	notify(out, slog.LevelError, "capabilities", summary, attrs...)
 }
 
 // antigravityProblem catalogues a failed Google call. A 403 is Google
@@ -467,7 +477,28 @@ func antigravityProblem(err error) error {
 	if failure.link != "" {
 		detail = failure.link + " (" + detail + ")"
 	}
-	return fail(code, detail)
+	coded := fail(code, detail).(*codedError)
+	coded.link = failure.link
+	return coded
+}
+
+// googleNoticeOf is what Google asked of the account's owner in refusing a
+// query with err: to verify the account or to appeal its suspension. It is
+// nil for any other failure, and for an address no one could open.
+func googleNoticeOf(err error, now time.Time) *beewire.SupplyNotice {
+	var failure *antigravityFailure
+	if !errors.As(err, &failure) || failure.status != http.StatusForbidden {
+		return nil
+	}
+	reason := map[string]string{"validation": beewire.NoticeValidationRequired, "violation": beewire.NoticeTermsOfService}[failure.refusal]
+	if reason == "" {
+		return nil
+	}
+	notice := beewire.SupplyNotice{Reason: reason, URL: failure.link, At: now}
+	if !notice.Valid() {
+		notice.URL = ""
+	}
+	return &notice
 }
 
 func inspectAntigravityCapabilities(ctx context.Context, store antigravityStore, transport http.RoundTripper, out io.Writer) error {

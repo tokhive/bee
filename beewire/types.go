@@ -3,7 +3,10 @@ package beewire
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"net/url"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/tokhive/tee/tee"
 )
@@ -53,6 +56,27 @@ type SupplyNotice struct {
 	Reason string    `json:"reason"`
 	URL    string    `json:"url,omitempty"`
 	At     time.Time `json:"at"`
+}
+
+// Notice reasons an upstream gives while refusing an account.
+const (
+	NoticeValidationRequired = "validation_required"
+	NoticeTermsOfService     = "terms_of_service"
+)
+
+// Valid reports whether n names a reason Hive knows and, when it gives an
+// address, one a person can open: an https address of no more than 2048
+// characters, without spaces or control characters.
+func (n SupplyNotice) Valid() bool {
+	if n.Reason != NoticeValidationRequired && n.Reason != NoticeTermsOfService {
+		return false
+	}
+	if n.URL == "" {
+		return true
+	}
+	u, err := url.Parse(n.URL)
+	return err == nil && u.Scheme == "https" && u.Host != "" && len(n.URL) <= 2048 &&
+		strings.IndexFunc(n.URL, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) < 0
 }
 
 // Authorization is Bee-reported control metadata, never proof of model access or quota.

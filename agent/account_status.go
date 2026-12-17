@@ -63,11 +63,14 @@ type reportError struct {
 	Code    string `json:"code,omitempty"`
 	Message string `json:"message"`
 	Fix     string `json:"fix,omitempty"`
+	// Link is the address the upstream gave for acting on the problem,
+	// such as Google's page to verify the account.
+	Link string `json:"link,omitempty"`
 }
 
 func newReportError(err error) *reportError {
 	if code, summary, fix, ok := Coded(err); ok {
-		return &reportError{Code: code, Message: summary, Fix: fix}
+		return &reportError{Code: code, Message: summary, Fix: fix, Link: CodedLink(err)}
 	}
 	return &reportError{Message: err.Error()}
 }
@@ -453,7 +456,7 @@ var localStatusLabels = map[string]string{
 }
 
 var localValidationLabels = map[string]string{
-	"local_structure_only":      "read locally only; add --verify to check it with the upstream service",
+	"local_structure_only":      "read locally only; add --verify to check it with the upstream service, or --capabilities to also check it can take work",
 	"openai_capabilities_read":  "checked with OpenAI",
 	"official_profile_verified": "confirmed with Anthropic",
 	"google_account_verified":   "confirmed with Google",
@@ -549,6 +552,11 @@ func formatWindow(seconds int) string {
 func formatReportError(e *reportError) string {
 	// A coded message already starts with its code.
 	text := e.Message
+	// The address is what the person acts on, so it is shown on its own
+	// line, where it can be copied whole.
+	if e.Link != "" {
+		text += "\n                Link: " + e.Link
+	}
 	if e.Fix != "" {
 		text += "\n                Fix: " + e.Fix
 	}

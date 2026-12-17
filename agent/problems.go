@@ -337,6 +337,10 @@ type codedError struct {
 	code   string
 	detail string
 	cause  error
+	// link is the address the upstream gave for the person to act on the
+	// problem, such as Google's page to verify an account. The detail says
+	// it too; it is kept apart so that it can be shown on a line of its own.
+	link string
 }
 
 func fail(code, detail string) error {
@@ -377,6 +381,16 @@ func (e *codedError) Fix() string  { return problems[e.code].fix }
 func (e *codedError) Error() string { return e.Summary() + "\nfix: " + e.Fix() }
 
 // Coded reports the catalog code, summary and fix of err, if it has one.
+// CodedLink is the address the upstream gave for acting on err, empty when
+// it gave none.
+func CodedLink(err error) string {
+	var coded *codedError
+	if !errors.As(err, &coded) {
+		return ""
+	}
+	return coded.link
+}
+
 func Coded(err error) (code, summary, fix string, ok bool) {
 	var coded *codedError
 	if !errors.As(err, &coded) {

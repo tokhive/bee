@@ -276,6 +276,9 @@ func (source *antigravitySource) synchronize(ctx context.Context, state localSta
 			return stop(errAntigravitySourceChanged)
 		}
 		report := beewire.CapabilityReport{Capabilities: snapshot, Lease: lease, AccountGeneration: result.Account.Generation, AccountFingerprint: auth.AccountFingerprint, CredentialRevision: auth.CredentialRevision}
+		if snapshot.Status != "ready" {
+			report.Capabilities.Notice = source.capabilities.notice
+		}
 		if snapshot.Status == "ready" && !force && source.capabilityRevision == auth.CredentialRevision && source.metadataGeneration == result.Account.Generation && source.metadataLease == lease && !source.metadataReportedAt.IsZero() && source.metadataReportedAt.Equal(snapshot.MetadataObservedAt) {
 			report.ReuseMetadata = true
 			report.Plan, report.Models, report.MetadataObservedAt, report.ClientVersion, report.ClientBuild = "", nil, time.Time{}, "", ""

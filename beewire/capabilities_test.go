@@ -254,3 +254,31 @@ func TestOpenAICreditsCoverExhaustedQuota(t *testing.T) {
 		t.Fatalf("credits covered a Claude account: %q", got)
 	}
 }
+
+// Only a Google report that is not ready carries what Google asked of the
+// account's owner, and only a notice Hive can show.
+func TestCapabilityNoticeOnlyOnGoogleReportsNotReady(t *testing.T) {
+	now := time.Now()
+	verify := &SupplyNotice{Reason: NoticeValidationRequired, URL: "https://accounts.google.com/v3/signin/continue?plt=x", At: now}
+	unknown := Capabilities{Sequence: 1, Status: "unknown", ObservedAt: now, Models: []string{}, Windows: []QuotaWindow{}, Notice: verify}
+	if !unknown.ValidFor(GooglePlatform, now) {
+		t.Fatal("an unknown Google report refused its notice")
+	}
+	for _, platform := range []string{"openai", "claude"} {
+		if unknown.ValidFor(platform, now) {
+			t.Fatalf("a %s report carried a notice", platform)
+		}
+	}
+	for _, notice := range []SupplyNotice{{Reason: "something_else"}, {Reason: NoticeValidationRequired, URL: "javascript:alert(1)"}} {
+		bad := unknown
+		bad.Notice = &notice
+		if bad.ValidFor(GooglePlatform, now) {
+			t.Fatalf("notice %+v accepted", notice)
+		}
+	}
+	limited := now.Add(time.Minute)
+	rateLimited := Capabilities{Sequence: 1, Status: "rate_limited", ObservedAt: now, Models: []string{}, Windows: []QuotaWindow{}, RetryAt: &limited, Notice: verify}
+	if !rateLimited.ValidFor(GooglePlatform, now) {
+		t.Fatal("a rate-limited Google report refused its notice")
+	}
+}

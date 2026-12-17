@@ -278,7 +278,10 @@ var statusRules = []statusRule{
 				return
 			}
 			s.Summary = "Bee hasn't reported this account's models and quota yet."
-			s.Steps = []string{"Keep `bee run` going: a report usually arrives within a few minutes."}
+			s.Steps = []string{
+				"Keep `bee run` going: a report usually arrives within a few minutes.",
+				"If it lasts longer than 10 minutes, run `bee account-status --platform " + platform + " --capabilities` on the Bee's machine to see what the upstream answers.",
+			}
 		},
 	},
 	{

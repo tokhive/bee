@@ -24,6 +24,11 @@ func TestSupplyStatusShowsTheCauseFirst(t *testing.T) {
 		{"offline hides what it last knew", PlatformSupply{Platform: "openai", Reasons: []string{ReasonOffline, "codex_source_unavailable", ReasonAuthorizationUnavailable}}, "offline", ReasonOffline, "bee start"},
 		{"administrator's part outlasts a pause", PlatformSupply{Platform: "openai", Reasons: []string{ReasonManuallyPaused, ReasonPlanNotConfigured}}, "pending", ReasonPlanNotConfigured, "hello@tokhive.ai"},
 		{"pause outlasts an exhausted quota", PlatformSupply{Platform: "claude", Reasons: []string{ReasonManuallyPaused, ReasonQuotaExhausted}}, "paused", ReasonManuallyPaused, "bee resume --platform claude"},
+		// A report that never arrives, or arrives without models, points at
+		// the command that shows what the upstream answers.
+		{"no report yet points at the check", PlatformSupply{Platform: GooglePlatform, Reasons: []string{ReasonCapabilitiesUnknown}}, "syncing", ReasonCapabilitiesUnknown, "bee account-status --platform google --capabilities"},
+		// Google refusing Bee's own query shows as Unverified, not Syncing.
+		{"a notice outranks an unknown report", PlatformSupply{Platform: GooglePlatform, Reasons: []string{ReasonCapabilitiesUnknown}, Notice: &SupplyNotice{Reason: NoticeValidationRequired, URL: "https://accounts.google.com/x"}}, "unverified", "", "verification link"},
 		{"authorization alone is syncing", PlatformSupply{Platform: "openai", Reasons: []string{ReasonAuthorizationUnavailable}}, "syncing", ReasonAuthorizationUnavailable, "codex login"},
 		{"a notice outranks the refusal behind it", PlatformSupply{Platform: GooglePlatform, Reasons: []string{ReasonRateLimited}, Notice: &SupplyNotice{Reason: "validation_required", URL: "https://accounts.google.com/x"}}, "unverified", "", "verification link"},
 		{"a notice without a link says where to act", PlatformSupply{Platform: GooglePlatform, Reasons: []string{ReasonRateLimited}, Notice: &SupplyNotice{Reason: "terms_of_service"}}, "unverified", "", "in a browser"},
@@ -152,5 +157,24 @@ func TestNoticeBehindAnotherStatus(t *testing.T) {
 	plain := PlatformSupply{Platform: GooglePlatform, Reasons: []string{ReasonOffline}}
 	if s := SupplyStatusOf(plain, nil, now); NoticeBehind(plain, s) != "" {
 		t.Fatal("a notice without one")
+	}
+}
+
+func TestSupplyNoticeValid(t *testing.T) {
+	for _, test := range []struct {
+		notice SupplyNotice
+		valid  bool
+	}{
+		{SupplyNotice{Reason: NoticeValidationRequired, URL: "https://accounts.google.com/v3/signin/continue?plt=x&sarp=1"}, true},
+		{SupplyNotice{Reason: NoticeTermsOfService}, true},
+		{SupplyNotice{Reason: "something_else", URL: "https://accounts.google.com/"}, false},
+		{SupplyNotice{Reason: NoticeValidationRequired, URL: "javascript:alert(1)"}, false},
+		{SupplyNotice{Reason: NoticeValidationRequired, URL: "http://accounts.google.com/"}, false},
+		{SupplyNotice{Reason: NoticeValidationRequired, URL: "https://accounts.google.com/a b"}, false},
+		{SupplyNotice{Reason: NoticeValidationRequired, URL: "https://accounts.google.com/" + strings.Repeat("a", 2048)}, false},
+	} {
+		if got := test.notice.Valid(); got != test.valid {
+			t.Errorf("%+v: valid %v", test.notice, got)
+		}
 	}
 }

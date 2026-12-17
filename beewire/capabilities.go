@@ -74,6 +74,14 @@ type Capabilities struct {
 	// the Antigravity CLI names in its request labels and Hive names the same
 	// way. A model without one is sent without it.
 	ModelEnums map[string]string `json:"model_enums,omitempty"`
+
+	// Notice, on a Google report that is not ready, is what Google asked of
+	// the account's owner while refusing Bee's own query of the account: to
+	// verify it, or to appeal its suspension. Hive keeps it with the snapshot
+	// and shows it as it shows one from a refused request, so the Provider
+	// learns of it before any request reaches the account; the next report
+	// replaces it.
+	Notice *SupplyNotice `json:"notice,omitempty"`
 }
 
 // Credits is what the usage report says about an account's paid balance.
@@ -261,6 +269,11 @@ func (c Capabilities) ValidFor(platform string, now time.Time) bool {
 		return false
 	}
 	if c.ClientBuild != "" && (c.Status != "ready" || platform != GooglePlatform || !ValidClientBuild(c.ClientBuild)) {
+		return false
+	}
+	// A notice is what Google asked while refusing the query, so only a
+	// Google report that is not ready carries one, and only one Hive can show.
+	if c.Notice != nil && (platform != GooglePlatform || c.Status == "ready" || !c.Notice.Valid()) {
 		return false
 	}
 	seen := map[string]bool{}

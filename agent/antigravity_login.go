@@ -561,6 +561,7 @@ func (l antigravityLogin) report(ctx context.Context) (antigravitySupply, error)
 		fmt.Fprintln(l.out, l.say("This is a different account than the one stored before. A Bee that supplies the earlier one pauses until you confirm the change: bee account-status --platform google, then bee confirm-account.",
 			"这和之前保存的不是同一个账号。正在供给原账号的 Bee 会暂停接单，直到你确认变更：bee account-status --platform google，然后 bee confirm-account。"))
 	}
+	l.checkCapabilities(ctx, credential)
 	if l.egress == "" {
 		fmt.Fprintln(l.out, l.say("Next: bee setup offers this account for supply.", "下一步：bee setup 会提供这个账号供你选择是否供给。"))
 		return antigravityNotSupplied, nil
@@ -577,4 +578,41 @@ func (l antigravityLogin) report(ctx context.Context) (antigravitySupply, error)
 		fmt.Fprintln(l.out, l.say("Next: bee start chooses the accounts to supply, this one among them.", "下一步：运行 bee start 选择要供给的账号，其中会包括这个账号。"))
 	}
 	return supply, nil
+}
+
+// checkCapabilities asks Google once for the account's models and quota, as
+// bee run does before the account takes work. Google can accept a sign-in and
+// still refuse the account Antigravity until its owner verifies it, which only
+// this query shows; finding it here saves waiting on a Bee that never becomes
+// ready. The sign-in stays stored whatever the answer.
+func (l antigravityLogin) checkCapabilities(ctx context.Context, credential antigravityCredential) {
+	snapshot, err := readAntigravityCapabilities(ctx, l.store, l.transport)
+	if err == nil {
+		fmt.Fprintf(l.out, l.say("  checked Google lists %d models for this account\n", "  检查    Google 为这个账号列出了 %d 个模型\n"), len(snapshot.Models))
+		return
+	}
+	code, summary, _, _ := Coded(err)
+	link := CodedLink(err)
+	switch code {
+	case "BEE-ANTIGRAVITY-VERIFY":
+		fmt.Fprintln(l.out, l.say("\nGoogle asks you to verify this account before it can take work.", "\nGoogle 要求先验证这个账号，验证之前它不能接单。"))
+		if link != "" {
+			fmt.Fprintf(l.out, l.say("Open this address in a browser signed in to %s and finish Google's check:\n  %s\n", "在登录了 %s 的浏览器里打开下面的地址，完成 Google 的验证：\n  %s\n"), credential.Email, link)
+		} else {
+			fmt.Fprintf(l.out, l.say("Sign in to %s in a browser and finish the check Google asks for.\n", "在浏览器里登录 %s，完成 Google 要求的验证。\n"), credential.Email)
+		}
+		fmt.Fprintln(l.out, l.say("A running Bee picks the account up by itself within 5 minutes of the verification; bee account-status --platform google --capabilities checks it at once.",
+			"验证完成后，正在运行的 Bee 会在 5 分钟内自动开始供给；运行 bee account-status --platform google --capabilities 可以立刻检查。"))
+	case "BEE-ANTIGRAVITY-DISABLED":
+		fmt.Fprintln(l.out, l.say("\nGoogle has disabled Antigravity for this account, so it can't supply while that lasts.", "\nGoogle 停用了这个账号的 Antigravity，停用期间它不能供给。"))
+		if link != "" {
+			fmt.Fprintf(l.out, l.say("Google's appeal: %s\n", "Google 的申诉地址：%s\n"), link)
+		}
+	default:
+		if summary == "" {
+			summary = err.Error()
+		}
+		fmt.Fprintf(l.out, l.say("\nCould not check the account's models and quota with Google yet: %s\nbee account-status --platform google --capabilities checks it again.\n",
+			"\n暂时没能向 Google 查询这个账号的模型和额度：%s\n可以运行 bee account-status --platform google --capabilities 再查一次。\n"), summary)
+	}
 }

@@ -61,6 +61,14 @@ func newAntigravityLogin(t *testing.T) *antigravityLoginFixture {
 			return 200, antigravityTestLoad
 		},
 	}}
+	// After storing the sign-in, the login asks for the account's models and
+	// quota as bee run does, where the account's plan is served: daily for
+	// Pro, production for a free account, whose project onboarding names.
+	for call, answer := range antigravityCapabilityGoogle(t, googleDaily).answer {
+		fixture.google.answer[call] = answer
+	}
+	fixture.google.answer[googleProd+"fetchAvailableModels"] = googleAnswer(200, antigravityTestModels)
+	fixture.google.answer[googleProd+"retrieveUserQuotaSummary"] = func(*http.Request, string) (int, string) { return 200, antigravityQuotaNow() }
 	fixture.login = antigravityLogin{store: antigravityStoreIn(t.TempDir()), transport: fixture.google, listen: "127.0.0.1:0", out: fixture.out}
 	fixture.login.open = fixture.browser(t, nil)
 	return fixture
@@ -132,8 +140,11 @@ func TestAntigravityLoginStoresTheSignInGoogleReturns(t *testing.T) {
 		t.Fatalf("the person was not shown the address and the result: %s", out)
 	}
 	assertNoAntigravitySecrets(t, out)
-	if fixture.google.count(googleDaily+"loadCodeAssist") != 0 {
-		t.Fatal("an account production answered for was also asked of daily")
+	// Daily is asked once: by the check of the account's models and quota,
+	// which a Pro account is served from there. The sign-in itself, which
+	// production answered, did not fall through to it.
+	if fixture.google.count(googleDaily+"loadCodeAssist") != 1 {
+		t.Fatal("an account production answered for was also asked of daily", fixture.google.count(googleDaily+"loadCodeAssist"))
 	}
 }
 
@@ -279,7 +290,9 @@ func TestAntigravityAccountCallsFallThroughToDaily(t *testing.T) {
 		if err := fixture.login.reported(context.Background()); err != nil {
 			t.Fatalf("production answering %d was not followed by daily: %v", status, err)
 		}
-		if fixture.google.count(googleProd+"loadCodeAssist") != 1 || fixture.google.count(googleDaily+"loadCodeAssist") != 1 {
+		// Daily is asked twice: by the sign-in falling through, and by the
+		// check of the account's models and quota after it.
+		if fixture.google.count(googleProd+"loadCodeAssist") != 1 || fixture.google.count(googleDaily+"loadCodeAssist") != 2 {
 			t.Fatalf("production answering %d: each endpoint was not asked once: %v", status, fixture.google.calls)
 		}
 	}
@@ -569,5 +582,46 @@ func TestAntigravityLoginSpeaksTheMenuLanguage(t *testing.T) {
 		if strings.Contains(out, english) {
 			t.Errorf("English %q left in %s", english, out)
 		}
+	}
+}
+
+// A sign-in Google accepts can still be refused Antigravity until its owner
+// verifies the account. The login asks once, as bee run would, and shows the
+// address to verify at on a line of its own; the sign-in stays stored.
+func TestAntigravityLoginShowsWhereToVerifyTheAccount(t *testing.T) {
+	const link = "https://accounts.google.com/v3/signin/continue?plt=synthetic&sarp=1&scc=1"
+	for name, test := range map[string]struct {
+		status   int
+		body     string
+		want     []string
+		withheld string
+	}{
+		"ready":        {200, "", []string{"checked Google lists 7 models for this account"}, "verify"},
+		"verification": {403, `{"error":{"code":403,"message":"Verify your account to continue.","status":"PERMISSION_DENIED","details":[{"reason":"VALIDATION_REQUIRED","metadata":{"validation_url":"` + link + `"}}]}}`, []string{"Google asks you to verify this account before it can take work.", "\n  " + link + "\n", "signed in to provider@example.test", "bee account-status --platform google --capabilities"}, "checked Google lists"},
+		"suspension":   {403, `{"error":{"code":403,"message":"Gemini has been disabled in this account for violation of Terms of Service.","status":"PERMISSION_DENIED","details":[{"reason":"TOS_VIOLATION","metadata":{"appeal_url":"https://support.google.com/accounts/troubleshooter/2402620?ref=synthetic"}}]}}`, []string{"Google has disabled Antigravity for this account", "Google's appeal: https://support.google.com/accounts/troubleshooter/2402620?ref=synthetic"}, "checked Google lists"},
+		"unavailable":  {500, `{"error":{"code":500,"status":"INTERNAL"}}`, []string{"Could not check the account's models and quota with Google yet", "bee account-status --platform google --capabilities checks it again."}, "checked Google lists"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newAntigravityLogin(t)
+			if test.status != 200 {
+				fixture.google.answer[googleDaily+"retrieveUserQuotaSummary"] = googleAnswer(test.status, test.body)
+			}
+			if _, err := fixture.login.report(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			output := fixture.out.String()
+			for _, want := range test.want {
+				if !strings.Contains(output, want) {
+					t.Errorf("output lacks %q:\n%s", want, output)
+				}
+			}
+			if strings.Contains(output, test.withheld) {
+				t.Errorf("output says %q:\n%s", test.withheld, output)
+			}
+			if _, err := fixture.login.store.read(); err != nil {
+				t.Fatal("the sign-in was not kept", err)
+			}
+			assertNoAntigravitySecrets(t, output)
+		})
 	}
 }

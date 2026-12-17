@@ -453,7 +453,8 @@ func (w *reviewWorker) progress(ctx context.Context, task beewire.AgentReviewTas
 }
 
 // limited stops offering claude until its usage window resets: claude said
-// the limit is near (allowed_warning) or reached. It holds back only claude:
+// its 5-hour window is near the limit, or a limit is reached
+// (reviewRateLimit.pausesClaude). It holds back only claude:
 // agy runs on a separate account and quota, so this Bee goes on taking agy
 // tasks.
 func (w *reviewWorker) limited(until time.Time) {

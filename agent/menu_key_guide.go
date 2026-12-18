@@ -111,7 +111,7 @@ func (m *managementMenu) keyCause(r string, view apiKeyView, run localRun) keyCa
 	case beewire.ReasonAPIKeyInvalid:
 		return keyCause{m.text("The provider rejected this key; it may have expired or been deleted.", "服务商拒绝了这个 Key，它可能已失效或被删除。"), m.text("Check the key in the provider's console. To use another key, remove this one and add the new one.", "到服务商后台确认这个 Key；要换用新 Key，先删除此 Key，再添加新 Key。")}
 	case beewire.ReasonAPIKeyOutOfCredit:
-		return keyCause{m.text("The key's account at the provider is out of credit.", "这个 Key 在服务商的账户余额不足。"), m.text("Top up at the provider, then choose Retry for this key in the TokHive console.", "到服务商充值，然后在 TokHive 控制台对这个 Key 选择「重试」。")}
+		return keyCause{m.text("The key's account at the provider is out of credit.", "这个 Key 在服务商的账户余额不足。"), m.text("Top up at the provider, then re-enable the key: bee api-key resume --id ID (bee api-key list shows the id).", "到服务商充值，然后重新启用这个 Key：bee api-key resume --id ID（ID 见 bee api-key list）。")}
 	}
 	return keyCause{m.reason(r), ""}
 }

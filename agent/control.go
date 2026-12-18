@@ -524,6 +524,20 @@ func (c *controlServer) handler() http.Handler {
 		}
 		writeControlJSON(w, http.StatusOK, supply)
 	})
+	mux.HandleFunc("POST /v1/api-keys/{id}/resume", func(w http.ResponseWriter, r *http.Request) {
+		keys, ok := c.keyManager(w)
+		if !ok {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		supply, err := keys.resumeAPIKey(ctx, r.PathValue("id"))
+		if err != nil {
+			writeAccountError(w, err)
+			return
+		}
+		writeControlJSON(w, http.StatusOK, supply)
+	})
 	mux.HandleFunc("DELETE /v1/api-keys/{id}", func(w http.ResponseWriter, r *http.Request) {
 		keys, ok := c.keyManager(w)
 		if !ok {

@@ -290,6 +290,12 @@ func (c *drainController) syncOnce(ctx context.Context) {
 	if known && reported == desired {
 		return
 	}
+	if !known && !desired {
+		// A fresh connection is not draining unless its handshake said so;
+		// no need to call Hive before the Bee has ever drained.
+		c.markReported(false)
+		return
+	}
 	if c.status == nil {
 		return
 	}

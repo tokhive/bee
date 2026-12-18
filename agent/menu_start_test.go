@@ -166,7 +166,7 @@ func TestMenuStartSeesBeeRunningElsewhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unlock()
-	if !m.deviceInUse() || !strings.Contains(m.serviceSummary(), "另一个终端运行") {
+	if !m.deviceInUse() || m.runningRow().detail != "在另一个终端" {
 		t.Fatal("a held lock is a Bee running elsewhere")
 	}
 	if err := m.starts(); err != nil {

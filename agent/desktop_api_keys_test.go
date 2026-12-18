@@ -81,6 +81,8 @@ func newAppKeysHive(t *testing.T) *appKeysHive {
 			h.calls = append(h.calls, "PAUSE "+platform+" "+input.KeyFingerprint[:8]+" "+map[bool]string{true: "on", false: "off"}[input.Paused])
 			h.paused[input.KeyFingerprint] = input.Paused
 			json.NewEncoder(w).Encode(beewire.OfficialAPISupply{Platform: platform, KeyFingerprint: input.KeyFingerprint, Reasons: []string{}, Models: []string{}, UnsoldModels: []string{}, DeniedModels: []string{}})
+		case r.Method == http.MethodGet && slug == "identity":
+			json.NewEncoder(w).Encode(beewire.Identity{ID: "dev_1", Name: "server"})
 		case r.Method == http.MethodDelete && strings.HasPrefix(tail, "keys/"):
 			h.calls = append(h.calls, "RELEASE "+platform+" "+strings.TrimPrefix(tail, "keys/")[:8])
 			json.NewEncoder(w).Encode(map[string]string{"status": "released"})

@@ -25,7 +25,11 @@ func (m *managementMenu) starts() error {
 	// Pages it opens on the way (pairing, account selection) sit below it.
 	m.trail = append(m.trail, title)
 	defer func() { m.trail = m.trail[:len(m.trail)-1] }()
-	m.configurationPaths()
+	// The default files go unsaid; a device file chosen under Settings is
+	// named, so a start never uses one unnoticed.
+	if m.configPath != defaultConfigPath() {
+		m.configurationPaths()
+	}
 	state, err := m.serviceState()
 	if err != nil && !errors.Is(err, errServiceUnavailable) {
 		return err
@@ -159,11 +163,11 @@ func (m *managementMenu) foreground() error {
 	return m.runForeground(true)
 }
 
-// runForeground runs Bee in this terminal. confirm marks the Advanced options
-// action, a page of its own; Start Bee has already shown the same paths.
+// runForeground runs Bee in this terminal. confirm marks the Background
+// service action, a page of its own that names the files it runs with.
 func (m *managementMenu) runForeground(confirm bool) error {
 	if confirm {
-		m.page(m.text("Foreground run", "前台运行"))
+		m.page(m.text("Run in this terminal", "在本终端运行"))
 	}
 	if err := m.requirePairing(); err != nil {
 		return err

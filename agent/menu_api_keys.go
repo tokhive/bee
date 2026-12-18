@@ -15,38 +15,105 @@ import (
 // bee api-key does and in the same files.
 
 func (m *managementMenu) apiKeys() error {
-	return m.loop(m.text("API keys (Zhipu / OpenAI)", "API Key（智谱 / OpenAI）"), []menuAction{
-		{"Added keys", "已添加的 Key", m.listKeys},
-		{"Add a key", "添加 Key", m.addKey},
-		{"Choose models", "选择共享模型", m.chooseKeyModels},
-		{"Remove a key", "删除 Key", m.removeKey},
+	var problem error
+	return m.loopBuilt(m.text("API keys (Zhipu / OpenAI)", "API Key（智谱 / OpenAI）"), func() {
+		if problem != nil {
+			m.reportError(problem)
+		}
+	}, func() []menuAction {
+		// Each key is an item, named by what this machine knows of it, so
+		// the list opens without waiting on Hive; its page asks Hive.
+		var views []apiKeyView
+		views, problem = m.keyFiles().views()
+		var actions []menuAction
+		for _, view := range views {
+			label := m.keyName(view) + "  " + m.styled("90", fmt.Sprintf(m.text("%d models", "%d 个模型"), len(view.Models)))
+			actions = append(actions, menuAction{label, label, func() error { return m.keyMenu(view.ID) }})
+		}
+		return append(actions, menuAction{"Add a key", "添加 Key", m.addKey})
 	})
 }
 
 func (m *managementMenu) keyFiles() apiKeyFiles { return cliKeyFiles(m.configPath) }
 
-func (m *managementMenu) listKeys() error {
-	m.page(m.text("Added keys", "已添加的 Key"))
-	files := m.keyFiles()
-	views, err := files.views()
+// keyView is the key with this id as the files say now; ok is false once it
+// is gone.
+func (m *managementMenu) keyView(id string) (apiKeyView, bool, error) {
+	views, err := m.keyFiles().views()
 	if err != nil {
+		return apiKeyView{}, false, err
+	}
+	for _, view := range views {
+		if view.ID == id {
+			return view, true, nil
+		}
+	}
+	return apiKeyView{}, false, nil
+}
+
+// keyMenu is one key's page: what it is and what Hive says of it, then what
+// can be done with it.
+func (m *managementMenu) keyMenu(id string) error {
+	view, ok, err := m.keyView(id)
+	if err != nil || !ok {
 		return err
 	}
-	if len(views) == 0 {
-		m.note("No API key is added yet. Choose Add a key.", "还没有添加 API Key，请选择「添加 Key」。")
-		return nil
+	return m.loopBuilt(m.keyName(view), func() { m.keyDetails(id) }, func() []menuAction {
+		if _, ok, err := m.keyView(id); err != nil || !ok {
+			// Removed: the page says so and offers only the way back.
+			return nil
+		}
+		// The items stay on screen after a removal until the page is drawn
+		// again, so each checks the key is still there.
+		present := func(run func() error) func() error {
+			return func() error {
+				if _, ok, err := m.keyView(id); err != nil || !ok {
+					if err == nil {
+						m.note("This key has been removed.", "这个 Key 已删除。")
+					}
+					return err
+				}
+				return run()
+			}
+		}
+		return []menuAction{
+			{"Pause or resume new work · online", "暂停 / 恢复接单 · 联网查询", present(func() error { return m.toggleKeyPause(id) })},
+			{"Choose models", "选择共享模型", present(func() error { return m.chooseKeyModels(view.Kind) })},
+			{"Remove this key", "删除此 Key", present(func() error { return m.removeKey(id) })},
+		}
+	})
+}
+
+// keyDetails shows the key with this id, with what Hive says of it.
+func (m *managementMenu) keyDetails(id string) {
+	view, ok, err := m.keyView(id)
+	switch {
+	case err != nil:
+		m.reportError(err)
+		return
+	case !ok:
+		m.note("This key has been removed.", "这个 Key 已删除。")
+		return
 	}
 	state, err := pairedState(m.configPath)
 	paired := err == nil
 	if paired {
+		views := []apiKeyView{view}
 		keySupplies(m.ctx, httpClient(), state, views)
+		view = views[0]
 	}
-	for _, view := range views {
-		for _, line := range keyLines(view, paired, m.text) {
-			fmt.Fprintln(m.out, "  "+line)
-		}
+	rows := append(m.keyRows(view, paired, m.localRun()), [3]string{"Models supplied", "共享模型", strings.Join(view.Models, ", ")})
+	if view.KeyFingerprint != "" {
+		rows = append(rows, [3]string{"Fingerprint", "指纹", view.KeyFingerprint[:12] + "…"})
 	}
-	return nil
+	added := m.text("added by Bee", "由 Bee 添加")
+	if view.Managed != apiKeyManagedDesktop {
+		added = m.text("written in the supply file", "手写在供给配置中")
+	}
+	m.fields(append(rows, [3]string{"Key ID", "Key ID", view.ID + " · " + added})...)
+	if view.Kind == "openai_api" {
+		m.note("The OpenAI API keys share one model selection.", "OpenAI API 的 Key 共用一份模型选择。")
+	}
 }
 
 // keyKind asks which kind of key; empty when the person goes back.
@@ -101,31 +168,25 @@ func (m *managementMenu) addKey() error {
 		rows = append(rows, [3]string{"Also listed, not selected", "可用但未选中", strings.Join(view.UnselectedModels, ", ")})
 	}
 	m.fields(rows...)
+	if len(view.UnselectedModels) > 0 {
+		ok, err := m.confirm(m.text("Choose the models the keys of this kind supply now?", "现在调整这类 Key 的共享模型？"))
+		if err != nil {
+			return err
+		}
+		if ok {
+			// The choice is supplied together with the key.
+			return m.chooseKeyModels(kind)
+		}
+	}
 	return m.applyKeyChange(running)
 }
 
-func (m *managementMenu) chooseKeyModels() error {
+// chooseKeyModels asks which models the keys of this kind supply.
+func (m *managementMenu) chooseKeyModels(kind string) error {
 	m.page(m.text("Choose models", "选择共享模型"))
 	files := m.keyFiles()
 	views, err := files.views()
 	if err != nil {
-		return err
-	}
-	var kinds []string
-	for _, kind := range apiKeyKinds {
-		if slices.ContainsFunc(views, func(v apiKeyView) bool { return v.Kind == kind }) {
-			kinds = append(kinds, kind)
-		}
-	}
-	if len(kinds) == 0 {
-		m.note("No API key is added yet. Choose Add a key.", "还没有添加 API Key，请选择「添加 Key」。")
-		return nil
-	}
-	kind, err := m.keyKind(kinds)
-	if err != nil || kind == "" {
-		if err == nil {
-			return m.back()
-		}
 		return err
 	}
 	selected, listed := kindModels(views, kind)
@@ -173,34 +234,19 @@ func (m *managementMenu) chooseKeyModels() error {
 	return m.applyKeyChange(running)
 }
 
-func (m *managementMenu) removeKey() error {
-	m.page(m.text("Remove a key", "删除 Key"))
+// removeKey removes the key with this id, after asking.
+func (m *managementMenu) removeKey(id string) error {
+	m.page(m.text("Remove this key", "删除此 Key"))
 	files := m.keyFiles()
-	views, err := files.views()
+	view, ok, err := m.keyView(id)
 	if err != nil {
 		return err
 	}
-	if len(views) == 0 {
-		m.note("No API key is added.", "没有已添加的 API Key。")
+	if !ok {
+		m.note("This key has been removed.", "这个 Key 已删除。")
 		return nil
 	}
-	var labels []string
-	for _, view := range views {
-		label := apiKeyKindLabels[view.Kind]
-		text := m.text(label.en, label.zh)
-		if view.Name != "" {
-			text += " · " + view.Name
-		}
-		labels = append(labels, text+" · …"+view.Last4)
-	}
-	n, err := m.pick(m.text("Key to remove: ", "请选择要删除的 Key："), labels, m.text("Back", "返回上级"))
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return m.back()
-	}
-	view := views[n-1]
+	m.note(m.keyName(view), m.keyName(view))
 	unlock, running, err := holdUnlessRunning(m.configPath)
 	if err != nil {
 		return err
@@ -225,7 +271,7 @@ func (m *managementMenu) removeKey() error {
 	if service {
 		summary += "\n" + m.text("The background service is stopped and started again; current work may be interrupted.", "后台服务会先停止再重新启动，可能中断当前任务。")
 	}
-	ok, err := m.confirm(summary)
+	ok, err = m.confirm(summary)
 	if err != nil || !ok {
 		return err
 	}
@@ -257,7 +303,7 @@ func (m *managementMenu) removeKey() error {
 	// went, unless the key was the last thing supplied: then egress.json is
 	// gone and the service would not start.
 	if _, err := os.Lstat(files.egressPath()); errors.Is(err, os.ErrNotExist) {
-		m.note("Nothing is left to supply, so the background service stays stopped. Add a key or choose supplied accounts, then start it.", "已经没有可供给的内容，后台服务保持停止。请先添加 Key 或选择供给账号，再启动服务。")
+		m.note("Nothing is left to supply, so the background service stays stopped. Add a key or start supplying an account under Supplied accounts, then start it.", "已经没有可供给的内容，后台服务保持停止。请先添加 Key 或在「供给账号」中开始供给，再启动服务。")
 		return removed
 	}
 	if _, err := m.service.apply(m.ctx, "start"); err != nil {

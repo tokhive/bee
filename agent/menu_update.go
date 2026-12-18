@@ -18,13 +18,21 @@ func (m *managementMenu) updater() *updater {
 // updateNotice tells the main menu about a newer release from the check the
 // menu remembers; it never waits on the network.
 func (m *managementMenu) updateNotice() {
+	if latest, ok := m.updateAvailable(); ok {
+		m.field("Update", "新版本", m.styled("33", fmt.Sprintf(m.text("%s is available: Help and version → Check for updates", "%s 可用：帮助与版本 → 检查更新"), latest)))
+	}
+}
+
+// updateAvailable is the newer release the remembered check found.
+func (m *managementMenu) updateAvailable() (string, bool) {
 	current := currentRelease()
 	if m.updateCheckFile == "" || current == "" {
-		return
+		return "", false
 	}
 	if check, ok := readUpdateCheck(m.updateCheckFile); ok && newerRelease(check.Latest, current) {
-		m.field("Update", "新版本", m.styled("33", fmt.Sprintf(m.text("%s is available: Help and version → Check for updates", "%s 可用：帮助与版本 → 检查更新"), check.Latest)))
+		return check.Latest, true
 	}
+	return "", false
 }
 
 func (m *managementMenu) checkUpdate() error {

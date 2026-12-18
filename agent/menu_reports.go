@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/tokhive/bee/beewire"
 )
@@ -38,7 +39,7 @@ func (m *managementMenu) status() error {
 	fmt.Fprintln(m.out)
 	m.field("Supply configuration", "供给配置", shownPath(egressPath))
 	if !fileExists(egressPath) {
-		m.note("No supplied accounts selected; choose Supplied accounts → Select supplied accounts.", "尚未选择供给账号，请选择「供给账号 → 选择供给账号」。")
+		m.note("Nothing is supplied yet; choose Supplied accounts.", "尚未选择供给账号，请进入「供给账号」。")
 		return nil
 	}
 	cfg, e := readEgress(m.ctx, egressPath)
@@ -58,7 +59,46 @@ func (m *managementMenu) status() error {
 			m.reportError(e)
 		}
 	}
+	// The API keys in the same file, each with what Hive says of it.
+	views, e := cliKeyFiles(m.configPath).views()
+	if e != nil {
+		fmt.Fprintln(m.out)
+		m.reportError(e)
+		return nil
+	}
+	keySupplies(m.ctx, httpClient(), device, views)
+	run := m.localRun()
+	for _, view := range views {
+		fmt.Fprintln(m.out)
+		m.printKeyStatus(view, run)
+	}
 	return nil
+}
+
+// keyName names an API key: its kind, the name given to it and its end.
+func (m *managementMenu) keyName(view apiKeyView) string {
+	label := apiKeyKindLabels[view.Kind]
+	name := m.text(label.en, label.zh)
+	if view.Name != "" {
+		name += " · " + view.Name
+	}
+	if view.Last4 != "" {
+		name += " · …" + view.Last4
+	}
+	return name
+}
+
+// printKeyStatus shows an API key the way Status shows a platform: whether
+// it takes work, why not and what to do, then the models it supplies.
+func (m *managementMenu) printKeyStatus(view apiKeyView, run localRun) {
+	icon, color, state := m.keyState(view)
+	name := m.keyName(view)
+	m.ui.status(m.out, icon, color, name+": "+state, name+"："+state)
+	var rows [][3]string
+	if view.Supply == nil || !view.Supply.Ready || view.Problem != nil {
+		rows = m.keyRows(view, true, run)[1:]
+	}
+	m.fields(append(rows, [3]string{"Models supplied", "共享模型", strings.Join(view.Models, ", ")})...)
 }
 func (m *managementMenu) showPlatform(device localState, p string) error {
 	supply, e := m.platformSupply(device, p)
@@ -203,7 +243,7 @@ func (m *managementMenu) reasonFix(reason string, admin bool) string {
 	case "offline":
 		return "启动 Bee，并检查与 Hive 的连接。"
 	case "not_configured":
-		return "选择供给账号并重启 Bee；已配置时，请向管理员确认市场是否开放该平台。"
+		return "在「供给账号」中开始供给该平台并重启 Bee；已供给时，请向管理员确认市场是否开放该平台。"
 	case "codex_confirmation_required", "claude_confirmation_required", "antigravity_confirmation_required":
 		return "选择「供给账号 → 对应平台 → 确认账号变更」，检查待确认的账号。"
 	case "antigravity_authorization_rejected", "antigravity_source_unavailable":

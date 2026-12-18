@@ -91,8 +91,8 @@ class MenuTest(unittest.TestCase):
     def test_bare_bee_opens_chinese_management_menu(self):
         code, out = self.terminal([('请选择 [', '0\n')])
         self.assertEqual(code, 0, out)
-        for label in ('启动 Bee', '运行状态', '设备配对', '供给账号', '后台服务', '日志与诊断', '高级选项', '帮助与版本',
-                      '未配对', '尚未选择'):
+        for label in ('启动 Bee', '运行状态', '设备配对', '供给账号', '后台服务', '日志与诊断', '设置', '帮助与版本',
+                      '未配对', '供给账号', '尚未选择'):
             self.assertIn(label, out)
         self.assertNotIn('切换语言', out)
 
@@ -105,16 +105,17 @@ class MenuTest(unittest.TestCase):
         self.assertNotIn('Press Enter', out)
         self.assertNotIn('Back / Exit', out)
         self.assertIn('Bee › Supplied accounts › OpenAI (Codex)', out)
-        self.assertIn('Confirm account change', out)
+        self.assertIn('Not supplied', out)
+        self.assertIn('Start supplying', out)
         self.assertNotIn('Platform:', out)
         code, out = self.terminal([('请选择 [', '0\n')], BEE_LANG='', LC_ALL='zh_CN.UTF-8')
         self.assertEqual(code, 0, out)
         self.assertIn('供给账号', out)
 
     def test_switch_language_updates_next_page_without_pause(self):
-        code, out = self.terminal([('请选择 [', '7\n5\n2\n0\n2\n\n0\n')])
+        code, out = self.terminal([('请选择 [', '7\n1\n2\n0\n2\n\n0\n')])
         self.assertEqual(code, 0, out)
-        self.assertIn('Bee › Advanced options', out)
+        self.assertIn('Bee › Settings', out)
         english = out.split('Bee management', 1)[1]
         self.assertIn('Device pairing', english)
         self.assertIn('Bee › Status', english)
@@ -301,7 +302,7 @@ class MenuTest(unittest.TestCase):
                     supply.write_text(json.dumps({'targets': ['chatgpt.com:443'],
                                                   'codex': {'home': self.env['CODEX_HOME'], 'store': 'file'}}))
                     supply.chmod(0o600)
-                answers = [(prompt, '7\n4\n1\n' if advanced else '1\n'), (running, '\x03')]
+                answers = [(prompt, '5\n1\n1\n' if advanced else '1\n'), (running, '\x03')]
             try:
                 code, out = self.terminal(answers, after_fork=worker.start, BEE_LANG=lang, TERM=term, NO_COLOR=no_color)
                 self.assertEqual(code, 0, out)
@@ -342,25 +343,24 @@ class MenuTest(unittest.TestCase):
                 worker.join()
 
     def test_keys_select_without_enter_and_redraw_in_place(self):
-        code, out = self.terminal([('数字直达', '4'), ('当前供给', '2'),
-                                   ('Bee › 供给账号 › Claude Code', '\x1b[B\x1b[B\r'),
+        code, out = self.terminal([('数字直达', '4'), ('未添加', '2'),
+                                   ('Bee › 供给账号 › Claude Code', '\x1b[B\r'),
                                    ('回车显示菜单', 'b'), ('API Key', 'q')], BEE_MENU='')
         self.assertEqual(code, 0, out)
         self.assertNotIn('请选择 [', out)
         self.assertIn('\x1b[J', out)
-        self.assertIn('Bee › 供给账号 › Claude Code › 确认账号变更', out)
-        self.assertIn('BEE-DEVICE-NOT-PAIRED', out)
+        self.assertIn('Bee › 供给账号 › Claude Code › Claude Code 检查', out)
 
     def test_keys_answer_questions_and_clear_between_pages(self):
         # Platforms to detect is a question inside a page: the arrows pick
-        # Claude Code, and the setup page shows it once back there.
-        code, out = self.terminal([('数字直达', '4'), ('当前供给', '4'), ('逐个选择账号', '3'),
-                                   ('本地 HTTP CONNECT 代理', '2'), ('b 取消', '\x1b[B\rb'),
-                                   ('检测平台     Claude Code', 'q')], BEE_MENU='', NO_COLOR='1')
+        # Claude Code, and the options page shows it once drawn again.
+        code, out = self.terminal([('数字直达', '7'), ('恢复默认路径', '5'),
+                                   ('本地 HTTP CONNECT 代理', '1'), ('b 取消', '\x1b[B\r'),
+                                   ('回车显示菜单', '\r'), ('检测平台     Claude Code', 'q')], BEE_MENU='', NO_COLOR='1')
         self.assertEqual(code, 0, out)
         self.assertNotIn('请选择 [', out)
         self.assertIn('\x1b[2J', out)
-        self.assertIn('Bee › 供给账号 › 选择供给账号 › 账号配置选项', out)
+        self.assertIn('Bee › 设置 › 账号检测选项', out)
 
     def test_keys_ctrl_c_and_eof_exit_menu(self):
         for answer in ('\x03', '\x04'):

@@ -233,22 +233,26 @@ func TestMenuAddsChoosesAndRemovesAKey(t *testing.T) {
 	if !strings.Contains(out.String(), "Key 已添加") || !strings.Contains(out.String(), "下次启动时开始生效") {
 		t.Fatalf("add: %s", out)
 	}
-	// The only kind with a key is offered; models are chosen by number.
-	m.in.Reset(strings.NewReader("1\n2\n"))
+	// Models are chosen by number.
+	m.in.Reset(strings.NewReader("2\n"))
 	out.Reset()
-	if err := m.chooseKeyModels(); err != nil {
+	if err := m.chooseKeyModels("zhipu_api"); err != nil {
 		t.Fatal(err, out)
 	}
 	if got := anyStrings(egressAt(t, config)["zhipu_api"].(map[string]any)["models"]); !slices.Equal(got, []string{"glm-5.3"}) {
 		t.Fatalf("models = %v; %s", got, out)
 	}
-	out.Reset()
-	if err := m.listKeys(); err != nil || !strings.Contains(out.String(), "智谱按量 · team · …AAAA") || !strings.Contains(out.String(), "Hive：正在接单") {
-		t.Fatalf("list: %s %v", out, err)
+	views, _ := m.keyFiles().views()
+	if len(views) != 1 || m.keyName(views[0]) != "智谱按量 · team · …AAAA" {
+		t.Fatalf("views = %+v", views)
 	}
-	m.in.Reset(strings.NewReader("1\n1\n"))
 	out.Reset()
-	if err := m.removeKey(); err != nil || !strings.Contains(out.String(), "Key 已删除") {
+	if m.keyDetails(views[0].ID); !strings.Contains(out.String(), "状态      正在接单") {
+		t.Fatalf("details: %s", out)
+	}
+	m.in.Reset(strings.NewReader("1\n"))
+	out.Reset()
+	if err := m.removeKey(views[0].ID); err != nil || !strings.Contains(out.String(), "Key 已删除") {
 		t.Fatalf("remove: %s %v", out, err)
 	}
 	if views, _ := cliKeyFiles(config).views(); len(views) != 0 {
@@ -316,12 +320,28 @@ func addKeysForMenu(t *testing.T, m *managementMenu, keys map[string]string) {
 	}
 }
 
+// firstKey is the id of the key of this kind.
+func firstKey(t *testing.T, m *managementMenu, kind string) string {
+	t.Helper()
+	views, err := m.keyFiles().views()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range views {
+		if view.Kind == kind {
+			return view.ID
+		}
+	}
+	t.Fatalf("no %s key in %+v", kind, views)
+	return ""
+}
+
 // The service stops for the removal and starts again with what is left.
 func TestMenuRemovesAKeyAroundTheBackgroundService(t *testing.T) {
 	m, out, calls := serviceKeysFixture(t, true)
 	addKeysForMenu(t, m, map[string]string{"zhipu_api": "good-zhipu-AAAA", "zhipu_coding": "good-coding-BBBB"})
-	m.in.Reset(strings.NewReader("1\n1\n"))
-	if err := m.removeKey(); err != nil {
+	m.in.Reset(strings.NewReader("1\n"))
+	if err := m.removeKey(firstKey(t, m, "zhipu_api")); err != nil {
 		t.Fatal(err, out)
 	}
 	if !slices.Equal(*calls, []string{"stop", "start"}) || !strings.Contains(out.String(), "Key 已删除") {
@@ -337,8 +357,8 @@ func TestMenuRemovesAKeyAroundTheBackgroundService(t *testing.T) {
 func TestMenuRemovingTheLastKeyLeavesTheServiceStopped(t *testing.T) {
 	m, out, calls := serviceKeysFixture(t, true)
 	addKeysForMenu(t, m, map[string]string{"zhipu_api": "good-zhipu-AAAA"})
-	m.in.Reset(strings.NewReader("1\n1\n"))
-	if err := m.removeKey(); err != nil {
+	m.in.Reset(strings.NewReader("1\n"))
+	if err := m.removeKey(firstKey(t, m, "zhipu_api")); err != nil {
 		t.Fatal(err, out)
 	}
 	if !slices.Equal(*calls, []string{"stop"}) || !strings.Contains(out.String(), "Key 已删除") || !strings.Contains(out.String(), "后台服务保持停止") {
@@ -351,8 +371,8 @@ func TestMenuRemovingTheLastKeyLeavesTheServiceStopped(t *testing.T) {
 func TestMenuRestartsTheServiceWhenRemovalFails(t *testing.T) {
 	m, out, calls := serviceKeysFixture(t, false)
 	addKeysForMenu(t, m, map[string]string{"zhipu_api": "good-zhipu-AAAA"})
-	m.in.Reset(strings.NewReader("1\n1\n"))
-	if err := m.removeKey(); !errors.Is(err, ErrAlreadyRunning) {
+	m.in.Reset(strings.NewReader("1\n"))
+	if err := m.removeKey(firstKey(t, m, "zhipu_api")); !errors.Is(err, ErrAlreadyRunning) {
 		t.Fatalf("err = %v; %s", err, out)
 	}
 	if !slices.Equal(*calls, []string{"stop", "start"}) {
@@ -374,5 +394,49 @@ func TestAPIKeyFilesUseTheDesktopProxyWithoutEgress(t *testing.T) {
 	}
 	if files := cliKeyFiles(filepath.Join(t.TempDir(), "bee.json")); files.transport != nil {
 		t.Fatal("a proxy transport with no proxy named")
+	}
+}
+
+// Status lists the API keys after the platforms, each with what Hive says.
+func TestMenuStatusListsTheAPIKeys(t *testing.T) {
+	config, hive := apiKeyCLIFixture(t)
+	m, out := menuFixture(t, "")
+	m.configPath, m.egressPath = config, defaultEgressPath(config)
+	addKeysForMenu(t, m, map[string]string{"zhipu_api": "good-zhipu-AAAA", "zhipu_coding": "good-coding-BBBB"})
+	print := firstKey(t, m, "zhipu_coding")
+	views, _ := m.keyFiles().views()
+	for _, view := range views {
+		if view.ID == print {
+			hive.paused[view.KeyFingerprint] = true
+		}
+	}
+	if err := m.status(); err != nil {
+		t.Fatal(err, out)
+	}
+	for _, want := range []string{"智谱按量 · …AAAA：正在接单", "智谱 Coding Plan · …BBBB：暂不可接单", "原因      这个 Key 已暂停接单。", "下一步    在这个 Key 的页面选择「暂停 / 恢复接单」。", "共享模型  glm-5.4, glm-5.3"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q\n%s", want, out)
+		}
+	}
+}
+
+// The API keys page lists the keys; a key's page acts on that key and says
+// so once it is gone.
+func TestMenuAPIKeysListThenAct(t *testing.T) {
+	config, _ := apiKeyCLIFixture(t)
+	m, out := menuFixture(t, "1\n3\n1\n\n0\n0\n")
+	m.configPath, m.egressPath = config, defaultEgressPath(config)
+	m.depth = 1
+	addKeysForMenu(t, m, map[string]string{"zhipu_api": "good-zhipu-AAAA"})
+	if err := m.apiKeys(); err != nil {
+		t.Fatal(err, out)
+	}
+	for _, want := range []string{"1  智谱按量 · …AAAA", "2  添加 Key", "Bee › API Key（智谱 / OpenAI） › 智谱按量 · …AAAA", "状态      正在接单", "1  暂停 / 恢复接单 · 联网查询", "2  选择共享模型", "3  删除此 Key", "Key 已删除", "这个 Key 已删除"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q\n%s", want, out)
+		}
+	}
+	if views, _ := m.keyFiles().views(); len(views) != 0 {
+		t.Fatalf("views = %+v", views)
 	}
 }

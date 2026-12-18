@@ -104,6 +104,19 @@ type OfficialAPISupply struct {
 	MaxConcurrent int      `json:"max_concurrent"`
 	// BlockedUntil is when an upstream rate limit on the key ends.
 	BlockedUntil *time.Time `json:"blocked_until,omitempty"`
+	// Device is what Hive sees of the asking Bee's own device, so it can
+	// tell its Provider why the key is not registered or is offline. A
+	// Hive older than this field leaves it out.
+	Device *OfficialAPIDevice `json:"device,omitempty"`
+}
+
+// OfficialAPIDevice is what Hive sees of the device that asks about a key.
+type OfficialAPIDevice struct {
+	// Connected says a Bee is connected to Hive with this device's
+	// credential.
+	Connected bool `json:"connected"`
+	// CarriesKey says that Bee carries the key asked about.
+	CarriesKey bool `json:"carries_key"`
 }
 
 // OpenAIAPIKey and OpenAIAPIStatus are the names the OpenAI source was first

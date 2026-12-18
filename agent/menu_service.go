@@ -30,17 +30,18 @@ func (m *managementMenu) serviceRows(s serviceState) [][3]string {
 	return [][3]string{{"Service", "后台服务", m.styled(color, active)}, {"Boot startup", "开机自启", boot}}
 }
 func (m *managementMenu) services() error {
+	// Running in this terminal is the way to run Bee without the service,
+	// so it is here whether or not there is one.
+	foreground := menuAction{"Run in this terminal (without the background service)", "在本终端运行（不使用后台服务）", m.foreground}
 	if _, e := m.serviceState(); e != nil {
-		m.page(m.text("Background service", "后台服务"))
-		m.serviceNotice(e)
-		return nil
+		return m.loopWith(m.text("Background service", "后台服务"), func() { m.serviceNotice(e) }, []menuAction{foreground})
 	}
 	actions := []menuAction{}
 	for _, a := range []struct{ op, en, zh string }{{"start", "Start Bee", "启动 Bee"}, {"stop", "Stop Bee", "停止 Bee"}, {"restart", "Restart Bee", "重启 Bee"}, {"enable", "Enable boot startup", "开启开机自启"}, {"disable", "Disable boot startup", "关闭开机自启"}} {
 		op := a.op
 		actions = append(actions, menuAction{a.en, a.zh, func() error { return m.serviceAction(op) }})
 	}
-	return m.loop(m.text("Background service", "后台服务"), actions)
+	return m.loop(m.text("Background service", "后台服务"), append(actions, foreground))
 }
 func (m *managementMenu) serviceAction(op string) error {
 	state, e := m.serviceState()
@@ -69,7 +70,7 @@ func (m *managementMenu) serviceAction(op string) error {
 				return e
 			}
 			if m.configure == nil {
-				return fmt.Errorf("supply configuration missing: %s; choose Supplied accounts → Select supplied accounts", m.egressPath)
+				return fmt.Errorf("supply configuration missing: %s; choose Supplied accounts", m.egressPath)
 			}
 			ok, err := m.confirm(m.text("Select supplied accounts now?", "现在选择供给账号？"))
 			if err != nil || !ok {
@@ -112,7 +113,7 @@ func (m *managementMenu) serviceAction(op string) error {
 	return nil
 }
 func (m *managementMenu) logsAndDoctor() error {
-	// The supply file diagnostics read is chosen under Advanced options.
+	// The supply file diagnostics read is chosen under Settings.
 	return m.loopWith(m.text("Logs and diagnostics", "日志与诊断"), func() {
 		m.field("Supply configuration", "诊断使用的供给配置", shownPath(m.egressPath))
 	}, []menuAction{{"Recent 50 service log lines", "最近 50 行服务日志", m.logs}, {"Run diagnostics", "运行诊断", m.diagnostics}, {"View diagnostic JSON", "查看诊断 JSON", m.diagnosticsJSON}})

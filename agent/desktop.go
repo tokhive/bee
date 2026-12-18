@@ -166,9 +166,11 @@ func runDesktop(ctx context.Context, configPath, egressPath string, out io.Write
 	}
 	ctx = withRunStatus(ctx, status)
 	egress.review = newReviewWorker(ctx, reviewProxyOf(egress), status)
+	runCtx, stopDrain := withDrainControl(ctx, status, egress)
+	defer stopDrain()
 	defer serveControl(configPath, egress, status, runner, console)()
-	go runner.completeIdentitiesEvery(ctx, 30*time.Second)
-	return runWithTelemetry(ctx, runner.run)
+	go runner.completeIdentitiesEvery(runCtx, 30*time.Second)
+	return runWithTelemetry(runCtx, runner.run)
 }
 
 // run keeps the paired device connected until ctx ends. It returns only then.

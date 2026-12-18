@@ -236,8 +236,10 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		if egress != nil {
 			egress.review = newReviewWorker(ctx, reviewProxyOf(egress), status)
 		}
+		runCtx, stopDrain := withDrainControl(ctx, status, egress)
+		defer stopDrain()
 		defer serveControl(*configPath, egress, status, nil, console)()
-		return runWithTelemetry(ctx, func(live context.Context) error { return connect(live, state, egress, console) })
+		return runWithTelemetry(runCtx, func(live context.Context) error { return connect(live, state, egress, console) })
 	}
 	return status(ctx, client, *configPath, state, out)
 }

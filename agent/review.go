@@ -283,6 +283,19 @@ func (w *reviewWorker) wake() {
 	}
 }
 
+// active is how many tasks the worker is running now.
+func (w *reviewWorker) active() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.running)
+}
+
+// draining reports whether the Bee is stopping and must not claim new tasks.
+// Running tasks finish and are reported as usual.
+func (w *reviewWorker) draining() bool {
+	return w.status != nil && w.status.isDraining()
+}
+
 // announced is Hive saying a task is waiting. Hive announces only to a
 // Provider whose switch is on.
 func (w *reviewWorker) announced() {
@@ -334,7 +347,7 @@ func (w *reviewWorker) run(ctx context.Context) {
 	defer ticker.Stop()
 	for {
 		w.locate(ctx)
-		if w.switchOn(ctx) {
+		if !w.draining() && w.switchOn(ctx) {
 			w.refreshAgy(ctx)
 			w.claim(ctx)
 		}
@@ -349,7 +362,7 @@ func (w *reviewWorker) run(ctx context.Context) {
 
 // claim takes tasks until the Bee runs as many as it may or Hive has none.
 func (w *reviewWorker) claim(ctx context.Context) {
-	for ctx.Err() == nil {
+	for ctx.Err() == nil && !w.draining() {
 		w.mu.Lock()
 		running := make([]string, 0, len(w.running))
 		for id := range w.running {
@@ -392,6 +405,12 @@ func (w *reviewWorker) claim(ctx context.Context) {
 			return
 		}
 		task := *answer.Task
+		if w.draining() {
+			// Hive handed the task out just as draining began; leave it
+			// unreported so Hive reclaims it rather than failing it here.
+			slog.Info("review task left for Hive: the Bee is draining", "module", "review", "task", task.ID)
+			return
+		}
 		w.mu.Lock()
 		w.running[task.ID] = &reviewActive{task: task, started: time.Now()}
 		w.mu.Unlock()

@@ -18,6 +18,24 @@ const ControlCapabilities = "capabilities"
 // and are simply not offered, which keeps a mixed fleet working.
 const ControlEgress = "egress"
 
+// ControlDrain names that the Bee reports when it stops and resumes taking
+// work through PUT /api/bee/drain. An older Bee omits it; Hive treats a Bee
+// without it as never draining, which is what its close codes say anyway.
+const ControlDrain = "drain"
+
+// DrainHeader, on a Bee's connection request, says the Bee is draining at the
+// moment it connects, so a reconnect while draining never looks like fresh
+// supply. Its presence is the boolean; an older Hive ignores it.
+const DrainHeader = "X-Bee-Draining"
+
+// DrainPath is where a Bee tells Hive whether it takes new work.
+const DrainPath = "/api/bee/drain"
+
+// DrainState is the body of PUT /api/bee/drain.
+type DrainState struct {
+	Draining bool `json:"draining"`
+}
+
 // Control is the open metadata of a control stream, which Hive closes as soon
 // as it is open; an upstream stream's metadata names a host instead.
 type Control struct {

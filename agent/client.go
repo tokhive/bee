@@ -226,9 +226,14 @@ func connect(ctx context.Context, state localState, egress *egressConfig, out io
 		connectStart := time.Now()
 		handshake, cancel := context.WithTimeout(ctx, 10*time.Second)
 		slog.Info("connecting to Hive", "module", "connect", "endpoint", endpoint, "delay_backoff", delay.String())
+		status := runStatusFrom(ctx)
+		draining := status != nil && status.isDraining()
 		header := http.Header{"Authorization": []string{"Bearer " + state.Credential}, "User-Agent": []string{userAgent()}}
+		if draining {
+			header.Set(beewire.DrainHeader, "1")
+		}
 		if egress != nil {
-			controls := beewire.ControlCapabilities
+			controls := beewire.ControlCapabilities + "," + beewire.ControlDrain
 			// A Bee with no review CLI is not told of review tasks; one
 			// installed later polls for them until the next connection.
 			if egress.review != nil && egress.review.installed() {
@@ -244,6 +249,9 @@ func connect(ctx context.Context, state localState, egress *egressConfig, out io
 		metrics.connect(connectStart, err)
 		handshakeConnected := err == nil
 		if handshakeConnected {
+			if status != nil {
+				status.drainConnected(draining)
+			}
 			delay, conflicts = time.Second, 0
 			notifyConnected(out, endpoint)
 			runStatusFrom(ctx).setConnection(connectionConnected)
@@ -259,7 +267,11 @@ func connect(ctx context.Context, state localState, egress *egressConfig, out io
 				sessionCtx, stopSession := context.WithCancel(context.WithoutCancel(beeSession(ctx)))
 				session := egress.start(sessionCtx, conn, out, state.Identity, response.Header.Get(beewire.EgressPublicKeyHeader))
 				stopLeaving := context.AfterFunc(ctx, func() {
-					leave(conn, beewire.CloseStopping)
+					code := beewire.CloseStopping
+					if status != nil {
+						code = status.leaveCode()
+					}
+					leave(conn, code)
 					stopSession()
 				})
 				live, end, moved = session.Context, session.Close, session.Moved

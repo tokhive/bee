@@ -100,6 +100,25 @@ export function ApiKeyRow({ apiKey: key, status }: { apiKey: ApiKey; status: Key
     }
   };
 
+  // After the Provider tops up, Hive takes the key back from this Bee, as the
+  // console's Retry does.
+  const reenable = async () => {
+    setBusy(k.reenabling);
+    setOpError(null);
+    try {
+      await shell.request("POST", `/v1/api-keys/${key.id}/resume`);
+      await reloadKeys();
+      toast(k.reenabled);
+    } catch (err) {
+      const { text, known, code } = describeError(err, explain, t);
+      const why = k.errors[code] ?? (known ? text : `${text}${t.card.unchanged}`);
+      setOpError({ text: t.card.failed(k.reenableFailed, why), retry: reenable });
+      setOpen(true);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const copyNumber = async () => {
     await shell.copy(fp);
     toast(k.copied(fp));
@@ -122,6 +141,12 @@ export function ApiKeyRow({ apiKey: key, status }: { apiKey: ApiKey; status: Key
     main = (
       <Button variant="secondary" size="sm" onClick={() => setPaused(true)}>
         {t.card.pause}
+      </Button>
+    );
+  } else if (id === "credit" && registered) {
+    main = (
+      <Button size="sm" onClick={reenable}>
+        {k.reenable}
       </Button>
     );
   } else if ((id === "invalid" || id === "unreadable") && own) {

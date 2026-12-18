@@ -111,6 +111,7 @@ type apiKeyManager interface {
 	replaceAPIKey(ctx context.Context, id, key string) (apiKeyView, error)
 	selectAPIKeyModels(ctx context.Context, kind string, models []string) error
 	pauseAPIKey(ctx context.Context, id string, paused bool) (beewire.OfficialAPISupply, error)
+	resumeAPIKey(ctx context.Context, id string) (beewire.OfficialAPISupply, error)
 	removeAPIKey(ctx context.Context, id string) error
 }
 
@@ -509,6 +510,26 @@ func (r *desktopRunner) pauseKey(ctx context.Context, view apiKeyView, paused bo
 		return supply, refuse(http.StatusBadGateway, "pause_unconfirmed", err.Error())
 	}
 	r.status.publish(controlEvent{Name: "api_keys", Data: map[string]string{"paused": view.ID}})
+	return supply, nil
+}
+
+// resumeAPIKey has Hive re-enable a key it stopped for an upstream refusal,
+// such as an empty vendor balance, after the Provider fixed it.
+func (r *desktopRunner) resumeAPIKey(ctx context.Context, id string) (beewire.OfficialAPISupply, error) {
+	view, err := r.keyFiles().find(id)
+	if err != nil {
+		return beewire.OfficialAPISupply{}, err
+	}
+	state, binding := r.status.device()
+	if binding != bindingPaired {
+		return beewire.OfficialAPISupply{}, refuse(http.StatusConflict, "not_paired", "this Bee is not paired with Hive")
+	}
+	supply, err := resumeKey(ctx, r.client, state, view)
+	if err != nil {
+		return supply, err
+	}
+	slog.Info("API key re-enabled", "module", "accounts", "platform", view.Kind, "fingerprint", view.KeyFingerprint[:12])
+	r.status.publish(controlEvent{Name: "api_keys", Data: map[string]string{"resumed": view.ID}})
 	return supply, nil
 }
 

@@ -30,7 +30,7 @@ func apiKeyCommand(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		fmt.Fprint(out, apiKeyUsage)
 		if len(args) == 0 {
-			return errors.New("bee api-key needs a subcommand: list, add, models or remove")
+			return errors.New("bee api-key needs a subcommand: list, add, models, resume or remove")
 		}
 		return nil
 	}
@@ -50,11 +50,13 @@ func apiKeyCommand(ctx context.Context, args []string, out io.Writer) error {
 	case "models":
 		flags.StringVar(&kind, "kind", "", "key kind: zhipu_api, zhipu_coding or openai_api")
 		flags.StringVar(&models, "models", "", "comma-separated model IDs to supply; without it, show the selection and the models the keys list")
+	case "resume":
+		flags.StringVar(&id, "id", "", "the key's id, as bee api-key list shows it")
 	case "remove":
 		flags.StringVar(&id, "id", "", "the key's id, as bee api-key list shows it")
 		flags.BoolVar(&yes, "yes", false, "remove without asking")
 	default:
-		return fmt.Errorf("unknown bee api-key subcommand %q; use list, add, models or remove", sub)
+		return fmt.Errorf("unknown bee api-key subcommand %q; use list, add, models, resume or remove", sub)
 	}
 	if err := flags.Parse(rest); err != nil {
 		return err
@@ -76,6 +78,8 @@ func apiKeyCommand(ctx context.Context, args []string, out io.Writer) error {
 		return addAPIKeyCommand(ctx, files, kind, name, keyFile, out)
 	case "models":
 		return apiKeyModelsCommand(files, kind, models, out)
+	case "resume":
+		return resumeAPIKeyCommand(ctx, files, id, out)
 	default:
 		return removeAPIKeyCommand(ctx, files, id, yes, out)
 	}
@@ -86,12 +90,15 @@ const apiKeyUsage = `bee api-key manages the official API keys this device suppl
   bee api-key list [--json]
   bee api-key add --kind KIND [--name NAME] [--key-file PATH]
   bee api-key models --kind KIND [--models ID,ID,...]
+  bee api-key resume --id ID
   bee api-key remove --id ID [--yes]
 
 KIND is zhipu_api (Zhipu pay-as-you-go key), zhipu_coding (Zhipu Coding
 Plan key) or openai_api. Zhipu takes one key of each kind; up to 16 OpenAI
 API keys share one model selection. add asks for the key without echoing
 it, or reads it from standard input or --key-file; it is never an argument.
+resume re-enables a key Hive stopped for the vendor's refusal, such as an
+empty balance, once it is fixed; a running Bee must be carrying the key.
 Each command takes --config PATH to use another device configuration.
 `
 
@@ -324,6 +331,35 @@ func removeAPIKeyCommand(ctx context.Context, files apiKeyFiles, id string, yes 
 		fmt.Fprintln(out, warning)
 	}
 	fmt.Fprintln(out, "Removed the key. Start Bee again to keep supplying the rest.")
+	return nil
+}
+
+// resumeAPIKeyCommand has Hive re-enable a key it stopped sending work for
+// an upstream refusal, such as the vendor's balance running out, after the
+// Provider fixed it. It changes no file, so it runs beside a running Bee,
+// which must be carrying the key.
+func resumeAPIKeyCommand(ctx context.Context, files apiKeyFiles, id string, out io.Writer) error {
+	if id == "" {
+		return errors.New("--id is required; bee api-key list shows each key's id")
+	}
+	view, err := files.find(id)
+	if err != nil {
+		return err
+	}
+	state, err := pairedState(files.configPath)
+	if err != nil {
+		return err
+	}
+	supply, err := resumeKey(ctx, httpClient(), state, view)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Hive re-enabled the %s key …%s (id %s).\n", apiKeyKindLabels[view.Kind].en, view.Last4, view.ID)
+	if supply.Ready {
+		fmt.Fprintln(out, "It is taking new work.")
+	} else if len(supply.Reasons) > 0 {
+		fmt.Fprintf(out, "It is not taking new work yet: %s.\n", strings.Join(supply.Reasons, ", "))
+	}
 	return nil
 }
 

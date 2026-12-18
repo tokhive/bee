@@ -2,6 +2,7 @@ package bee
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -288,6 +289,30 @@ func (f apiKeyFiles) discard(view apiKeyView) error {
 func releaseKey(ctx context.Context, client *http.Client, state localState, view apiKeyView) error {
 	platform := apiKeyPlatforms[view.Kind]
 	return callState(ctx, client, state, strings.TrimSuffix(platform.statusPath, "/status")+"/keys/"+view.KeyFingerprint, http.MethodDelete, nil, nil)
+}
+
+// resumeKey has Hive re-enable a key it stopped sending work for an upstream
+// refusal, such as the vendor's balance running out, once the Provider has
+// fixed it: what the console's Retry does. Hive takes it only from the Bee
+// that carries the key, so a Bee must be running with it.
+func resumeKey(ctx context.Context, client *http.Client, state localState, view apiKeyView) (beewire.OfficialAPISupply, error) {
+	var supply beewire.OfficialAPISupply
+	if view.KeyFingerprint == "" {
+		return supply, refuse(http.StatusConflict, "api_key_not_registered", "Hive does not hold this key yet; start Bee and try again once it is syncing")
+	}
+	platform := apiKeyPlatforms[view.Kind]
+	path := strings.TrimSuffix(platform.statusPath, "/status") + "/keys/" + view.KeyFingerprint + "/resume"
+	if err := callState(ctx, client, state, path, http.MethodPost, nil, &supply); err != nil {
+		if failure, ok := errors.AsType[*apiFailure](err); ok && failure.Status == http.StatusNotFound {
+			if failure.Code == "official_api_key_not_registered" {
+				return supply, refuse(http.StatusConflict, "api_key_not_registered", "this Bee is not carrying the key in Hive; start Bee with it and try again once it is syncing")
+			}
+			// A Hive from before a Bee could re-enable its keys.
+			return supply, refuse(http.StatusConflict, "api_key_resume_unsupported", "this Hive cannot re-enable a key from a Bee; use Retry in the TokHive console")
+		}
+		return supply, refuse(http.StatusBadGateway, "resume_unconfirmed", err.Error())
+	}
+	return supply, nil
 }
 
 // keySupplies fills in what Hive says of each key, asking a few at a time;

@@ -83,6 +83,15 @@ func newAppKeysHive(t *testing.T) *appKeysHive {
 			json.NewEncoder(w).Encode(beewire.OfficialAPISupply{Platform: platform, KeyFingerprint: input.KeyFingerprint, Reasons: []string{}, Models: []string{}, UnsoldModels: []string{}, DeniedModels: []string{}})
 		case r.Method == http.MethodGet && slug == "identity":
 			json.NewEncoder(w).Encode(beewire.Identity{ID: "dev_1", Name: "server"})
+		case r.Method == http.MethodPost && strings.HasPrefix(tail, "keys/") && strings.HasSuffix(tail, "/resume") && h.old:
+			http.NotFound(w, r)
+		case r.Method == http.MethodPost && strings.HasPrefix(tail, "keys/") && strings.HasSuffix(tail, "/resume") && h.unknown:
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte(`{"error":{"code":"official_api_key_not_registered","message":"no such key"}}`))
+		case r.Method == http.MethodPost && strings.HasPrefix(tail, "keys/") && strings.HasSuffix(tail, "/resume"):
+			print := strings.TrimSuffix(strings.TrimPrefix(tail, "keys/"), "/resume")
+			h.calls = append(h.calls, "RESUME "+platform+" "+print[:8])
+			json.NewEncoder(w).Encode(beewire.OfficialAPISupply{Platform: platform, KeyFingerprint: print, Ready: true, Reasons: []string{}, Models: []string{}, UnsoldModels: []string{}, DeniedModels: []string{}})
 		case r.Method == http.MethodDelete && strings.HasPrefix(tail, "keys/"):
 			h.calls = append(h.calls, "RELEASE "+platform+" "+strings.TrimPrefix(tail, "keys/")[:8])
 			json.NewEncoder(w).Encode(map[string]string{"status": "released"})
@@ -382,6 +391,9 @@ func TestControlAPIKeyRoutes(t *testing.T) {
 	if status, out := call("PUT", "/v1/api-keys/"+id+"/supply", `{"paused":true}`); status != 200 || out["platform"] != "zhipu_api" {
 		t.Fatalf("pause = %d %v", status, out)
 	}
+	if status, out := call("POST", "/v1/api-keys/"+id+"/resume", ""); status != 200 || out["ready"] != true {
+		t.Fatalf("resume: %d %v", status, out)
+	}
 	if status, _ := call("PUT", "/v1/api-keys/models", `{"kind":"zhipu_api","models":["glm-5.3"]}`); status != 200 {
 		t.Fatalf("models = %d", status)
 	}
@@ -637,5 +649,36 @@ func TestKeyStatusesAreAskedAFewAtATime(t *testing.T) {
 	}
 	if peak := hive.peak.Load(); peak < 2 || peak > 4 {
 		t.Fatalf("at most %d status requests at once, want 2 to 4", peak)
+	}
+}
+
+func TestResumeAnAPIKey(t *testing.T) {
+	r, hive := newKeysRunner(t)
+	ctx := context.Background()
+	added, err := r.addAPIKey(ctx, apiKeyRequest{Kind: "zhipu_api", Key: "good-empty-AAAA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	supply, err := r.resumeAPIKey(ctx, added.ID)
+	if err != nil || !supply.Ready {
+		t.Fatalf("resume: %+v %v", supply, err)
+	}
+	if calls := hive.recorded(); !slices.Contains(calls, "RESUME zhipu_api "+added.KeyFingerprint[:8]) {
+		t.Fatalf("calls = %v", calls)
+	}
+	hive.mu.Lock()
+	hive.unknown = true
+	hive.mu.Unlock()
+	if _, err := r.resumeAPIKey(ctx, added.ID); refusalCode(err) != "api_key_not_registered" {
+		t.Fatalf("a key this Bee does not carry: %v", err)
+	}
+	hive.mu.Lock()
+	hive.unknown, hive.old = false, true
+	hive.mu.Unlock()
+	if _, err := r.resumeAPIKey(ctx, added.ID); refusalCode(err) != "api_key_resume_unsupported" {
+		t.Fatalf("an older Hive: %v", err)
+	}
+	if _, err := r.resumeAPIKey(ctx, "nope"); err == nil {
+		t.Fatal("resumed a key that does not exist")
 	}
 }

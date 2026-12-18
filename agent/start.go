@@ -245,8 +245,8 @@ var officialReasonLabels = map[string]string{
 	beewire.ReasonAPIKeyNotRegistered: "key not registered yet; bee run registers it",
 	beewire.ReasonAPIKeyUnverified:    "the key's model listing has not been read; check the key and the connection to the vendor",
 	beewire.ReasonAPIKeyNoModels:      "none of the selected models is on the key's listing and sold by Hive",
-	beewire.ReasonAPIKeyInvalid:       "key rejected by the vendor; replace it, then use Retry after fixing account in the console",
-	beewire.ReasonAPIKeyOutOfCredit:   "out of credit; top up, then use Retry after fixing account in the console",
+	beewire.ReasonAPIKeyInvalid:       "key rejected by the vendor; replace it, or fix the account, then re-enable it: bee api-key resume --id ID",
+	beewire.ReasonAPIKeyOutOfCredit:   "out of credit; top up, then re-enable it: bee api-key resume --id ID (bee api-key list shows the id)",
 }
 
 // officialAPIStatus prints whether Hive sends work to an official key this

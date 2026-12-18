@@ -274,6 +274,25 @@ describe("API keys", () => {
     expect(shell.calls).toContainEqual({ method: "PATCH", path: "/v1/api-keys/acc_key1", body: { key: "sk-new-Nw77" } });
   });
 
+  it("a key out of credit is re-enabled from the app", async () => {
+    const shell = await show([{ ...company, supply: supply({ ready: false, reasons: ["api_key_out_of_credit"] }) }], (method, path) => {
+      if (method === "POST" && path.endsWith("/resume")) return supply({ reasons: [], ready: true });
+    });
+    const row = await screen.findByRole("article", { name: "公司账户 ·x7Qa" });
+    expect(within(row).getByText(/充值后点“重新启用”/)).toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "重新启用" }));
+    await waitFor(() => expect(shell.calls).toContainEqual({ method: "POST", path: "/v1/api-keys/acc_key1/resume", body: undefined }));
+  });
+
+  it("a Hive that cannot re-enable a key says where to retry", async () => {
+    await show([{ ...company, supply: supply({ ready: false, reasons: ["api_key_out_of_credit"] }) }], (method, path) => {
+      if (method === "POST" && path.endsWith("/resume")) refuse(409, "api_key_resume_unsupported");
+    });
+    const row = await screen.findByRole("article", { name: "公司账户 ·x7Qa" });
+    await userEvent.click(within(row).getByRole("button", { name: "重新启用" }));
+    expect(await within(row).findByRole("alert")).toHaveTextContent("重新启用失败：当前的 TokHive 还不支持从 Bee 重新启用 Key");
+  });
+
   it("a Bee without API keys in the app offers only subscriptions", async () => {
     await show("unsupported");
     const dialog = await openAdd();

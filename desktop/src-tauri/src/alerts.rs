@@ -170,8 +170,8 @@ fn key_message(key: &str, status: &str, zh: bool) -> (String, String) {
     let (title, body) = match (status, zh) {
         ("invalid", true) => ("Key 无效", "厂商拒绝了这把 Key，它可能已被删除或停用。打开 Bee，点“更换 Key”换一把可用的。"),
         ("invalid", false) => ("Key invalid", "The provider refused this key. It may have been deleted or disabled. Open Bee and use Replace key."),
-        ("credit", true) => ("余额不足", "厂商账户余额不足，这把 Key 暂时不接单。充值后，在 TokHive 控制台的设备页对它点“重试”。"),
-        ("credit", false) => ("Out of credit", "The provider account is out of credit, so the key takes no work. Top up, then use Retry for it on the device page of the TokHive console."),
+        ("credit", true) => ("余额不足", "厂商账户余额不足，这把 Key 暂时不接单。充值后打开 Bee，点“重新启用”。"),
+        ("credit", false) => ("Out of credit", "The provider account is out of credit, so the key takes no work. Top up, then open Bee and choose Re-enable."),
         ("nomodels", true) => ("无可售模型", "这把 Key 能用的模型里，没有 TokHive 在售、而且已选择共享的。打开 Bee 选择模型。"),
         ("nomodels", false) => ("No models to sell", "None of the models the key reaches is both sold by TokHive and selected for sharing. Open Bee to choose models."),
         ("banned", true) => ("已停用", "TokHive 停用了这把 Key 的共享。联系 TokHive 客服，并提供 Key 编号。"),

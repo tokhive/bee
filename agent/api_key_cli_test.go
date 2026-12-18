@@ -440,3 +440,19 @@ func TestMenuAPIKeysListThenAct(t *testing.T) {
 		t.Fatalf("views = %+v", views)
 	}
 }
+
+func TestAPIKeyCommandResumesAKey(t *testing.T) {
+	config, hive := apiKeyCLIFixture(t)
+	apiKeyRun(t, "good-zhipu-AAAA\n", "add", "--config", config, "--kind", "zhipu_api")
+	views, _ := cliKeyFiles(config).views()
+	if _, err := apiKeyRun(t, "", "resume", "--config", config); err == nil {
+		t.Fatal("resume without an id")
+	}
+	out, err := apiKeyRun(t, "", "resume", "--config", config, "--id", views[0].ID)
+	if err != nil || !strings.Contains(out, "Hive re-enabled") || !strings.Contains(out, "taking new work") {
+		t.Fatalf("resume: %s %v", out, err)
+	}
+	if calls := hive.recorded(); !slices.Equal(calls, []string{"RESUME zhipu_api " + views[0].KeyFingerprint[:8]}) {
+		t.Fatalf("Hive calls = %v", calls)
+	}
+}

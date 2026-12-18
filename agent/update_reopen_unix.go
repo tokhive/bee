@@ -9,7 +9,7 @@ import (
 )
 
 // reopenMenu replaces this process with the program just installed, opening
-// its menu in the same language. Paths chosen in Advanced options are not
+// its menu in the same language. Paths chosen in Settings are not
 // carried over.
 func reopenMenu(file, lang string) error {
 	return syscall.Exec(file, []string{file}, withLanguage(os.Environ(), lang))

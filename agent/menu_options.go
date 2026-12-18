@@ -7,12 +7,15 @@ import (
 	"strings"
 )
 
-// These targets belong only to this menu session. Selecting a target never
-// rewrites a service or changes environment variables used by other commands.
+// Settings: the menu's language, the files this menu session works with and
+// how accounts are detected. The paths belong only to this menu session:
+// choosing one never rewrites a service or changes environment variables used
+// by other commands.
 func (m *managementMenu) options() error {
-	return m.loop(m.text("Advanced options", "高级选项"), []menuAction{
-		{"Device configuration", "选择设备配置", m.selectConfig},
-		{"Supply configuration (setup / run / doctor)", "选择供给配置（配置账号 / 直接运行 / 诊断）", m.selectEgress},
+	return m.loopWith(m.text("Settings", "设置"), m.configurationPaths, []menuAction{
+		{"Language / 语言", "语言 / Language", m.language},
+		{"Device configuration file", "设备配置文件", m.selectConfig},
+		{"Supply configuration file (account setup / run in this terminal / diagnostics)", "供给配置文件（选择账号 / 本终端运行 / 诊断）", m.selectEgress},
 		{"Restore default paths", "恢复默认路径", func() error {
 			m.configPath = defaultConfigPath()
 			m.egressPath = defaultEgressPath(m.configPath)
@@ -20,8 +23,7 @@ func (m *managementMenu) options() error {
 			m.refreshServiceTarget()
 			return m.back()
 		}},
-		{"Run existing configuration in foreground", "按现有配置前台运行", m.foreground},
-		{"Language / 语言", "语言 / Language", m.language},
+		{"Account detection options", "账号检测选项", func() error { return m.setupOptions(false) }},
 	})
 }
 

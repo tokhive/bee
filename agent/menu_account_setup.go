@@ -7,8 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/tokhive/bee/beewire"
 )
 
 func (m *managementMenu) configureAccounts() error {
@@ -31,19 +29,11 @@ func (m *managementMenu) configureAccountsWithNext(offerNext bool) error {
 			return failCause("BEE-CONFIG-PROXY", e)
 		}
 	}
-	home := m.setup.codexHome
-	if home == "" && existing != nil && existing.Codex != nil {
-		home = existing.Codex.Home
-	}
 	detected := []detectedAccount{}
-	if m.setup.platform == "" || m.setup.platform == "openai" {
-		detected = append(detected, detectCodexWithUI(m.ctx, home, m.ui))
-	}
-	if m.setup.platform == "" || m.setup.platform == "claude" {
-		detected = append(detected, detectClaudeWithUI(m.ctx, m.setup.claudeDir, existing, m.ui))
-	}
-	if m.setup.platform == "" || m.setup.platform == beewire.GooglePlatform {
-		detected = append(detected, detectAntigravity(filepath.Dir(m.configPath), m.ui))
+	for _, p := range supplyPlatforms {
+		if m.setup.platform == "" || m.setup.platform == p {
+			detected = append(detected, m.detectAccount(p, existing))
+		}
 	}
 	chosen := []detectedAccount{}
 	names := []string{}
@@ -146,15 +136,41 @@ func (m *managementMenu) configureAccountsWithNext(offerNext bool) error {
 		// The start that asked for this selection follows at once.
 		return nil
 	}
+	return m.applySupplyChange()
+}
+
+// detectAccount looks for platform p's official sign-in on this machine, as
+// the account detection options say.
+func (m *managementMenu) detectAccount(p string, existing *egressConfig) detectedAccount {
+	switch p {
+	case "openai":
+		home := m.setup.codexHome
+		if home == "" && existing != nil && existing.Codex != nil {
+			home = existing.Codex.Home
+		}
+		return detectCodexWithUI(m.ctx, home, m.ui)
+	case "claude":
+		return detectClaudeWithUI(m.ctx, m.setup.claudeDir, existing, m.ui)
+	}
+	return detectAntigravity(filepath.Dir(m.configPath), m.ui)
+}
+
+// applySupplyChange restarts the background service so it loads a changed
+// supply file, or says when Bee loads it.
+func (m *managementMenu) applySupplyChange() error {
 	state, serviceErr := m.serviceState()
 	if serviceErr == nil && state.ActiveState == "active" {
+		if !fileExists(m.egressPath) {
+			m.note("Nothing is left to supply; the background service keeps what it loaded until it stops.", "已经没有可供给的内容；后台服务在停止前仍按已加载的配置运行。")
+			return nil
+		}
 		m.note("The running process has not loaded this change yet.", "当前运行进程尚未加载此变更。")
-		if e = m.serviceAction("restart"); e != nil {
+		if e := m.serviceAction("restart"); e != nil {
 			return fmt.Errorf("configuration saved, application to the running process unconfirmed: %w", e)
 		}
-	} else {
-		m.note("Apply on the next start. Restart any foreground or custom Bee process to apply it.", "下次启动时应用。前台或自定义服务需自行重启以加载变更。")
+		return nil
 	}
+	m.note("Apply on the next start. Restart any foreground or custom Bee process to apply it.", "下次启动时应用。前台或自定义服务需自行重启以加载变更。")
 	return nil
 }
 func configurationSnapshot(path string) ([]byte, error) {

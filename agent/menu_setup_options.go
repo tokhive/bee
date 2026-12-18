@@ -25,16 +25,7 @@ func (m *managementMenu) accountSetup(offerNext bool) error {
 			m.clearScreen()
 		}
 		m.page(title)
-		platform := platformName(m.setup.platform)
-		if platform == "" {
-			platform = m.text("All platforms", "全部平台")
-		}
-		m.fields(append(m.configurationPathRows(),
-			[3]string{"Platforms", "检测平台", platform},
-			[3]string{"Codex directory", "Codex 目录", m.setup.codexHome},
-			[3]string{"Claude directory", "Claude 目录", m.optionalValue(m.setup.claudeDir)},
-			[3]string{"Proxy selection", "代理选项", m.optionalValue(m.setup.proxy)},
-		)...)
+		m.fields(append(m.configurationPathRows(), m.setupRows()...)...)
 		n, err := m.pick(m.text("Select [0–3]: ", "请选择 [0–3]："), []string{
 			m.text("Choose accounts individually", "逐个选择账号"),
 			m.text("Select all usable accounts", "选择全部可用账号"),
@@ -47,7 +38,7 @@ func (m *managementMenu) accountSetup(offerNext bool) error {
 		case 0:
 			return m.back()
 		case 3:
-			if err = m.setupOptions(); err != nil {
+			if err = m.setupOptions(!m.setupTargetFixed); err != nil {
 				return err
 			}
 		default:
@@ -57,7 +48,25 @@ func (m *managementMenu) accountSetup(offerNext bool) error {
 	}
 }
 
-func (m *managementMenu) setupOptions() error {
+// setupOptions are how accounts are detected and saved: the official
+// clients' directories, the proxy and, for the full detection, which
+// platforms it looks at. supplyFile offers the supply file too, which
+// Settings has beside it already.
+// setupRows are the account detection options as they stand.
+func (m *managementMenu) setupRows() [][3]string {
+	platform := platformName(m.setup.platform)
+	if platform == "" {
+		platform = m.text("All platforms", "全部平台")
+	}
+	return [][3]string{
+		{"Platforms", "检测平台", platform},
+		{"Codex directory", "Codex 目录", m.setup.codexHome},
+		{"Claude directory", "Claude 目录", m.optionalValue(m.setup.claudeDir)},
+		{"Proxy selection", "代理选项", m.optionalValue(m.setup.proxy)},
+	}
+}
+
+func (m *managementMenu) setupOptions(supplyFile bool) error {
 	actions := []menuAction{
 		{"Supply file", "供给配置文件", m.selectEgress},
 		{"Platforms to detect", "检测的平台", func() error {
@@ -110,10 +119,10 @@ func (m *managementMenu) setupOptions() error {
 			return m.back()
 		}},
 	}
-	if m.setupTargetFixed {
+	if !supplyFile {
 		actions = actions[1:]
 	}
-	return m.loop(m.text("Account configuration options", "账号配置选项"), actions)
+	return m.loopWith(m.text("Account detection options", "账号检测选项"), func() { m.fields(m.setupRows()...) }, actions)
 }
 
 func (m *managementMenu) optionalValue(value *string) string {

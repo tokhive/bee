@@ -41,7 +41,7 @@ var menuProblemsZH = map[string]problem{
 	"BEE-OAUTH-ACCOUNT":              {"授权的账号不能用于共享", "请用订阅了 ChatGPT 或 Claude 的账号授权；详情说明了缺少什么。"},
 	"BEE-OAUTH-UPSTREAM":             {"连不上 OpenAI 或 Anthropic，授权没能完成", "检查网络、HTTPS_PROXY 或供给配置中的 connect_proxy，然后重新授权。"},
 	"BEE-OAUTH-STORE":                {"授权成功但没能保存", "确认设备配置所在目录属于运行 Bee 的用户，且其中的 accounts 目录不是链接，然后重新授权。"},
-	"BEE-CONFIG-NOT-FOUND":           {"尚未找到供给配置文件", "选择「供给账号 → 选择供给账号」。"},
+	"BEE-CONFIG-NOT-FOUND":           {"尚未找到供给配置文件", "进入「供给账号」，选择平台后「开始供给」，或添加 API Key。"},
 	"BEE-CONFIG-NOT-REGULAR":         {"供给配置不是普通文件", "使用文件本身的路径，不能使用目录或符号链接。"},
 	"BEE-CONFIG-PERMISSIONS":         {"其他用户可以读取或修改供给配置", "对下方文件运行 chmod 600，仅允许运行 Bee 的用户访问。"},
 	"BEE-CONFIG-UNREADABLE":          {"无法读取供给配置", "检查文件所有者和读取权限。"},
@@ -63,7 +63,7 @@ var menuProblemsZH = map[string]problem{
 	"BEE-CONFIG-CAPABILITIES-URL":    {"capabilities.local_url 不是本地 HTTP 地址", "移除 local_url，该选项仅用于本地测试。"},
 	"BEE-CONFIG-CLAUDE-STORE":        {"claude.store 配置值无效", "macOS 使用 keychain，Linux 使用 file，或重新选择供给账号。"},
 	"BEE-SETUP-MANUAL":               {"现有供给配置包含菜单无法管理的设置", "手动修改配置，或通过 bee setup --egress-config 在其他位置创建配置。"},
-	"BEE-SETUP-NEEDED":               {"尚未配置供给账号", "选择「供给账号 → 选择供给账号」，保存后重启 Bee。"},
+	"BEE-SETUP-NEEDED":               {"尚未配置供给账号", "进入「供给账号」，选择平台后「开始供给」，然后重启 Bee。"},
 }
 
 func (m *managementMenu) catalogProblem(code string) (problem, bool) {

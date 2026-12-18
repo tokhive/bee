@@ -253,6 +253,13 @@ func (m *managementMenu) loop(title string, actions []menuAction) error {
 // loopWith is loop with a header drawn above the actions each time the menu
 // is drawn, so what it shows is never older than the menu itself.
 func (m *managementMenu) loopWith(title string, header func(), actions []menuAction) error {
+	return m.loopBuilt(title, header, func() []menuAction { return actions })
+}
+
+// loopBuilt is loopWith with the actions built each time the menu is drawn,
+// for a menu whose items say how things stand or change with them.
+func (m *managementMenu) loopBuilt(title string, header func(), build func() []menuAction) error {
+	var actions []menuAction
 	m.navigation++
 	m.depth++
 	defer func() { m.depth-- }()
@@ -271,6 +278,9 @@ func (m *managementMenu) loopWith(title string, header func(), actions []menuAct
 			return e
 		}
 		if draw {
+			actions = build()
+			// A menu that lost items keeps the highlight on one it has.
+			cursor = min(cursor, len(actions))
 			m.clearScreen()
 			m.drawMenu(title, header, actions)
 			if m.keys {
@@ -464,7 +474,7 @@ func runManagement(ctx context.Context, out io.Writer) error {
 		{"Supplied accounts", "供给账号", m.accounts},
 		{"Background service", "后台服务", m.services},
 		{"Logs and diagnostics", "日志与诊断", m.logsAndDoctor},
-		{"Advanced options", "高级选项", m.options},
+		{"Settings", "设置", m.options},
 		{"Help and version", "帮助与版本", m.help},
 	})
 	if errors.Is(e, io.EOF) || errors.Is(e, errMenuQuit) {

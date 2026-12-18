@@ -138,7 +138,7 @@ func TestMenuAccountsArePlatformFirst(t *testing.T) {
 	if e := m.accounts(); e != nil {
 		t.Fatal(e)
 	}
-	for _, want := range []string{"1  OpenAI (Codex)", "3  Google (Antigravity)", "当前供给  尚未选择", "Bee › 供给账号 › Claude Code", "官方账号身份", "暂停 / 恢复接单"} {
+	for _, want := range []string{"1  OpenAI (Codex)            未供给", "3  Google (Antigravity)", "API Key（智谱 / OpenAI）  未添加", "Bee › 供给账号 › Claude Code", "供给状态  未供给", "开始供给（检测本机登录）", "官方账号身份"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("missing %q\n%s", want, out)
 		}
@@ -148,10 +148,22 @@ func TestMenuAccountsArePlatformFirst(t *testing.T) {
 	}
 }
 
+// In a terminal each line starts with its mark.
+func TestMenuHomeSummaryMarksEachLine(t *testing.T) {
+	m, out := menuFixture(t, "")
+	m.ui.terminal = true
+	m.homeSummary()
+	for _, want := range []string{"  ! 未配对    请选择「设备配对」", "  ! 供给账号  尚未选择"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q\n%s", want, out)
+		}
+	}
+}
+
 func TestMenuHomeSummaryIsLocal(t *testing.T) {
 	m, out := menuFixture(t, "")
 	m.homeSummary()
-	for _, want := range []string{"设备配对  未配对", "后台服务  本机无后台服务", "供给账号  尚未选择"} {
+	for _, want := range []string{"  未配对    请选择「设备配对」", "  未运行    「启动 Bee」将在本终端运行", "  供给账号  尚未选择"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("missing %q\n%s", want, out)
 		}

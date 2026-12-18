@@ -3,48 +3,226 @@ package bee
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/tokhive/bee/beewire"
 )
 
-// accounts lists each platform once; everything about a platform is on its
-// own page, so no action asks which platform it is for.
+// accounts lists each platform once, with whether this machine supplies it;
+// everything about a platform, starting and stopping its supply included, is
+// on its own page, so no action asks which platform it is for.
 func (m *managementMenu) accounts() error {
-	actions := []menuAction{}
-	for _, p := range supplyPlatforms {
-		actions = append(actions, menuAction{platformName(p), platformName(p), func() error { return m.platformMenu(p) }})
-	}
-	actions = append(actions,
-		menuAction{"Select supplied accounts", "选择供给账号", func() error {
-			// A page of its own, like the platform pages beside it.
-			m.clearScreen()
-			return m.accountSetup(true)
-		}},
-		menuAction{"API keys (Zhipu / OpenAI)", "API Key（智谱 / OpenAI）", m.apiKeys},
-	)
-	return m.loopWith(m.text("Supplied accounts", "供给账号"), func() {
-		m.field("Supplied now", "当前供给", m.supplySummaryAt(m.egressPath))
-	}, actions)
+	return m.loopBuilt(m.text("Supplied accounts", "供给账号"), nil, func() []menuAction {
+		cfg, err := readEgressIfPresent(m.ctx, m.egressPath)
+		var names, states []string
+		for _, p := range supplyPlatforms {
+			names = append(names, platformName(p))
+			states = append(states, m.supplyState(cfg, err, p))
+		}
+		names = append(names, m.text("API keys (Zhipu / OpenAI)", "API Key（智谱 / OpenAI）"))
+		states = append(states, m.keyCount())
+		widest := 0
+		for _, name := range names {
+			widest = max(widest, displayWidth(name))
+		}
+		var actions []menuAction
+		for i, name := range names {
+			label := name + strings.Repeat(" ", widest-displayWidth(name)) + "  " + states[i]
+			run := m.apiKeys
+			if i < len(supplyPlatforms) {
+				p := supplyPlatforms[i]
+				run = func() error { return m.platformMenu(p) }
+			}
+			actions = append(actions, menuAction{label, label, run})
+		}
+		return actions
+	})
 }
 
-func (m *managementMenu) platformMenu(p string) error {
-	actions := []menuAction{
-		{"Account and supply status · online", "账号与接单状态 · 联网查询", func() error { return m.platformStatus(p) }},
-		{"Pause or resume new work · online", "暂停 / 恢复接单 · 联网查询", func() error { return m.toggleSupply(p) }},
-		{"Confirm account change · online", "确认账号变更 · 联网查询", func() error { return m.confirmAccount(p) }},
+// supplyState is a word for whether the supply file supplies platform p.
+func (m *managementMenu) supplyState(cfg *egressConfig, err error, p string) string {
+	switch {
+	case err != nil:
+		return m.styled("31", m.text("supply file invalid", "供给配置有误"))
+	case cfg != nil && cfg.configures(platformField(p)):
+		return m.styled("32", m.text("supplied", "供给中"))
 	}
+	return m.styled("90", m.text("not supplied", "未供给"))
+}
+
+// keyCount says how many API keys there are.
+func (m *managementMenu) keyCount() string {
+	views, err := m.keyFiles().views()
+	switch {
+	case err != nil:
+		return m.styled("31", m.text("unreadable", "无法读取"))
+	case len(views) == 0:
+		return m.styled("90", m.text("none added", "未添加"))
+	case len(views) == 1:
+		return m.styled("32", m.text("1 key", "1 个 Key"))
+	}
+	return m.styled("32", fmt.Sprintf(m.text("%d keys", "%d 个 Key"), len(views)))
+}
+
+// platformField is the egress file's field for platform p's account.
+func platformField(p string) string {
+	return map[string]string{"openai": "codex", "claude": "claude", beewire.GooglePlatform: "antigravity"}[p]
+}
+
+// supplies reports whether the supply file supplies platform p.
+func (m *managementMenu) supplies(p string) (bool, error) {
+	cfg, err := readEgressIfPresent(m.ctx, m.egressPath)
+	if err != nil || cfg == nil {
+		return false, err
+	}
+	return cfg.configures(platformField(p)), nil
+}
+
+// platformMenu is one platform's page. Until this machine supplies it, the
+// page offers to start, beside the sign-in checks that help with that; once
+// it does, what Hive says of it, pausing it and stopping its supply.
+func (m *managementMenu) platformMenu(p string) error {
+	var checks []menuAction
 	switch p {
 	case "openai":
-		actions = append(actions, m.codexCheckActions()...)
+		checks = m.codexCheckActions()
 	case "claude":
-		actions = append(actions, m.claudeCheckActions()...)
+		checks = m.claudeCheckActions()
 	case beewire.GooglePlatform:
-		actions = append(actions, m.antigravityActions()...)
+		checks = m.antigravityActions()
 	}
-	return m.loop(platformName(p), actions)
+	supplied, problem := false, error(nil)
+	return m.loopBuilt(platformName(p), func() {
+		if problem != nil {
+			// The checks below still work; the error says what to fix.
+			m.reportError(problem)
+			return
+		}
+		state := m.styled("90", m.text("Not supplied", "未供给"))
+		if supplied {
+			state = m.styled("32", m.text("Supplied", "供给中"))
+		}
+		m.field("Supply", "供给状态", state)
+	}, func() []menuAction {
+		supplied, problem = m.supplies(p)
+		if !supplied {
+			return append([]menuAction{{"Start supplying (detects the sign-in here)", "开始供给（检测本机登录）", func() error { return m.startSupplying(p) }}}, checks...)
+		}
+		actions := []menuAction{
+			{"Account and supply status · online", "账号与接单状态 · 联网查询", func() error { return m.platformStatus(p) }},
+			{"Pause or resume new work · online", "暂停 / 恢复接单 · 联网查询", func() error { return m.toggleSupply(p) }},
+			{"Confirm account change · online", "确认账号变更 · 联网查询", func() error { return m.confirmAccount(p) }},
+		}
+		actions = append(actions, checks...)
+		return append(actions, menuAction{"Stop supplying from this machine", "停止供给（从本机移除）", func() error { return m.stopSupplying(p) }})
+	})
 }
+
+// startSupplying adds platform p's sign-in on this machine to the supply
+// file, leaving the other platforms and the API keys as they are.
+func (m *managementMenu) startSupplying(p string) error {
+	m.page(m.text("Start supplying", "开始供给"))
+	existing, err := existingEgress(m.ctx, m.egressPath)
+	if err != nil {
+		return err
+	}
+	if m.setup.proxy != nil && *m.setup.proxy != "" {
+		if _, err = localConnectProxy(*m.setup.proxy); err != nil {
+			return failCause("BEE-CONFIG-PROXY", err)
+		}
+	}
+	found := m.detectAccount(p, existing)
+	if found.problem != nil {
+		return found.problem
+	}
+	m.ui.status(m.out, "✓", "32", "Official sign-in detected", "已检测到官方登录")
+	m.note(found.summary, found.summary)
+	rows := [][3]string{{"Supply file", "供给配置", shownPath(m.egressPath)}}
+	if m.setup.proxy != nil {
+		proxy := *m.setup.proxy
+		if proxy == "" {
+			proxy = m.text("None", "不使用")
+		}
+		rows = append(rows, [3]string{"HTTP CONNECT proxy after saving", "保存后的 HTTP CONNECT 代理", proxy})
+	}
+	m.fields(rows...)
+	ok, err := m.confirm(fmt.Sprintf(m.text("Supply this %s account from this machine?", "从本机供给这个 %s 账号？"), platformName(p)))
+	if err != nil || !ok {
+		return err
+	}
+	if err = addEgressSource(m.ctx, m.egressPath, p, accountSetting(found)); err != nil {
+		return fmt.Errorf("save supply configuration %s: %w", m.egressPath, err)
+	}
+	if m.setup.proxy != nil {
+		if err = m.saveProxy(*m.setup.proxy); err != nil {
+			return err
+		}
+	}
+	if _, err = readEgress(m.ctx, m.egressPath); err != nil {
+		return err
+	}
+	m.ui.status(m.out, "✓", "32", "Supplying "+platformName(p)+" · "+shownPath(m.egressPath), "已开始供给 "+platformName(p)+" · "+shownPath(m.egressPath))
+	if err = m.applySupplyChange(); err != nil {
+		return err
+	}
+	return m.back()
+}
+
+// accountSetting is what the supply file keeps for a detected account, as
+// the full account selection writes it.
+func accountSetting(found detectedAccount) any {
+	switch {
+	case found.codex != nil:
+		return &codexSource{Home: found.codex.Home, Store: found.codex.Store}
+	case found.claude != nil:
+		return &claudeSetting{Store: found.claude.Store, ConfigDir: found.claude.ConfigDir, Refresh: found.claude.Refresh, Capabilities: true}
+	}
+	return &antigravitySetting{Capabilities: true}
+}
+
+// saveProxy writes the HTTP CONNECT proxy chosen in the account detection
+// options into the supply file; empty removes it.
+func (m *managementMenu) saveProxy(proxy string) error {
+	encoded, err := json.Marshal(proxy)
+	if err != nil {
+		return err
+	}
+	return editEgress(m.ctx, m.egressPath, func(fields map[string]json.RawMessage, targets []string) []string {
+		if proxy == "" {
+			delete(fields, "connect_proxy")
+		} else {
+			fields["connect_proxy"] = encoded
+		}
+		return targets
+	})
+}
+
+// stopSupplying removes platform p from the supply file. Hive keeps the
+// account registered to this Provider; bee remove-account releases it.
+func (m *managementMenu) stopSupplying(p string) error {
+	m.page(m.text("Stop supplying", "停止供给"))
+	summary := fmt.Sprintf(m.text("Stop supplying %s from this machine? Its sign-in stays where it is, and Start supplying adds it again.", "停止从本机供给 %s？官方登录保持不变，之后可用「开始供给」重新加入。"), platformName(p))
+	summary += "\n" + m.text("Hive keeps the account registered to you; to release it for another Provider, run bee remove-account.", "Hive 仍会把这个账号记在你名下；要释放给其他 Provider 使用，请运行 bee remove-account。")
+	ok, err := m.confirm(summary)
+	if err != nil || !ok {
+		return err
+	}
+	if err = removeEgressSource(m.ctx, m.egressPath, p); err != nil {
+		return err
+	}
+	m.ui.status(m.out, "✓", "32", "Stopped supplying "+platformName(p)+".", "已停止供给 "+platformName(p)+"。")
+	if !fileExists(m.egressPath) {
+		m.note("It was the last thing the supply file held, so the file was removed.", "这是供给配置里的最后一项，供给配置文件已删除。")
+	}
+	if err = m.applySupplyChange(); err != nil {
+		return err
+	}
+	return m.back()
+}
+
 func (m *managementMenu) printAccount(a beewire.PlatformAccount) {
 	m.fields(m.accountRows(a)...)
 }

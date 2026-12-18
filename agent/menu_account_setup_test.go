@@ -130,3 +130,55 @@ func TestMenuGuidedAccountSelectionDoesNotOfferItsOwnRestart(t *testing.T) {
 		}
 	}
 }
+
+// A platform is supplied from its own page and stopped there, leaving the
+// rest of the supply file as it is.
+func TestMenuStartsAndStopsSupplyingOnePlatform(t *testing.T) {
+	t.Setenv("CODEX_HOME", codexHome(t, time.Now().Add(time.Hour)))
+	m, out := menuFixture(t, "1\n")
+	if e := os.WriteFile(m.egressPath, []byte(`{"targets":["api.anthropic.com:443"],"claude":{"store":"file","capabilities":true}}`), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e := m.startSupplying("openai"); e != nil {
+		t.Fatal(e, out)
+	}
+	cfg := writtenEgress(t, m.egressPath)
+	if cfg["codex"] == nil || cfg["claude"] == nil {
+		t.Fatal(cfg)
+	}
+	if !strings.Contains(out.String(), "已开始供给 OpenAI (Codex)") || strings.Contains(out.String(), "synthetic-refresh-secret") {
+		t.Fatal(out.String())
+	}
+	m.in.Reset(strings.NewReader("1\n"))
+	out.Reset()
+	if e := m.stopSupplying("claude"); e != nil {
+		t.Fatal(e, out)
+	}
+	cfg = writtenEgress(t, m.egressPath)
+	if cfg["codex"] == nil || cfg["claude"] != nil {
+		t.Fatal(cfg)
+	}
+	if !strings.Contains(out.String(), "已停止供给 Claude Code") || !strings.Contains(out.String(), "bee remove-account") {
+		t.Fatal(out.String())
+	}
+	// Cancelling changes nothing.
+	m.in.Reset(strings.NewReader("0\n"))
+	if e := m.stopSupplying("openai"); e != nil {
+		t.Fatal(e)
+	}
+	if writtenEgress(t, m.egressPath)["codex"] == nil {
+		t.Fatal("cancel removed the platform")
+	}
+}
+
+// A platform whose sign-in is missing is not added.
+func TestMenuStartSupplyingNeedsTheSignIn(t *testing.T) {
+	t.Setenv("CODEX_HOME", t.TempDir())
+	m, _ := menuFixture(t, "1\n")
+	if e := m.startSupplying("openai"); e == nil {
+		t.Fatal("supplied without a sign-in")
+	}
+	if _, e := os.Stat(m.egressPath); !os.IsNotExist(e) {
+		t.Fatal(e)
+	}
+}

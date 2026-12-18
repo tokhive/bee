@@ -315,8 +315,8 @@ func (c *drainController) syncOnce(ctx context.Context) {
 		slog.Debug("Hive does not accept drain reports; continuing locally", "module", "drain", "status", failure.Status)
 	case ctx.Err() != nil:
 	case errors.As(err, &failure) && (failure.Status == http.StatusConflict || failure.Status == http.StatusUnauthorized || failure.Status == http.StatusForbidden):
-		// The connection is not registered (yet or any more): the next
-		// handshake carries the state, so retrying the HTTP call is useless.
+		// The connection is not registered (yet or any more): a later tick
+		// retries, and the next handshake also carries the state.
 		slog.Debug("drain state not reported on this connection", "module", "drain", "error", err.Error())
 	default:
 		slog.Warn("drain state not reported to Hive; retrying", "module", "drain", "error", err.Error())

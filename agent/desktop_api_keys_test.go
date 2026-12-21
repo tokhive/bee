@@ -43,6 +43,11 @@ func (h *appKeysHive) recorded() []string {
 func newAppKeysHive(t *testing.T) *appKeysHive {
 	h := &appKeysHive{paused: map[string]bool{}}
 	h.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/public/models" {
+			// The public price list Bee checks a Vertex AI key with.
+			w.Write([]byte(`{"models":[{"id":"gemini-4-neon","platform":"google","kind":"text"},{"id":"gemini-4-argon","platform":"google","kind":"text"},{"id":"gemini-4-gone","platform":"google","kind":"text"},{"id":"imagen-9","platform":"google","kind":"image"},{"id":"gpt-6","platform":"openai","kind":"text"}]}`))
+			return
+		}
 		rest, ok := strings.CutPrefix(r.URL.Path, "/api/bee/")
 		if !ok {
 			http.NotFound(w, r)
@@ -108,11 +113,37 @@ func newAppKeysHive(t *testing.T) *appKeysHive {
 func newKeyListing(t *testing.T) string {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		google := r.Header.Get("X-Goog-Api-Key")
+		if anthropic := r.Header.Get("X-Api-Key"); anthropic != "" {
+			key = anthropic
+		} else if google != "" {
+			key = google
+		}
 		if !strings.HasPrefix(key, "good") {
 			http.Error(w, `{"error":{"message":"invalid key"}}`, http.StatusUnauthorized)
 			return
 		}
+		// Vertex AI counts a selected model's tokens in a project; Gemini
+		// lists models as models/<id>; Anthropic answers with its own header.
+		if rest, ok := strings.CutPrefix(r.URL.Path, "/v1/projects/"); ok {
+			project, _, _ := strings.Cut(rest, "/")
+			if project != "good-project-1" {
+				http.Error(w, `{"error":{"status":"PERMISSION_DENIED"}}`, http.StatusForbidden)
+			} else if strings.HasSuffix(r.URL.Path, "/gemini-4-gone:countTokens") {
+				http.NotFound(w, r)
+			} else {
+				w.Write([]byte(`{"totalTokens":1}`))
+			}
+			return
+		}
+		if r.URL.Path == "/v1beta/models" {
+			w.Write([]byte(`{"models":[{"name":"models/gemini-4-neon"},{"name":"models/gemini-4-argon"}]}`))
+			return
+		}
 		models := []string{"gpt-6", "gpt-6-mini"}
+		if r.Header.Get("X-Api-Key") != "" {
+			models = []string{"claude-opus-5-5", "claude-sonnet-5-5"}
+		}
 		if r.URL.Path == "/api/paas/v4/models" {
 			models = []string{"glm-5.4", "glm-5.3"}
 		} else if strings.Contains(key, "more") {

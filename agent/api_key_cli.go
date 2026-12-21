@@ -17,8 +17,9 @@ import (
 )
 
 // apiKeyCommand is bee api-key: it lists, adds, reselects the models of and
-// removes the official API keys this device supplies (Zhipu's two kinds and
-// OpenAI API keys), as the desktop app does, in the same files. A key is
+// removes the official API keys this device supplies (OpenAI, Claude, Gemini
+// and Vertex AI API keys, and Zhipu's two kinds), in the files the desktop
+// app uses. A key is
 // never taken as a command-line argument: it is typed without echo, piped
 // in, or read from a file.
 //
@@ -38,17 +39,19 @@ func apiKeyCommand(ctx context.Context, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("bee api-key "+sub, flag.ContinueOnError)
 	flags.SetOutput(out)
 	configPath := flags.String("config", "", "device configuration file")
-	var kind, name, keyFile, models, id string
+	var kind, name, keyFile, models, project, id string
 	var asJSON, yes bool
 	switch sub {
 	case "list":
 		flags.BoolVar(&asJSON, "json", false, "print the keys as JSON")
 	case "add":
-		flags.StringVar(&kind, "kind", "", "key kind: zhipu_api (Zhipu pay-as-you-go), zhipu_coding (Zhipu Coding Plan) or openai_api")
+		flags.StringVar(&kind, "kind", "", "key kind: "+kindChoices(apiKeyKinds))
 		flags.StringVar(&name, "name", "", "a name to tell the key apart, at most 40 characters")
 		flags.StringVar(&keyFile, "key-file", "", "read the key from this file instead of the terminal or standard input")
+		flags.StringVar(&project, "project", "", "vertex_api only: the ID of the Google Cloud project the key belongs to")
+		flags.StringVar(&models, "models", "", "vertex_api only: comma-separated models to check the key with; without it, the Gemini models Hive offers")
 	case "models":
-		flags.StringVar(&kind, "kind", "", "key kind: zhipu_api, zhipu_coding or openai_api")
+		flags.StringVar(&kind, "kind", "", "key kind: "+kindChoices(apiKeyKinds))
 		flags.StringVar(&models, "models", "", "comma-separated model IDs to supply; without it, show the selection and the models the keys list")
 	case "resume":
 		flags.StringVar(&id, "id", "", "the key's id, as bee api-key list shows it")
@@ -75,7 +78,7 @@ func apiKeyCommand(ctx context.Context, args []string, out io.Writer) error {
 	case "list":
 		return listAPIKeys(ctx, files, asJSON, out)
 	case "add":
-		return addAPIKeyCommand(ctx, files, kind, name, keyFile, out)
+		return addAPIKeyCommand(ctx, files, apiKeyRequest{Kind: kind, Name: name, Project: project, Models: modelList(models)}, keyFile, out)
 	case "models":
 		return apiKeyModelsCommand(files, kind, models, out)
 	case "resume":
@@ -89,14 +92,21 @@ const apiKeyUsage = `bee api-key manages the official API keys this device suppl
 
   bee api-key list [--json]
   bee api-key add --kind KIND [--name NAME] [--key-file PATH]
+  bee api-key add --kind vertex_api --project ID [--models ID,ID,...] ...
   bee api-key models --kind KIND [--models ID,ID,...]
   bee api-key resume --id ID
   bee api-key remove --id ID [--yes]
 
-KIND is zhipu_api (Zhipu pay-as-you-go key), zhipu_coding (Zhipu Coding
-Plan key) or openai_api. Zhipu takes one key of each kind; up to 16 OpenAI
-API keys share one model selection. add asks for the key without echoing
-it, or reads it from standard input or --key-file; it is never an argument.
+KIND is openai_api, claude_api, gemini_api (a Google AI Studio key),
+vertex_api (a Vertex AI key), zhipu_api (Zhipu pay-as-you-go key) or
+zhipu_coding (Zhipu Coding Plan key). Up to 16 OpenAI API keys share one
+model selection; every other kind takes one key. add checks the key with
+its provider and supplies every model it lists. Vertex AI lists none to a
+key, so a vertex_api key needs --project, the Google Cloud project it
+belongs to, and is checked with each of --models, by default the Gemini
+models Hive offers; it supplies those it can call. add asks for the key
+without echoing it, or reads it from standard input or --key-file; it is
+never an argument.
 resume re-enables a key Hive stopped for the vendor's refusal, such as an
 empty balance, once it is fixed; a running Bee must be carrying the key.
 Each command takes --config PATH to use another device configuration.
@@ -109,7 +119,7 @@ var apiKeyCommandListing string
 // cliKeyFiles reaches the providers through the proxy the egress
 // configuration or the desktop app names, as bee run would.
 func cliKeyFiles(configPath string) apiKeyFiles {
-	files := apiKeyFiles{configPath: configPath, listing: apiKeyCommandListing}
+	files := apiKeyFiles{configPath: configPath, listing: apiKeyCommandListing, everyKind: true}
 	shape := &egressConfig{}
 	if _, err := os.Lstat(files.egressPath()); err == nil {
 		if shape, err = readEgressShape(files.egressPath()); err != nil {
@@ -125,15 +135,43 @@ func cliKeyFiles(configPath string) apiKeyFiles {
 
 // apiKeyKindLabels name each kind for a person.
 var apiKeyKindLabels = map[string]struct{ en, zh string }{
+	"openai_api":   {"OpenAI API", "OpenAI API"},
+	"claude_api":   {"Claude API", "Claude API"},
+	"gemini_api":   {"Gemini API", "Gemini API"},
+	"vertex_api":   {"Vertex AI API", "Vertex AI API"},
 	"zhipu_api":    {"Zhipu pay-as-you-go", "智谱按量"},
 	"zhipu_coding": {"Zhipu Coding Plan", "智谱 Coding Plan"},
-	"openai_api":   {"OpenAI API", "OpenAI API"},
 }
 
 func validKeyKind(kind string) error {
-	if _, ok := apiKeyPlatforms[kind]; !ok {
-		return errors.New("--kind must be zhipu_api, zhipu_coding or openai_api")
+	if !slices.Contains(apiKeyKinds, kind) {
+		return errors.New("--kind must be " + kindChoices(apiKeyKinds))
 	}
+	return nil
+}
+
+// modelList splits comma-separated model IDs, leaving out blanks.
+func modelList(models string) []string {
+	var list []string
+	for _, model := range strings.Split(models, ",") {
+		if model = strings.TrimSpace(model); model != "" && !slices.Contains(list, model) {
+			list = append(list, model)
+		}
+	}
+	return list
+}
+
+// vertexModels are the models a Vertex AI key is checked with: those the
+// request names, or else the Gemini models Hive offers.
+func vertexModels(ctx context.Context, configPath string, request *apiKeyRequest) error {
+	if request.Kind != "vertex_api" || len(request.Models) > 0 {
+		return nil
+	}
+	models, err := hiveGeminiModels(ctx, configPath)
+	if err != nil {
+		return fmt.Errorf("could not read the Gemini models Hive offers to check the key with (%v); name them with --models", err)
+	}
+	request.Models = models
 	return nil
 }
 
@@ -153,7 +191,7 @@ func listAPIKeys(ctx context.Context, files apiKeyFiles, asJSON bool, out io.Wri
 		return encoder.Encode(views)
 	}
 	if len(views) == 0 {
-		fmt.Fprintln(out, "No API key is added. Add one with bee api-key add --kind zhipu_api (or zhipu_coding, openai_api).")
+		fmt.Fprintln(out, "No API key is added. Add one with bee api-key add --kind KIND, KIND being "+kindChoices(apiKeyKinds)+".")
 		return nil
 	}
 	for _, view := range views {
@@ -209,8 +247,18 @@ func keyLines(view apiKeyView, paired bool, text func(en, zh string) string) []s
 	return lines
 }
 
-func addAPIKeyCommand(ctx context.Context, files apiKeyFiles, kind, name, keyFile string, out io.Writer) error {
+func addAPIKeyCommand(ctx context.Context, files apiKeyFiles, request apiKeyRequest, keyFile string, out io.Writer) error {
+	kind := request.Kind
 	if err := validKeyKind(kind); err != nil {
+		return err
+	}
+	if kind == "vertex_api" && strings.TrimSpace(request.Project) == "" {
+		return errors.New("--project is required for a vertex_api key: the ID of the Google Cloud project it belongs to")
+	}
+	if kind != "vertex_api" && (request.Project != "" || len(request.Models) > 0) {
+		return errors.New("--project and --models are for a vertex_api key only")
+	}
+	if err := vertexModels(ctx, files.configPath, &request); err != nil {
 		return err
 	}
 	key, err := keyInput(ctx, keyFile, out)
@@ -222,7 +270,11 @@ func addAPIKeyCommand(ctx context.Context, files apiKeyFiles, kind, name, keyFil
 		return err
 	}
 	defer unlock()
-	view, err := files.add(ctx, apiKeyRequest{Kind: kind, Key: key, Name: name})
+	request.Key = key
+	if kind == "vertex_api" {
+		fmt.Fprintf(out, "Checking the key in project %s with %s...\n", strings.TrimSpace(request.Project), strings.Join(request.Models, ", "))
+	}
+	view, err := files.add(ctx, request)
 	if err != nil {
 		return err
 	}
@@ -256,12 +308,7 @@ func apiKeyModelsCommand(files apiKeyFiles, kind, models string, out io.Writer) 
 		fmt.Fprintf(out, "Change it with bee api-key models --kind %s --models ID,ID,...\n", kind)
 		return nil
 	}
-	var chosen []string
-	for _, model := range strings.Split(models, ",") {
-		if model = strings.TrimSpace(model); model != "" && !slices.Contains(chosen, model) {
-			chosen = append(chosen, model)
-		}
-	}
+	chosen := modelList(models)
 	unlock, running, err := holdUnlessRunning(files.configPath)
 	if err != nil {
 		return err

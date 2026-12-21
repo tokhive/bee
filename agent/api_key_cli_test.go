@@ -85,7 +85,7 @@ func TestAPIKeyCommandAddsZhipuKeys(t *testing.T) {
 	if _, err := apiKeyRun(t, "", "add", "--config", config, "--kind", "zhipu_coding"); err == nil || !strings.Contains(err.Error(), "no key given") {
 		t.Fatalf("no key: %v", err)
 	}
-	if _, err := apiKeyRun(t, "good-x\n", "add", "--config", config, "--kind", "claude_api"); err == nil || !strings.Contains(err.Error(), "--kind") {
+	if _, err := apiKeyRun(t, "good-x\n", "add", "--config", config, "--kind", "mistral_api"); err == nil || !strings.Contains(err.Error(), "--kind") {
 		t.Fatalf("a kind Bee does not add: %v", err)
 	}
 }
@@ -225,7 +225,7 @@ func TestAPIKeyCommandUsage(t *testing.T) {
 
 func TestMenuAddsChoosesAndRemovesAKey(t *testing.T) {
 	config, hive := apiKeyCLIFixture(t)
-	m, out := menuFixture(t, "2\nteam\ngood-zhipu-AAAA\n")
+	m, out := menuFixture(t, "5\nteam\ngood-zhipu-AAAA\n")
 	m.configPath, m.egressPath = config, defaultEgressPath(config)
 	if err := m.addKey(); err != nil {
 		t.Fatal(err, out)
@@ -454,5 +454,98 @@ func TestAPIKeyCommandResumesAKey(t *testing.T) {
 	}
 	if calls := hive.recorded(); !slices.Equal(calls, []string{"RESUME zhipu_api " + views[0].KeyFingerprint[:8]}) {
 		t.Fatalf("Hive calls = %v", calls)
+	}
+}
+
+func TestAPIKeyCommandAddsClaudeAndGeminiKeys(t *testing.T) {
+	config, _ := apiKeyCLIFixture(t)
+	out, err := apiKeyRun(t, "good-claude-AAAA\n", "add", "--config", config, "--kind", "claude_api")
+	if err != nil || !strings.Contains(out, "Added the Claude API key …AAAA") || !strings.Contains(out, "claude-opus-5-5, claude-sonnet-5-5") {
+		t.Fatalf("claude: %s %v", out, err)
+	}
+	if out, err := apiKeyRun(t, "good-gemini-BBBB\n", "add", "--config", config, "--kind", "gemini_api"); err != nil || !strings.Contains(out, "gemini-4-neon, gemini-4-argon") {
+		t.Fatalf("gemini: %s %v", out, err)
+	}
+	fields := egressAt(t, config)
+	if got := anyStrings(fields["claude_api"].(map[string]any)["models"]); !slices.Equal(got, []string{"claude-opus-5-5", "claude-sonnet-5-5"}) {
+		t.Fatalf("claude_api = %v", fields["claude_api"])
+	}
+	targets := anyStrings(fields["targets"])
+	if !slices.Contains(targets, "api.anthropic.com:443") || !slices.Contains(targets, "generativelanguage.googleapis.com:443") {
+		t.Fatalf("targets = %v", targets)
+	}
+	// The egress configuration still loads as bee run reads it.
+	if _, err := readEgressShape(defaultEgressPath(config)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := apiKeyRun(t, "good-claude-CCCC\n", "add", "--config", config, "--kind", "claude_api"); refusalCode(err) != "api_key_kind_taken" {
+		t.Fatalf("a second claude_api key: %v", err)
+	}
+	if _, err := apiKeyRun(t, "good-claude-DDDD\n", "add", "--config", config, "--kind", "claude_api", "--project", "good-project-1"); err == nil || !strings.Contains(err.Error(), "vertex_api key only") {
+		t.Fatalf("a project for a Claude key: %v", err)
+	}
+	if out, err := apiKeyRun(t, "", "list", "--config", config); err != nil || !strings.Contains(out, "Claude API · …AAAA") || !strings.Contains(out, "Gemini API · …BBBB") {
+		t.Fatalf("list: %s %v", out, err)
+	}
+}
+
+func TestAPIKeyCommandAddsAVertexKey(t *testing.T) {
+	config, _ := apiKeyCLIFixture(t)
+	if _, err := apiKeyRun(t, "good-vertex-AAAA\n", "add", "--config", config, "--kind", "vertex_api"); err == nil || !strings.Contains(err.Error(), "--project is required") {
+		t.Fatalf("no project: %v", err)
+	}
+	if _, err := apiKeyRun(t, "good-vertex-AAAA\n", "add", "--config", config, "--kind", "vertex_api", "--project", "other-project-1"); refusalCode(err) != "api_key_rejected" || !strings.Contains(err.Error(), "HTTP 403") {
+		t.Fatalf("a project the key cannot call: %v", err)
+	}
+	// Without --models, the key is checked with the Gemini text models Hive
+	// offers, and supplies those it can call.
+	out, err := apiKeyRun(t, "good-vertex-AAAA\n", "add", "--config", config, "--kind", "vertex_api", "--project", "good-project-1")
+	if err != nil || !strings.Contains(out, "gemini-4-neon, gemini-4-argon, gemini-4-gone...") {
+		t.Fatalf("vertex: %s %v", out, err)
+	}
+	entry := egressAt(t, config)["vertex_api"].(map[string]any)
+	if entry["project"] != "good-project-1" || !slices.Equal(anyStrings(entry["models"]), []string{"gemini-4-neon", "gemini-4-argon"}) {
+		t.Fatalf("vertex_api = %v", entry)
+	}
+	if _, err := readEgressShape(defaultEgressPath(config)); err != nil {
+		t.Fatal(err)
+	}
+	// Choosing models keeps the project.
+	if out, err := apiKeyRun(t, "", "models", "--config", config, "--kind", "vertex_api", "--models", "gemini-4-neon"); err != nil {
+		t.Fatal(err, out)
+	}
+	entry = egressAt(t, config)["vertex_api"].(map[string]any)
+	if entry["project"] != "good-project-1" || !slices.Equal(anyStrings(entry["models"]), []string{"gemini-4-neon"}) {
+		t.Fatalf("vertex_api = %v", entry)
+	}
+}
+
+func TestMenuAddsAVertexKey(t *testing.T) {
+	config, _ := apiKeyCLIFixture(t)
+	m, out := menuFixture(t, "4\ngood-project-1\n\ngood-vertex-AAAA\n")
+	m.configPath, m.egressPath = config, defaultEgressPath(config)
+	if err := m.addKey(); err != nil {
+		t.Fatal(err, out)
+	}
+	for _, want := range []string{"Google Cloud 项目 ID", "待核对模型", "gemini-4-neon, gemini-4-argon, gemini-4-gone", "Key 已添加"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("no %q in %s", want, out)
+		}
+	}
+	entry := egressAt(t, config)["vertex_api"].(map[string]any)
+	if entry["project"] != "good-project-1" || !slices.Equal(anyStrings(entry["models"]), []string{"gemini-4-neon", "gemini-4-argon"}) {
+		t.Fatalf("vertex_api = %v", entry)
+	}
+}
+
+func TestDesktopKeysLeaveTheOtherKindsToBee(t *testing.T) {
+	r, _ := newKeysRunner(t)
+	if _, err := r.addAPIKey(context.Background(), apiKeyRequest{Kind: "claude_api", Key: "good-claude-AAAA"}); refusalCode(err) != "invalid_request" {
+		t.Fatalf("the desktop app adding a Claude key: %v", err)
+	}
+	config, _ := apiKeyCLIFixture(t)
+	apiKeyRun(t, "good-claude-AAAA\n", "add", "--config", config, "--kind", "claude_api")
+	if views, _ := (apiKeyFiles{configPath: config}).views(); len(views) != 0 {
+		t.Fatalf("the desktop app lists %+v", views)
 	}
 }

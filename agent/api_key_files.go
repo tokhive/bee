@@ -2,7 +2,10 @@ package bee
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -26,9 +29,33 @@ type apiKeyFiles struct {
 	transport http.RoundTripper
 	// listing, set by tests, stands in for the providers' model listings.
 	listing string
+	// everyKind takes every kind Bee adds, as bee api-key and the menu do;
+	// without it, only the desktop app's.
+	everyKind bool
 }
 
 func (f apiKeyFiles) egressPath() string { return defaultEgressPath(f.configPath) }
+
+// kinds are the kinds of key these files list and add.
+func (f apiKeyFiles) kinds() []string {
+	if f.everyKind {
+		return apiKeyKinds
+	}
+	return desktopKeyKinds
+}
+
+// kindRefusal is the refusal of a kind these files do not take.
+func (f apiKeyFiles) kindRefusal() error {
+	return refuse(http.StatusBadRequest, "invalid_request", "kind must be "+kindChoices(f.kinds()))
+}
+
+// kindChoices names kinds as "a, b or c".
+func kindChoices(kinds []string) string {
+	if len(kinds) < 2 {
+		return strings.Join(kinds, "")
+	}
+	return strings.Join(kinds[:len(kinds)-1], ", ") + " or " + kinds[len(kinds)-1]
+}
 
 // views lists every key of the kinds Bee adds, without asking Hive.
 func (f apiKeyFiles) views() ([]apiKeyView, error) {
@@ -41,7 +68,7 @@ func (f apiKeyFiles) views() ([]apiKeyView, error) {
 		return nil, err
 	}
 	views := []apiKeyView{}
-	for _, kind := range apiKeyKinds {
+	for _, kind := range f.kinds() {
 		entry, ok := entries[kind]
 		if !ok {
 			continue
@@ -106,9 +133,27 @@ func (f apiKeyFiles) own(id string) (apiKeyView, error) {
 // cannot read may be replaced by the same key, which is how its file is
 // restored: replacing names that key's id.
 func (f apiKeyFiles) check(ctx context.Context, kind, key, replacing string) (apiKeyCheck, error) {
+	return f.checkKey(ctx, apiKeyRequest{Kind: kind, Key: key}, replacing)
+}
+
+// checkKey is check for a request that may name a Vertex AI key's project
+// and the models to check it with: Vertex AI lists no models to an API key,
+// so each is asked to count a short request's tokens, which is free.
+func (f apiKeyFiles) checkKey(ctx context.Context, request apiKeyRequest, replacing string) (apiKeyCheck, error) {
+	kind, key := request.Kind, request.Key
 	platform, ok := apiKeyPlatforms[kind]
-	if !ok {
-		return apiKeyCheck{}, refuse(http.StatusBadRequest, "invalid_request", "kind must be openai_api, zhipu_api or zhipu_coding")
+	if !ok || !slices.Contains(f.kinds(), kind) {
+		return apiKeyCheck{}, f.kindRefusal()
+	}
+	project := strings.TrimSpace(request.Project)
+	probed := platform.probe != nil
+	switch {
+	case probed && !beewire.ValidProjectID(project):
+		return apiKeyCheck{}, refuse(http.StatusBadRequest, "invalid_request", "a "+platform.label+" key needs the ID of the Google Cloud project it belongs to")
+	case probed && (len(request.Models) == 0 || !beewire.ValidModelIDs(request.Models)):
+		return apiKeyCheck{}, refuse(http.StatusBadRequest, "invalid_request", "name 1 to 512 distinct models to check the "+platform.label+" key with")
+	case !probed && (project != "" || len(request.Models) > 0):
+		return apiKeyCheck{}, refuse(http.StatusBadRequest, "invalid_request", "only a Vertex AI API key takes a project and models to check")
 	}
 	key = strings.TrimSpace(key)
 	if !singleKey(key) {
@@ -124,9 +169,11 @@ func (f apiKeyFiles) check(ctx context.Context, kind, key, replacing string) (ap
 	}); i >= 0 {
 		return apiKeyCheck{}, refuse(http.StatusConflict, "api_key_exists", "this key is already added: "+keyLabel(views[i]))
 	}
-	source := &officialAPISource{platform: platform, transport: f.transport, everyModel: true, LocalURL: f.listing}
+	source := &officialAPISource{platform: platform, transport: f.transport, everyModel: true, LocalURL: f.listing, Project: project, Models: request.Models}
 	models, failure := source.askModels(ctx, key)
 	switch {
+	case probed && strings.HasPrefix(failure, "model check answered HTTP"):
+		return apiKeyCheck{}, refuse(http.StatusUnprocessableEntity, "api_key_rejected", platform.label+" took none of the models in project "+project+" ("+strings.TrimPrefix(failure, "model check answered ")+"): check the key, the project ID, that the project has the Vertex AI API enabled with billing, and that the models exist")
 	case failure == "model listing answered HTTP 401" || failure == "model listing answered HTTP 403":
 		return apiKeyCheck{}, refuse(http.StatusUnprocessableEntity, "api_key_rejected", platform.label+" refused the key")
 	case strings.HasSuffix(failure, "unreachable") || strings.HasSuffix(failure, "timed out"):
@@ -144,8 +191,9 @@ func (f apiKeyFiles) check(ctx context.Context, kind, key, replacing string) (ap
 
 // add checks the key and keeps it: in a private file of its own, named in
 // the egress configuration and recorded in api_keys.json. An OpenAI API key
-// joins the others, up to 16, and keeps the models they share; Zhipu takes
-// one key of each kind, supplying every model it lists. Starting to supply
+// joins the others, up to 16, and keeps the models they share; every other
+// kind takes one key, supplying every model it lists (a Vertex AI key, every
+// model it was checked with that it took). Starting to supply
 // it is the caller's.
 func (f apiKeyFiles) add(ctx context.Context, request apiKeyRequest) (apiKeyView, error) {
 	request.Key = strings.TrimSpace(request.Key)
@@ -153,7 +201,7 @@ func (f apiKeyFiles) add(ctx context.Context, request apiKeyRequest) (apiKeyView
 	if len([]rune(request.Name)) > 40 {
 		return apiKeyView{}, refuse(http.StatusBadRequest, "invalid_request", "name must be at most 40 characters")
 	}
-	checked, err := f.check(ctx, request.Kind, request.Key, "")
+	checked, err := f.checkKey(ctx, request, "")
 	if err != nil {
 		return apiKeyView{}, err
 	}
@@ -181,7 +229,7 @@ func (f apiKeyFiles) add(ctx context.Context, request apiKeyRequest) (apiKeyView
 	}
 	undo := func() { os.RemoveAll(filepath.Dir(file)) }
 	// The entry as it was, to put back if the key cannot be recorded.
-	before := keyEntry{KeyFile: entry.KeyFile, KeyFiles: slices.Clone(entry.KeyFiles), Models: slices.Clone(entry.Models)}
+	before := keyEntry{KeyFile: entry.KeyFile, KeyFiles: slices.Clone(entry.KeyFiles), Project: entry.Project, Models: slices.Clone(entry.Models)}
 	if err := writePrivateFile(file, []byte(request.Key+"\n"), ".key-*"); err != nil {
 		undo()
 		return apiKeyView{}, err
@@ -201,7 +249,7 @@ func (f apiKeyFiles) add(ctx context.Context, request apiKeyRequest) (apiKeyView
 	} else if request.Kind == "openai_api" {
 		entry = keyEntry{KeyFiles: []string{file}, Models: checked.Models}
 	} else {
-		entry = keyEntry{KeyFile: file, Models: checked.Models}
+		entry = keyEntry{KeyFile: file, Project: strings.TrimSpace(request.Project), Models: checked.Models}
 	}
 	if err := writeKeyEntry(path, request.Kind, &entry); err != nil {
 		undo()
@@ -224,8 +272,8 @@ func (f apiKeyFiles) add(ctx context.Context, request apiKeyRequest) (apiKeyView
 // share theirs. With ownOnly, as in the desktop app, it changes only a
 // selection Bee made, not one written in the egress configuration by hand.
 func (f apiKeyFiles) selectModels(kind string, models []string, ownOnly bool) error {
-	if _, ok := apiKeyPlatforms[kind]; !ok {
-		return refuse(http.StatusBadRequest, "invalid_request", "kind must be openai_api, zhipu_api or zhipu_coding")
+	if !slices.Contains(f.kinds(), kind) {
+		return f.kindRefusal()
 	}
 	if len(models) == 0 || !beewire.ValidModelIDs(models) {
 		return refuse(http.StatusBadRequest, "invalid_request", "select 1 to 512 distinct model IDs")
@@ -349,4 +397,49 @@ func proxyTransport(connectProxy string) http.RoundTripper {
 		return nil
 	}
 	return officialTransport(address)
+}
+
+// hiveGeminiModels are the Gemini text models Hive's public price list
+// offers, which a Vertex AI key is checked with when the person names none.
+func hiveGeminiModels(ctx context.Context, configPath string) ([]string, error) {
+	state, err := readState(configPath)
+	if err != nil {
+		return nil, err
+	}
+	origin, err := hiveOrigin(state.Hive)
+	if err != nil {
+		return nil, errors.New("this device names no Hive to ask; pair it first")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/api/public/models", nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Hive's model list answered HTTP %d", res.StatusCode)
+	}
+	var listed struct {
+		Models []struct {
+			ID       string `json:"id"`
+			Platform string `json:"platform"`
+			Kind     string `json:"kind"`
+		} `json:"models"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&listed); err != nil {
+		return nil, errors.New("Hive's model list was not understood")
+	}
+	var models []string
+	for _, model := range listed.Models {
+		if model.Platform == "google" && model.Kind == "text" && beewire.ValidModelIDs([]string{model.ID}) && !slices.Contains(models, model.ID) {
+			models = append(models, model.ID)
+		}
+	}
+	if len(models) == 0 {
+		return nil, errors.New("Hive lists no Gemini model")
+	}
+	return models, nil
 }

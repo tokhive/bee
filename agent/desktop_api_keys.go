@@ -27,16 +27,23 @@ import (
 // Keys an operator wrote into the egress configuration by hand are listed
 // too, but only the desktop app's own keys may be changed here.
 
-// apiKeyPlatforms are the official keys the desktop app adds, by the egress
-// field and Hive platform that name them.
+// apiKeyPlatforms are the official keys Bee adds, by the egress field and
+// Hive platform that name them.
 var apiKeyPlatforms = map[string]*officialAPIPlatform{
 	"openai_api":   &openaiAPI,
+	"claude_api":   &claudeAPI,
+	"gemini_api":   &geminiAPI,
+	"vertex_api":   &vertexAPI,
 	"zhipu_api":    &zhipuAPI,
 	"zhipu_coding": &zhipuCoding,
 }
 
-// apiKeyKinds lists apiKeyPlatforms in the order the app shows them.
-var apiKeyKinds = []string{"openai_api", "zhipu_api", "zhipu_coding"}
+// apiKeyKinds lists apiKeyPlatforms in the order bee api-key and the menu
+// show them.
+var apiKeyKinds = []string{"openai_api", "claude_api", "gemini_api", "vertex_api", "zhipu_api", "zhipu_coding"}
+
+// desktopKeyKinds are the kinds the desktop app shows and adds.
+var desktopKeyKinds = []string{"openai_api", "zhipu_api", "zhipu_coding"}
 
 type apiKeyRecord struct {
 	ID   string `json:"id"`
@@ -93,6 +100,11 @@ type apiKeyRequest struct {
 	Kind string `json:"kind"`
 	Key  string `json:"key"`
 	Name string `json:"name,omitempty"`
+	// Project and Models are a Vertex AI key's: the Google Cloud project
+	// its calls name, and the models to check it with, since Vertex AI
+	// lists no models to an API key.
+	Project string   `json:"project,omitempty"`
+	Models  []string `json:"models,omitempty"`
 }
 
 // apiKeyCheck is what a key's model listing showed.
@@ -176,6 +188,7 @@ func last4(key string) string {
 type keyEntry struct {
 	KeyFile  string   `json:"key_file,omitempty"`
 	KeyFiles []string `json:"key_files,omitempty"`
+	Project  string   `json:"project,omitempty"`
 	Models   []string `json:"models"`
 }
 

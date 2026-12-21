@@ -130,15 +130,34 @@ func (m *managementMenu) keyKind(kinds []string) (string, error) {
 	return kinds[n-1], nil
 }
 
+// keyWhere says where a key of each kind comes from.
+var keyWhere = map[string]struct{ en, zh string }{
+	"openai_api":   {"Create one on the API keys page of platform.openai.com.", "在 platform.openai.com 的 API keys 页面创建。"},
+	"claude_api":   {"Create one on the API keys page of console.anthropic.com.", "在 console.anthropic.com 的 API Keys 页面创建。"},
+	"gemini_api":   {"Create one in Google AI Studio (aistudio.google.com).", "在 Google AI Studio（aistudio.google.com）创建。"},
+	"vertex_api":   {"A Vertex AI express-mode key, or a Google Cloud API key bound to a service account allowed to call Vertex AI. You also need the ID of the project it belongs to.", "Vertex AI express mode 的 Key，或绑定了服务账号（需有调用 Vertex AI 的权限）的 Google Cloud API Key。还需要 Key 所在项目的 ID。"},
+	"zhipu_api":    {"Create one on the API keys page of open.bigmodel.cn; it is billed by use.", "在 open.bigmodel.cn 的 API Keys 页面创建，按量计费。"},
+	"zhipu_coding": {"Find the plan's key on Zhipu's Coding Plan page.", "在智谱 Coding Plan 页面上找到套餐的 Key。"},
+}
+
 func (m *managementMenu) addKey() error {
 	m.page(m.text("Add a key", "添加 Key"))
-	m.note("Zhipu keys come from open.bigmodel.cn. A pay-as-you-go key and a Coding Plan key are separate kinds; each kind takes one key.", "智谱 Key 来自 open.bigmodel.cn。按量 Key 与 Coding Plan Key 是两种类型，每种只能添加一个。")
+	m.note("Up to 16 OpenAI API keys share one model selection; every other kind takes one key.", "OpenAI API 最多可添加 16 个 Key，共用一份模型选择；其他类型每种只能添加一个。")
 	kind, err := m.keyKind(apiKeyKinds)
 	if err != nil || kind == "" {
 		if err == nil {
 			return m.back()
 		}
 		return err
+	}
+	where := keyWhere[kind]
+	m.note(where.en, where.zh)
+	request := apiKeyRequest{Kind: kind}
+	if kind == "vertex_api" {
+		ok, err := m.vertexRequest(&request)
+		if err != nil || !ok {
+			return err
+		}
 	}
 	name, err := m.ask("Name (optional, Enter to skip): ", "名称（可选，回车跳过）：")
 	if err != nil {
@@ -152,12 +171,17 @@ func (m *managementMenu) addKey() error {
 		m.note("No key entered; nothing was changed.", "未输入 Key，未做任何更改。")
 		return nil
 	}
-	m.note("Checking the key with its provider...", "正在向服务商校验 Key…")
+	request.Name, request.Key = name, key
+	if kind == "vertex_api" {
+		m.note("Checking each model with Vertex AI (a free token count)...", "正在逐个向 Vertex AI 核对模型（只计算 Token 数，不收费）…")
+	} else {
+		m.note("Checking the key with its provider...", "正在向服务商校验 Key…")
+	}
 	unlock, running, err := holdUnlessRunning(m.configPath)
 	if err != nil {
 		return err
 	}
-	view, err := m.keyFiles().add(m.ctx, apiKeyRequest{Kind: kind, Key: key, Name: name})
+	view, err := m.keyFiles().add(m.ctx, request)
 	unlock()
 	if err != nil {
 		return err
@@ -179,6 +203,38 @@ func (m *managementMenu) addKey() error {
 		}
 	}
 	return m.applyKeyChange(running)
+}
+
+// vertexRequest asks for what a Vertex AI key needs besides itself: its
+// project, and the models to check it with, which are the Gemini models Hive
+// offers unless Hive cannot be asked. ok is false when the person gave none.
+func (m *managementMenu) vertexRequest(request *apiKeyRequest) (ok bool, err error) {
+	project, err := m.ask("Google Cloud project ID: ", "Google Cloud 项目 ID：")
+	if err != nil {
+		return false, err
+	}
+	if project == "" {
+		m.note("No project entered; nothing was changed.", "未输入项目 ID，未做任何更改。")
+		return false, nil
+	}
+	request.Project = project
+	models, err := hiveGeminiModels(m.ctx, m.configPath)
+	if err == nil {
+		request.Models = models
+		m.field("Models to check", "待核对模型", strings.Join(models, ", "))
+		return true, nil
+	}
+	m.note(fmt.Sprintf("Could not read the Gemini models Hive offers: %v", err), fmt.Sprintf("无法从 Hive 读取 Gemini 模型：%v", err))
+	answer, err := m.ask("Models to check, separated by commas: ", "要核对的模型，用逗号分隔：")
+	if err != nil {
+		return false, err
+	}
+	request.Models = modelList(strings.ReplaceAll(answer, "，", ","))
+	if len(request.Models) == 0 {
+		m.note("No model entered; nothing was changed.", "未输入模型，未做任何更改。")
+		return false, nil
+	}
+	return true, nil
 }
 
 // chooseKeyModels asks which models the keys of this kind supply.

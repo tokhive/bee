@@ -1,6 +1,7 @@
 package beewire
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -64,7 +65,7 @@ func ownReasons(platform string) []string {
 	for _, reason := range DetailedSupplyReasons() {
 		foreign := false
 		for _, other := range []string{"openai", "claude", GooglePlatform} {
-			for _, status := range AccountStatuses {
+			for _, status := range append(slices.Clone(AccountStatuses), AccountReleased) {
 				if other != platform && reason == AccountReason(other, status) {
 					foreign = true
 				}
@@ -176,5 +177,28 @@ func TestSupplyNoticeValid(t *testing.T) {
 		if got := test.notice.Valid(); got != test.valid {
 			t.Errorf("%+v: valid %v", test.notice, got)
 		}
+	}
+}
+
+func TestClaimedNamesTheHolderAndTellsReleaseApart(t *testing.T) {
+	since := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	seen := time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC)
+	held := SupplyStatusOf(PlatformSupply{Platform: "openai", Reasons: []string{"codex_account_in_use"},
+		Holder: &AccountHolder{Email: "w***@g***.com", Since: since, BeeLastSeenAt: seen}}, nil, time.Now())
+	if held.ID != "claimed" || !strings.Contains(held.Summary, "w***@g***.com since 2026-12-01 08:00 UTC") ||
+		!strings.Contains(held.Summary, "last online 2026-12-20 10:30 UTC") || !strings.Contains(strings.Join(held.Steps, " "), "Release account") {
+		t.Fatalf("holder not described: %+v", held)
+	}
+	online := AccountHolder{Email: "a***@e***.com", BeeOnline: true, BeeLastSeenAt: seen}
+	if text := online.Describe(); !strings.HasSuffix(text, "its Bee is online.") || strings.Contains(text, "since") {
+		t.Fatalf("online holder: %s", text)
+	}
+	if text := (AccountHolder{Email: "a***@e***.com"}).Describe(); !strings.HasSuffix(text, "it has no Bee online.") {
+		t.Fatalf("holder without a Bee: %s", text)
+	}
+	released := SupplyStatusOf(PlatformSupply{Platform: "claude", Reasons: []string{"claude_account_released"}}, nil, time.Now())
+	if released.ID != "claimed" || !strings.Contains(released.Summary, "administrator released") ||
+		strings.Contains(strings.Join(released.Steps, " "), "remove-account") {
+		t.Fatalf("release told as another Provider's claim: %+v", released)
 	}
 }

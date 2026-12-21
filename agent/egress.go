@@ -545,7 +545,8 @@ func (cfg *egressConfig) synchronize(ctx context.Context, state localState, leas
 		slog.Info("openai authorization stale; refresh requested", "module", "maintenance")
 	}
 	if result.Account.Status == "account_in_use" {
-		cfg.accountMessage(out, "account_in_use", accountStateLabels["account_in_use"]+"; new OpenAI jobs paused")
+		label, _ := accountStateLabel(result.Account)
+		cfg.accountMessage(out, "account_in_use", label+"; new OpenAI jobs paused")
 		return nil
 	}
 	if result.Account.Status == "confirmation_required" {

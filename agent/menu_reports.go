@@ -142,6 +142,8 @@ func (m *managementMenu) reason(r string) string {
 			"codex_confirmation_required": "OpenAI 账号已变更，等待确认", "claude_confirmation_required": "Claude 账号已变更，等待确认",
 			"antigravity_account_in_use": "Google 账号已归属其他 Provider", "antigravity_authorization_rejected": "Google 拒绝了 Antigravity 授权",
 			"antigravity_source_unavailable": "等待 Antigravity 登录恢复", "antigravity_confirmation_required": "Google 账号已变更，等待确认",
+			"codex_account_released": "管理员已将 OpenAI 账号从你名下释放", "claude_account_released": "管理员已将 Claude 账号从你名下释放",
+			"antigravity_account_released": "管理员已将 Google 账号从你名下释放",
 		}[r]; ok {
 			return zh
 		}
@@ -237,7 +239,9 @@ func (m *managementMenu) reasonFix(reason string, admin bool) string {
 	}
 	switch reason {
 	case "codex_account_in_use", "claude_account_in_use", "antigravity_account_in_use":
-		return "请换用其他账号，或请原 Provider 解绑（bee remove-account）或确认换走账号；断开或暂停 Bee 不会释放归属。"
+		return "请换用其他账号，或请对方在自己的 Bee 中删除账号（bee remove-account），或在其 Bee 离线时到 TokHive 控制台“设备”页释放账号；断开或暂停 Bee 不会释放归属。"
+	case "codex_account_released", "claude_account_released", "antigravity_account_released":
+		return "管理员释放后你不能再登记这个账号，请换用其他账号；如有疑问请发邮件到 hello@tokhive.ai。"
 	case "manually_paused":
 		return "选择「供给账号 → 对应平台 → 暂停 / 恢复接单」。"
 	case "offline":

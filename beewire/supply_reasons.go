@@ -59,6 +59,14 @@ func AccountReason(platform, status string) string {
 // AccountStatuses are the account states that surface as an AccountReason.
 var AccountStatuses = []string{"source_unavailable", "confirmation_required", "authorization_rejected", "account_in_use"}
 
+// AccountReleased is the account status of a Provider an administrator
+// released an account from: the release bars that Provider from registering
+// the account again, whether or not anyone else holds it. Hive reports its
+// reason only to clients that ask for the detailed reasons, and the
+// account_in_use one to others, which do not know it; a PlatformAccount
+// carries it as account_in_use with Released set.
+const AccountReleased = "account_released"
+
 // SupplyReasons lists the legacy reasons Hive reports without reason_detail=1.
 func SupplyReasons() []string {
 	reasons := []string{
@@ -86,6 +94,9 @@ func DetailedSupplyReasons() []string {
 	for _, status := range AccountStatuses {
 		reasons = append(reasons, AccountReason(GooglePlatform, status))
 	}
+	for _, platform := range []string{"openai", "claude", GooglePlatform} {
+		reasons = append(reasons, AccountReason(platform, AccountReleased))
+	}
 	return reasons
 }
 
@@ -112,11 +123,23 @@ func ExplainReason(reason, platform string) (ReasonExplanation, bool) {
 var reasonExplanations = map[string]ReasonExplanation{
 	AccountReason("openai", "account_in_use"): {
 		Cause: "this OpenAI subscription account is registered to another Provider",
-		Fix:   "use a different account, or have the original Provider stop its Bee and run bee remove-account --platform PLATFORM to release it; disconnecting or pausing Bee does not release account ownership",
+		Fix:   "use a different account, or have the Provider holding it release it: in Bee, or on the Devices page of the TokHive console; disconnecting or pausing Bee does not release account ownership",
 	},
 	AccountReason("claude", "account_in_use"): {
 		Cause: "this Claude subscription account is registered to another Provider",
-		Fix:   "use a different account, or have the original Provider stop its Bee and run bee remove-account --platform PLATFORM to release it; disconnecting or pausing Bee does not release account ownership",
+		Fix:   "use a different account, or have the Provider holding it release it: in Bee, or on the Devices page of the TokHive console; disconnecting or pausing Bee does not release account ownership",
+	},
+	AccountReason("openai", AccountReleased): {
+		Cause: "an administrator released this OpenAI subscription account from you, which bars you from registering it again",
+		Fix:   "use a different account, or contact TokHive support if you think the release was a mistake",
+	},
+	AccountReason("claude", AccountReleased): {
+		Cause: "an administrator released this Claude subscription account from you, which bars you from registering it again",
+		Fix:   "use a different account, or contact TokHive support if you think the release was a mistake",
+	},
+	AccountReason(GooglePlatform, AccountReleased): {
+		Cause: "an administrator released this Google account from you, which bars you from registering it again",
+		Fix:   "use a different account, or contact TokHive support if you think the release was a mistake",
 	},
 	ReasonAccountNotRegistered: {
 		Cause: "Hive has no registered account for this platform",
@@ -222,7 +245,7 @@ var reasonExplanations = map[string]ReasonExplanation{
 	},
 	AccountReason(GooglePlatform, "account_in_use"): {
 		Cause: "this Google account is registered to another Provider",
-		Fix:   "use a different account, or have the original Provider stop its Bee and run bee remove-account --platform PLATFORM to release it; disconnecting or pausing Bee does not release account ownership",
+		Fix:   "use a different account, or have the Provider holding it release it: in Bee, or on the Devices page of the TokHive console; disconnecting or pausing Bee does not release account ownership",
 	},
 	AccountReason(GooglePlatform, "source_unavailable"): {
 		Cause: "Bee cannot currently use its Antigravity sign-in",

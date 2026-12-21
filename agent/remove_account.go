@@ -105,13 +105,26 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 		// signed in to one another Provider registered: forgetting the
 		// device's account releases the confirmed one.
 		confirmed, other := shortFingerprint(account.AccountFingerprint), shortFingerprint(account.PendingFingerprint)
+		if account.Released {
+			// The account signed in now is one an administrator released
+			// from this Provider, so no other Provider need hold it.
+			fmt.Fprintf(out, "Hive holds this device's %s account %s for you; an administrator released the account signed in now, %s, from you.\n", *platform, confirmed, other)
+			fmt.Fprintf(out, "Removing it stops supplying from this machine and releases %s: any Provider may then register it.\n", confirmed)
+			released = fmt.Sprintf("Hive released the %s account %s.", *platform, confirmed)
+			break
+		}
 		fmt.Fprintf(out, "Hive holds this device's %s account %s for you; the account signed in now, %s, is registered to another Provider.\n", *platform, confirmed, other)
 		fmt.Fprintf(out, "Removing it stops supplying from this machine and releases %s: any Provider may then register it. %s stays with the other Provider.\n", confirmed, other)
 		released = fmt.Sprintf("Hive released the %s account %s; %s stays registered to the other Provider.", *platform, confirmed, other)
+	case account.Status == "account_in_use" && account.Released:
+		// An administrator released the account from this Provider; the
+		// release bars it from registering the account again.
+		fmt.Fprintf(out, "An administrator released this device's %s account %s from you. Removing it here stops this Bee from trying to supply it.\n", *platform, shortFingerprint(account.PendingFingerprint))
+		released = fmt.Sprintf("Hive forgot this device's %s account.", *platform)
 	case account.Status == "account_in_use":
 		// The account this device tried to register belongs to another
 		// Provider: forgetting it here leaves that ownership as it is.
-		fmt.Fprintf(out, "This device's %s account %s is registered to another Provider. Removing it here stops this Bee from trying to supply it, but does not release it: only that Provider can, with bee remove-account on its own Bee.\n", *platform, shortFingerprint(account.PendingFingerprint))
+		fmt.Fprintf(out, "This device's %s account %s is registered to another Provider. Removing it here stops this Bee from trying to supply it, but does not release it: only that Provider can, in its own Bee or on the Devices page of the TokHive console.\n", *platform, shortFingerprint(account.PendingFingerprint))
 		released = fmt.Sprintf("Hive forgot this device's %s account; it stays registered to the other Provider.", *platform)
 	case held:
 		fmt.Fprintf(out, "Hive holds this device's %s account %s for you.\n", *platform, heldFingerprint(account.AccountFingerprint, account.PendingFingerprint))

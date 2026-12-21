@@ -89,7 +89,7 @@ pub fn status_id(platform: &Value) -> &str {
         },
         "action" if reason.ends_with("_authorization_rejected") => "rejected",
         "action" if reason.ends_with("_confirmation_required") => "unconfirmed",
-        "action" if reason.ends_with("_account_in_use") => "claimed",
+        "action" if reason.ends_with("_account_in_use") || reason.ends_with("_account_released") => "claimed",
         "action" if reason == "model_unavailable" => "unsupported",
         "action" => "expired",
         _ => "syncing",
@@ -251,6 +251,14 @@ mod tests {
         assert_eq!(keys(vec![]).1, "还没有添加 AI 账号");
         let both = summarise_with_keys(ServiceState::Running, Some(&paired(1)), &platforms(&["ready"]), &[key("openai_api", &[], true)], "en");
         assert_eq!(both, (TrayState::Good, "2 sharing".into()));
+    }
+
+    #[test]
+    fn an_older_bee_reads_either_refusal_of_an_account_as_claimed() {
+        for reason in ["codex_account_in_use", "claude_account_released"] {
+            let platform = json!({"sharing": {"state": "action", "reason": reason}});
+            assert_eq!(status_id(&platform), "claimed", "{reason}");
+        }
     }
 
     #[test]

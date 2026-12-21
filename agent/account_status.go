@@ -57,6 +57,10 @@ type hiveAccountView struct {
 	AccountFingerprint string `json:"account_fingerprint,omitempty"`
 	PendingFingerprint string `json:"pending_fingerprint,omitempty"`
 	Generation         int64  `json:"generation"`
+	// Holder is who holds the account, when another Provider does.
+	Holder *beewire.AccountHolder `json:"holder,omitempty"`
+	// Released is whether an administrator's release bars the account.
+	Released bool `json:"released,omitempty"`
 }
 
 type reportError struct {
@@ -153,11 +157,11 @@ func accountStatusCommand(ctx context.Context, args []string, out io.Writer) err
 		} else if account, err := readPlatformAccount(ctx, state, p); err != nil {
 			report.HiveError = newReportError(hiveProblem(err))
 		} else {
-			label, ok := accountStateLabels[account.Status]
+			label, ok := accountStateLabel(account)
 			if !ok {
 				label = "unknown account state " + account.Status
 			}
-			report.Hive = &hiveAccountView{Hive: state.Hive, Status: account.Status, State: label, AccountFingerprint: account.AccountFingerprint, PendingFingerprint: account.PendingFingerprint, Generation: account.Generation}
+			report.Hive = &hiveAccountView{Hive: state.Hive, Status: account.Status, State: label, AccountFingerprint: account.AccountFingerprint, PendingFingerprint: account.PendingFingerprint, Generation: account.Generation, Holder: account.Holder, Released: account.Released}
 		}
 		report.Match = accountMatch(report)
 		reports = append(reports, report)
@@ -569,8 +573,15 @@ func accountNextStep(report accountReport) string {
 	if report.Hive == nil {
 		return ""
 	}
+	if report.Hive.Status == "account_in_use" && report.Hive.Released {
+		return "! An administrator released this account from you, so you cannot register it again. Sign in to the official client with another account, or email hello@tokhive.ai if you think the release was a mistake."
+	}
 	if report.Hive.Status == "account_in_use" {
-		return "! Another Provider supplies this account. Sign in to the official client with an account no other Provider supplies, or have that Provider stop its Bee and run `bee remove-account --platform " + report.Platform + "` to release it."
+		holder := ""
+		if report.Hive.Holder != nil {
+			holder = " " + report.Hive.Holder.Describe()
+		}
+		return "! Another Provider supplies this account." + holder + " Sign in to the official client with an account no other Provider supplies, or have that Provider release it: in its Bee (`bee remove-account --platform " + report.Platform + "`), or, while its Bee is offline, on the Devices page of the TokHive console."
 	}
 	// Hive accepts the pending account only while it waits for confirmation.
 	waiting := report.Hive.Status == "confirmation_required" && report.Hive.PendingFingerprint != ""

@@ -436,7 +436,7 @@ func (c *controlServer) handler() http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
-		checked, err := keys.checkAPIKey(ctx, input.Kind, input.Key)
+		checked, err := keys.checkAPIKey(ctx, input)
 		if err != nil {
 			writeAccountError(w, err)
 			return

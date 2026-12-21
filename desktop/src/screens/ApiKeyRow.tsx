@@ -339,6 +339,12 @@ export function ApiKeyRow({ apiKey: key, status }: { apiKey: ApiKey; status: Key
               )}
               <dt>{k.source}</dt>
               <dd className="m-0 text-fg2">{own ? k.apiKey : k.egress}</dd>
+              {key.project && (
+                <>
+                  <dt>{k.projectHead}</dt>
+                  <dd className="m-0 font-mono text-[11.5px] break-all text-fg2">{key.project}</dd>
+                </>
+              )}
               {usage?.balance !== undefined && (
                 <>
                   <dt>{k.balanceHead}</dt>

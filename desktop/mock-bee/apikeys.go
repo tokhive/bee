@@ -24,6 +24,7 @@ type apiKey struct {
 	Managed        string                     `json:"managed"`
 	AddedAt        *time.Time                 `json:"added_at,omitempty"`
 	Models         []string                   `json:"models"`
+	Project        string                     `json:"project,omitempty"`
 	Supply         *beewire.OfficialAPISupply `json:"supply,omitempty"`
 	Problem        *problem                   `json:"problem,omitempty"`
 	ListedModels   []string                   `json:"listed_models,omitempty"`
@@ -36,14 +37,17 @@ type apiKey struct {
 // keyListings are the models each kind's listing shows in the mock.
 var keyListings = map[string][]string{
 	"openai_api":   {"gpt-6", "gpt-6-mini", "gpt-5.5", "o5", "gpt-image-2", "text-embedding-4"},
+	"claude_api":   {"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"},
+	"gemini_api":   {"gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash", "gemini-embedding-2"},
+	"vertex_api":   {"gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash"},
 	"zhipu_api":    {"glm-5.4", "glm-5.3", "glm-5.3-air", "glm-5v"},
 	"zhipu_coding": {"glm-5.4", "glm-5.3", "glm-5.3-air"},
 }
 
 // Hive sells some of what the listings show.
-var soldModels = []string{"gpt-6", "gpt-6-mini", "gpt-5.5", "o5", "glm-5.4", "glm-5.3", "glm-5.3-air"}
+var soldModels = []string{"gpt-6", "gpt-6-mini", "gpt-5.5", "o5", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash", "glm-5.4", "glm-5.3", "glm-5.3-air"}
 
-var kindLabels = map[string]string{"openai_api": "OpenAI API", "zhipu_api": "Zhipu GLM", "zhipu_coding": "Zhipu GLM Coding Plan"}
+var kindLabels = map[string]string{"openai_api": "OpenAI API", "claude_api": "Claude API", "gemini_api": "Gemini API", "vertex_api": "Vertex AI API", "zhipu_api": "Zhipu GLM", "zhipu_coding": "Zhipu GLM Coding Plan"}
 
 func keyPrint(seed string) string {
 	sum := sha256.Sum256([]byte(seed))
@@ -113,10 +117,18 @@ func baseKeys() []apiKey {
 // keyCheck answers a pasted key as the provider's listing would, by its
 // first characters: "bad" is refused, "net" cannot be reached, "none" lists
 // no model, anything else lists the kind's models.
-func (m *mock) keyCheck(kind, key string) (int, string, string, []string) {
-	key = strings.TrimSpace(key)
+//
+// A Vertex AI key needs its project; "bad-project" is one the key cannot call.
+func (m *mock) keyCheck(kind, key, project string) (int, string, string, []string) {
+	key, project = strings.TrimSpace(key), strings.TrimSpace(project)
 	if _, ok := keyListings[kind]; !ok {
-		return 400, "invalid_request", "kind must be openai_api, zhipu_api or zhipu_coding", nil
+		return 400, "invalid_request", "kind must be openai_api, claude_api, gemini_api, vertex_api, zhipu_api or zhipu_coding", nil
+	}
+	if kind == "vertex_api" && project == "" {
+		return 400, "invalid_request", "a Vertex AI API key needs the ID of the Google Cloud project it belongs to", nil
+	}
+	if kind == "vertex_api" && strings.HasPrefix(project, "bad") {
+		return 422, "api_key_rejected", "Vertex AI API took none of the models in project " + project + " (HTTP 403)", nil
 	}
 	if key == "" || strings.ContainsAny(key, " \t\r\n") {
 		return 422, "api_key_malformed", "paste one key, with no spaces or line breaks in it", nil
@@ -193,13 +205,13 @@ func (m *mock) apiKeyRoutes(mux *http.ServeMux) {
 		writeJSON(w, 200, map[string]any{"keys": keys})
 	})
 	mux.HandleFunc("POST /v1/api-keys/check", func(w http.ResponseWriter, r *http.Request) {
-		var input struct{ Kind, Key, Name string }
+		var input struct{ Kind, Key, Name, Project string }
 		if !m.desktop(w, "accounts_unavailable", "this Bee does not manage API keys") || !decodeBody(w, r, &input) {
 			return
 		}
 		time.Sleep(900 * time.Millisecond)
 		m.mu.Lock()
-		status, code, message, models := m.keyCheck(input.Kind, input.Key)
+		status, code, message, models := m.keyCheck(input.Kind, input.Key, input.Project)
 		m.mu.Unlock()
 		if status != 200 {
 			refuse(w, status, code, message)
@@ -208,13 +220,13 @@ func (m *mock) apiKeyRoutes(mux *http.ServeMux) {
 		writeJSON(w, 200, map[string]any{"kind": input.Kind, "models": models, "last4": last4(strings.TrimSpace(input.Key))})
 	})
 	mux.HandleFunc("POST /v1/api-keys", func(w http.ResponseWriter, r *http.Request) {
-		var input struct{ Kind, Key, Name string }
+		var input struct{ Kind, Key, Name, Project string }
 		if !m.desktop(w, "accounts_unavailable", "this Bee does not manage API keys") || !decodeBody(w, r, &input) {
 			return
 		}
 		time.Sleep(1200 * time.Millisecond)
 		m.mu.Lock()
-		status, code, message, models := m.keyCheck(input.Kind, input.Key)
+		status, code, message, models := m.keyCheck(input.Kind, input.Key, input.Project)
 		if status == 200 && input.Kind != "openai_api" && slices.ContainsFunc(m.w.apiKeys, func(k apiKey) bool { return k.Kind == input.Kind }) {
 			status, code, message = 409, "api_key_kind_taken", "a "+kindLabels[input.Kind]+" key is already added; remove it first"
 		}
@@ -225,7 +237,7 @@ func (m *mock) apiKeyRoutes(mux *http.ServeMux) {
 		}
 		key := strings.TrimSpace(input.Key)
 		added := time.Now().UTC()
-		record := apiKey{ID: fmt.Sprintf("acc_key%d", time.Now().UnixNano()), Kind: input.Kind, Name: strings.TrimSpace(input.Name), Last4: last4(key), KeyFingerprint: keyPrint(key), Managed: "desktop", AddedAt: &added, Models: models, ListedModels: models}
+		record := apiKey{ID: fmt.Sprintf("acc_key%d", time.Now().UnixNano()), Kind: input.Kind, Name: strings.TrimSpace(input.Name), Last4: last4(key), KeyFingerprint: keyPrint(key), Managed: "desktop", AddedAt: &added, Models: models, ListedModels: models, Project: strings.TrimSpace(input.Project)}
 		var unselected []string
 		if i := slices.IndexFunc(m.w.apiKeys, func(k apiKey) bool { return k.Kind == "openai_api" }); input.Kind == "openai_api" && i >= 0 {
 			// The OpenAI API keys share the person's selection, which a
@@ -285,7 +297,7 @@ func (m *mock) apiKeyRoutes(mux *http.ServeMux) {
 		if input.Name != nil {
 			k.Name = strings.TrimSpace(*input.Name)
 		} else {
-			status, code, message, listed := m.keyCheck(k.Kind, *input.Key)
+			status, code, message, listed := m.keyCheck(k.Kind, *input.Key, k.Project)
 			if status != 200 {
 				m.mu.Unlock()
 				refuse(w, status, code, message)

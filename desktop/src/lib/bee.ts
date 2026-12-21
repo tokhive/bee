@@ -195,8 +195,8 @@ export type Review = {
   paused_until?: string;
 };
 
-/** The official API keys the app adds: OpenAI's, and Zhipu's two kinds. */
-export type ApiKind = "openai_api" | "zhipu_api" | "zhipu_coding";
+/** The official API keys the app adds: OpenAI's, Claude's, Google's two (Gemini API and Vertex AI) and Zhipu's two. */
+export type ApiKind = "openai_api" | "claude_api" | "gemini_api" | "vertex_api" | "zhipu_api" | "zhipu_coding";
 
 /** What Hive says of one official key, Bee's beewire.OfficialAPISupply. */
 export type OfficialSupply = {
@@ -228,6 +228,8 @@ export type ApiKey = {
   added_at?: string;
   /** The models selected for the key; the OpenAI API keys share theirs. */
   models: string[];
+  /** A Vertex AI key's Google Cloud project. */
+  project?: string;
   /** Absent while Hive cannot be asked. */
   supply?: OfficialSupply;
   /** Why Bee cannot read the key's file. */

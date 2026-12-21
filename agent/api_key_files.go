@@ -29,24 +29,16 @@ type apiKeyFiles struct {
 	transport http.RoundTripper
 	// listing, set by tests, stands in for the providers' model listings.
 	listing string
-	// everyKind takes every kind Bee adds, as bee api-key and the menu do;
-	// without it, only the desktop app's.
-	everyKind bool
+	// hive is the Hive the device is paired with, asked for the models a
+	// Vertex AI key is checked with; empty, the device configuration's.
+	hive string
 }
 
 func (f apiKeyFiles) egressPath() string { return defaultEgressPath(f.configPath) }
 
-// kinds are the kinds of key these files list and add.
-func (f apiKeyFiles) kinds() []string {
-	if f.everyKind {
-		return apiKeyKinds
-	}
-	return desktopKeyKinds
-}
-
-// kindRefusal is the refusal of a kind these files do not take.
-func (f apiKeyFiles) kindRefusal() error {
-	return refuse(http.StatusBadRequest, "invalid_request", "kind must be "+kindChoices(f.kinds()))
+// kindRefusal refuses a kind Bee does not add.
+func kindRefusal() error {
+	return refuse(http.StatusBadRequest, "invalid_request", "kind must be "+kindChoices(apiKeyKinds))
 }
 
 // kindChoices names kinds as "a, b or c".
@@ -68,13 +60,13 @@ func (f apiKeyFiles) views() ([]apiKeyView, error) {
 		return nil, err
 	}
 	views := []apiKeyView{}
-	for _, kind := range f.kinds() {
+	for _, kind := range apiKeyKinds {
 		entry, ok := entries[kind]
 		if !ok {
 			continue
 		}
 		for _, file := range entry.files() {
-			view := apiKeyView{Kind: kind, Managed: apiKeyManagedEgress, Models: entry.Models, file: file}
+			view := apiKeyView{Kind: kind, Managed: apiKeyManagedEgress, Models: entry.Models, Project: entry.Project, file: file}
 			if view.Models == nil {
 				view.Models = []string{}
 			}
@@ -132,18 +124,15 @@ func (f apiKeyFiles) own(id string) (apiKeyView, error) {
 // models it reaches, or why it cannot be added. It keeps nothing. A key Bee
 // cannot read may be replaced by the same key, which is how its file is
 // restored: replacing names that key's id.
-func (f apiKeyFiles) check(ctx context.Context, kind, key, replacing string) (apiKeyCheck, error) {
-	return f.checkKey(ctx, apiKeyRequest{Kind: kind, Key: key}, replacing)
-}
-
-// checkKey is check for a request that may name a Vertex AI key's project
-// and the models to check it with: Vertex AI lists no models to an API key,
-// so each is asked to count a short request's tokens, which is free.
-func (f apiKeyFiles) checkKey(ctx context.Context, request apiKeyRequest, replacing string) (apiKeyCheck, error) {
+//
+// A Vertex AI key's request names its project and the models to check it
+// with: Vertex AI lists no models to an API key, so each is asked to count
+// a short request's tokens, which is free.
+func (f apiKeyFiles) check(ctx context.Context, request apiKeyRequest, replacing string) (apiKeyCheck, error) {
 	kind, key := request.Kind, request.Key
 	platform, ok := apiKeyPlatforms[kind]
-	if !ok || !slices.Contains(f.kinds(), kind) {
-		return apiKeyCheck{}, f.kindRefusal()
+	if !ok {
+		return apiKeyCheck{}, kindRefusal()
 	}
 	project := strings.TrimSpace(request.Project)
 	probed := platform.probe != nil
@@ -201,7 +190,7 @@ func (f apiKeyFiles) add(ctx context.Context, request apiKeyRequest) (apiKeyView
 	if len([]rune(request.Name)) > 40 {
 		return apiKeyView{}, refuse(http.StatusBadRequest, "invalid_request", "name must be at most 40 characters")
 	}
-	checked, err := f.checkKey(ctx, request, "")
+	checked, err := f.check(ctx, request, "")
 	if err != nil {
 		return apiKeyView{}, err
 	}
@@ -265,15 +254,15 @@ func (f apiKeyFiles) add(ctx context.Context, request apiKeyRequest) (apiKeyView
 		return apiKeyView{}, err
 	}
 	added := record.AddedAt
-	return apiKeyView{ID: record.ID, Kind: record.Kind, Name: record.Name, Last4: record.Last4, KeyFingerprint: record.Fingerprint, Managed: apiKeyManagedDesktop, AddedAt: &added, Models: entry.Models, ListedModels: record.Listed, UnselectedModels: unselected, file: file}, nil
+	return apiKeyView{ID: record.ID, Kind: record.Kind, Name: record.Name, Last4: record.Last4, KeyFingerprint: record.Fingerprint, Managed: apiKeyManagedDesktop, AddedAt: &added, Models: entry.Models, Project: entry.Project, ListedModels: record.Listed, UnselectedModels: unselected, file: file}, nil
 }
 
 // selectModels sets the models a kind's keys supply; the OpenAI API keys
 // share theirs. With ownOnly, as in the desktop app, it changes only a
 // selection Bee made, not one written in the egress configuration by hand.
 func (f apiKeyFiles) selectModels(kind string, models []string, ownOnly bool) error {
-	if !slices.Contains(f.kinds(), kind) {
-		return f.kindRefusal()
+	if _, ok := apiKeyPlatforms[kind]; !ok {
+		return kindRefusal()
 	}
 	if len(models) == 0 || !beewire.ValidModelIDs(models) {
 		return refuse(http.StatusBadRequest, "invalid_request", "select 1 to 512 distinct model IDs")
@@ -399,14 +388,37 @@ func proxyTransport(connectProxy string) http.RoundTripper {
 	return officialTransport(address)
 }
 
+// vertexModels fills in the models a Vertex AI key is checked with when the
+// request names none: the Gemini models Hive offers, or else fallback.
+func (f apiKeyFiles) vertexModels(ctx context.Context, request *apiKeyRequest, fallback []string) error {
+	// A key with no valid project is refused before Hive is asked.
+	if request.Kind != "vertex_api" || len(request.Models) > 0 || !beewire.ValidProjectID(strings.TrimSpace(request.Project)) {
+		return nil
+	}
+	hive := f.hive
+	if hive == "" {
+		state, err := readState(f.configPath)
+		if err != nil {
+			return err
+		}
+		hive = state.Hive
+	}
+	models, err := hiveGeminiModels(ctx, hive)
+	switch {
+	case err == nil:
+		request.Models = models
+	case len(fallback) > 0:
+		request.Models = fallback
+	default:
+		return refuse(http.StatusBadGateway, "api_key_models_unknown", "could not read the Gemini models Hive offers to check the key with: "+err.Error())
+	}
+	return nil
+}
+
 // hiveGeminiModels are the Gemini text models Hive's public price list
 // offers, which a Vertex AI key is checked with when the person names none.
-func hiveGeminiModels(ctx context.Context, configPath string) ([]string, error) {
-	state, err := readState(configPath)
-	if err != nil {
-		return nil, err
-	}
-	origin, err := hiveOrigin(state.Hive)
+func hiveGeminiModels(ctx context.Context, hive string) ([]string, error) {
+	origin, err := hiveOrigin(hive)
 	if err != nil {
 		return nil, errors.New("this device names no Hive to ask; pair it first")
 	}

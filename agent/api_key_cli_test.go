@@ -538,14 +538,32 @@ func TestMenuAddsAVertexKey(t *testing.T) {
 	}
 }
 
-func TestDesktopKeysLeaveTheOtherKindsToBee(t *testing.T) {
+func TestDesktopAddsClaudeGeminiAndVertexKeys(t *testing.T) {
 	r, _ := newKeysRunner(t)
-	if _, err := r.addAPIKey(context.Background(), apiKeyRequest{Kind: "claude_api", Key: "good-claude-AAAA"}); refusalCode(err) != "invalid_request" {
-		t.Fatalf("the desktop app adding a Claude key: %v", err)
+	ctx := context.Background()
+	claude, err := r.addAPIKey(ctx, apiKeyRequest{Kind: "claude_api", Key: "good-claude-AAAA"})
+	if err != nil || !slices.Equal(claude.Models, []string{"claude-opus-5-5", "claude-sonnet-5-5"}) {
+		t.Fatalf("claude = %+v, %v", claude, err)
 	}
-	config, _ := apiKeyCLIFixture(t)
-	apiKeyRun(t, "good-claude-AAAA\n", "add", "--config", config, "--kind", "claude_api")
-	if views, _ := (apiKeyFiles{configPath: config}).views(); len(views) != 0 {
-		t.Fatalf("the desktop app lists %+v", views)
+	if _, err := r.addAPIKey(ctx, apiKeyRequest{Kind: "vertex_api", Key: "good-vertex-BBBB"}); refusalCode(err) != "invalid_request" {
+		t.Fatalf("a Vertex AI key with no project: %v", err)
+	}
+	// The app names only the project; Bee checks the key with the Gemini
+	// models Hive offers.
+	vertex, err := r.addAPIKey(ctx, apiKeyRequest{Kind: "vertex_api", Key: "good-vertex-BBBB", Project: "good-project-1"})
+	if err != nil || vertex.Project != "good-project-1" || !slices.Equal(vertex.Models, []string{"gemini-4-neon", "gemini-4-argon"}) {
+		t.Fatalf("vertex = %+v, %v", vertex, err)
+	}
+	views, err := r.apiKeys(ctx)
+	if err != nil || len(views) != 2 || views[1].Kind != "vertex_api" || views[1].Project != "good-project-1" {
+		t.Fatalf("views = %+v, %v", views, err)
+	}
+	// Replacing it keeps the project.
+	replaced, err := r.replaceAPIKey(ctx, vertex.ID, "good-vertex-CCCC")
+	if err != nil || replaced.Last4 != "CCCC" || replaced.Project != "good-project-1" {
+		t.Fatalf("replaced = %+v, %v", replaced, err)
+	}
+	if _, err := readEgressShape(defaultEgressPath(r.configPath)); err != nil {
+		t.Fatal(err)
 	}
 }

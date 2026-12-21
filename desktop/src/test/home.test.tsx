@@ -167,6 +167,23 @@ describe("account conclusions", () => {
     expect(await screen.findByRole("dialog", { name: "删除 OpenAI 账号？" })).toBeInTheDocument();
   });
 
+  it("account used by someone else: names who holds it", async () => {
+    const claimed = platform("claimed", "codex_account_in_use");
+    claimed.supply.holder = { email: "w***@g***.com", since: "2026-12-01T08:00:00Z", bee_online: false, bee_last_seen_at: "2026-12-20T10:30:00Z" };
+    await show(snapshot({ platforms: { claude: platform("ready"), openai: claimed } }));
+    const c = await screen.findByRole("article", { name: /OpenAI/ });
+    expect(within(c).getByText(/^占用方：TokHive 账号 w\*\*\*@g\*\*\*\.com，12\/1 \d\d:\d\d 起；对方的 Bee 最后在线于 12\/20 \d\d:\d\d。$/)).toBeInTheDocument();
+    expect(within(c).getByText(/TokHive 控制台“设备”页释放/)).toBeInTheDocument();
+  });
+
+  it("account released by an administrator: says so, not that someone holds it", async () => {
+    await show(snapshot({ platforms: { claude: platform("ready"), openai: platform("claimed", "codex_account_released") } }));
+    const c = await screen.findByRole("article", { name: /OpenAI/ });
+    expect(within(c).getByText("TokHive 管理员已将这个 ChatGPT 账号从你名下释放，你不能再共享它。")).toBeInTheDocument();
+    expect(within(c).queryByText(/占用方/)).not.toBeInTheDocument();
+    expect(within(c).getByRole("button", { name: "删除这个账号" })).toBeInTheDocument();
+  });
+
   it("restricted: contact support with the account number", async () => {
     const shell = await show(snapshot({ platforms: { claude: platform("ready"), openai: platform("suspended", "banned") } }));
     const c = await screen.findByRole("article", { name: /OpenAI/ });

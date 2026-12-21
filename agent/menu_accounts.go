@@ -231,7 +231,10 @@ func (m *managementMenu) accountRows(a beewire.PlatformAccount) [][3]string {
 	labels := map[string]string{"not_configured": m.text("No registered account", "尚未注册账号"), "ready": m.text("Authorization synchronized", "授权已同步"), "source_unavailable": m.text("Waiting for official sign-in recovery", "等待官方账号登录恢复"), "confirmation_required": m.text("Account change needs confirmation", "账号变更等待确认"), "authorization_rejected": m.text("Authorization rejected", "授权被拒绝")}
 	label := labels[a.Status]
 	if a.Status == "account_in_use" {
-		label = m.text("Account registered to another Provider; use a different account or ask the original Provider to release it (bee remove-account) or confirm an account switch", "账号已归属其他 Provider；请换用其他账号，或请原 Provider 解绑（bee remove-account）或确认换走账号")
+		label = m.text("Account registered to another Provider; use a different account, or ask that Provider to release it in its Bee, or on the Devices page of the TokHive console while its Bee is offline", "账号已归属其他 Provider；请换用其他账号，或请对方在自己的 Bee 中删除账号，或在其 Bee 离线时到 TokHive 控制台“设备”页释放账号")
+		if a.Released {
+			label = m.text("An administrator released this account from you, which bars you from registering it again; use a different account, or email hello@tokhive.ai", "管理员已将这个账号从你名下释放，你不能再登记它；请换用其他账号，如有疑问请发邮件到 hello@tokhive.ai")
+		}
 	}
 	if label == "" {
 		label = a.Status
@@ -243,6 +246,20 @@ func (m *managementMenu) accountRows(a beewire.PlatformAccount) [][3]string {
 	}
 	if a.PendingFingerprint != "" {
 		rows = append(rows, [3]string{"Pending fingerprint", "待确认账号指纹", a.PendingFingerprint})
+	}
+	if h := a.Holder; h != nil && a.Status == "account_in_use" {
+		rows = append(rows, [3]string{"Held by", "占用方", h.Email})
+		if !h.Since.IsZero() {
+			rows = append(rows, [3]string{"Held since", "占用时间", h.Since.Local().Format("2006-01-02 15:04")})
+		}
+		bee := m.text("no Bee online", "没有在线的 Bee")
+		switch {
+		case h.BeeOnline:
+			bee = m.text("online", "在线")
+		case !h.BeeLastSeenAt.IsZero():
+			bee = m.text("last online ", "最后在线 ") + h.BeeLastSeenAt.Local().Format("2006-01-02 15:04")
+		}
+		rows = append(rows, [3]string{"Holder's Bee", "占用方 Bee", bee})
 	}
 	return rows
 }

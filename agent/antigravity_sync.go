@@ -177,7 +177,8 @@ func (source *antigravitySource) synchronize(ctx context.Context, state localSta
 		return errors.New("Hive returned an unexpected platform for Google maintenance")
 	}
 	if result.Account.Status == "account_in_use" {
-		source.message(out, "account_in_use", accountStateLabels["account_in_use"]+"; new Google jobs paused")
+		label, _ := accountStateLabel(result.Account)
+		source.message(out, "account_in_use", label+"; new Google jobs paused")
 		return nil
 	}
 	if result.Account.Status == "confirmation_required" {

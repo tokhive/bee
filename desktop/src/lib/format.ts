@@ -64,6 +64,15 @@ export function resetTime(iso: string | undefined, t: Messages, now = new Date()
   return `${d.getMonth() + 1}/${d.getDate()} ${time}`;
 }
 
+/** 16:30 today, 12/20 09:00 another day: when something already happened. */
+export function pastTime(iso: string | undefined, now = new Date()): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return d.toDateString() === now.toDateString() ? time : `${d.getMonth() + 1}/${d.getDate()} ${time}`;
+}
+
 /** Minutes since iso, or null when within 15 minutes (fresh enough to say nothing). */
 export function staleMinutes(iso: string | undefined, now = Date.now()): number | null {
   if (!iso) return null;

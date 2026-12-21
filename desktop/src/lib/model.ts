@@ -127,7 +127,7 @@ function legacyStatus(state: string, reason: string): StatusId {
     case "action":
       if (reason.endsWith("_authorization_rejected")) return "rejected";
       if (reason.endsWith("_confirmation_required")) return "unconfirmed";
-      if (reason.endsWith("_account_in_use")) return "claimed";
+      if (reason.endsWith("_account_in_use") || reason.endsWith("_account_released")) return "claimed";
       if (reason === "model_unavailable") return "unsupported";
       return "expired";
   }

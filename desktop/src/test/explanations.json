@@ -603,8 +603,25 @@
     "zh": "这个 Google 账号已被另一个 TokHive 账号使用。"
    },
    "fix": {
-    "en": "Use a different account, or ask the other person to release it in TokHive.",
-    "zh": "你可以换用其他账号，或请对方在 TokHive 中释放它。"
+    "en": "Use a different account, or ask the other person to release it: in their Bee, or on the Devices page of the TokHive console while their Bee is offline.",
+    "zh": "你可以换用其他账号，或请对方释放它：在对方的 Bee 中删除账号，或在其 Bee 离线时到 TokHive 控制台“设备”页释放。"
+   }
+  },
+  {
+   "code": "antigravity_account_released",
+   "category": "action",
+   "action": "remove_account",
+   "title": {
+    "en": "Released by TokHive",
+    "zh": "已被管理员释放"
+   },
+   "cause": {
+    "en": "A TokHive administrator released this Google account from you, so you cannot share it again.",
+    "zh": "TokHive 管理员已将这个 Google 账号从你名下释放，你不能再共享它。"
+   },
+   "fix": {
+    "en": "Use a different account. If you think this is a mistake, contact TokHive support.",
+    "zh": "请换用其他账号；如果你认为有误，请联系 TokHive 客服。"
    }
   },
   {
@@ -762,8 +779,25 @@
     "zh": "这个 Claude 账号已被另一个 TokHive 账号使用。"
    },
    "fix": {
-    "en": "Use a different account, or ask the other person to release it in TokHive.",
-    "zh": "你可以换用其他账号，或请对方在 TokHive 中释放它。"
+    "en": "Use a different account, or ask the other person to release it: in their Bee, or on the Devices page of the TokHive console while their Bee is offline.",
+    "zh": "你可以换用其他账号，或请对方释放它：在对方的 Bee 中删除账号，或在其 Bee 离线时到 TokHive 控制台“设备”页释放。"
+   }
+  },
+  {
+   "code": "claude_account_released",
+   "category": "action",
+   "action": "remove_account",
+   "title": {
+    "en": "Released by TokHive",
+    "zh": "已被管理员释放"
+   },
+   "cause": {
+    "en": "A TokHive administrator released this Claude account from you, so you cannot share it again.",
+    "zh": "TokHive 管理员已将这个 Claude 账号从你名下释放，你不能再共享它。"
+   },
+   "fix": {
+    "en": "Use a different account. If you think this is a mistake, contact TokHive support.",
+    "zh": "请换用其他账号；如果你认为有误，请联系 TokHive 客服。"
    }
   },
   {
@@ -846,8 +880,25 @@
     "zh": "这个 ChatGPT 账号已被另一个 TokHive 账号使用。"
    },
    "fix": {
-    "en": "Use a different account, or ask the other person to release it in TokHive.",
-    "zh": "你可以换用其他账号，或请对方在 TokHive 中释放它。"
+    "en": "Use a different account, or ask the other person to release it: in their Bee, or on the Devices page of the TokHive console while their Bee is offline.",
+    "zh": "你可以换用其他账号，或请对方释放它：在对方的 Bee 中删除账号，或在其 Bee 离线时到 TokHive 控制台“设备”页释放。"
+   }
+  },
+  {
+   "code": "codex_account_released",
+   "category": "action",
+   "action": "remove_account",
+   "title": {
+    "en": "Released by TokHive",
+    "zh": "已被管理员释放"
+   },
+   "cause": {
+    "en": "A TokHive administrator released this ChatGPT account from you, so you cannot share it again.",
+    "zh": "TokHive 管理员已将这个 ChatGPT 账号从你名下释放，你不能再共享它。"
+   },
+   "fix": {
+    "en": "Use a different account. If you think this is a mistake, contact TokHive support.",
+    "zh": "请换用其他账号；如果你认为有误，请联系 TokHive 客服。"
    }
   },
   {

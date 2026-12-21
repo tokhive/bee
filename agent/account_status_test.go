@@ -80,6 +80,11 @@ func TestAccountStatusShowsTheLocalAccountBesideHives(t *testing.T) {
 			[]string{"no registered account", "Hive holds no account for openai yet"}},
 		{"in use", beewire.PlatformAccount{Platform: "openai", Status: "account_in_use", PendingFingerprint: fingerprint},
 			[]string{"another Provider", "different account"}},
+		{"in use by a known holder", beewire.PlatformAccount{Platform: "openai", Status: "account_in_use", PendingFingerprint: fingerprint,
+			Holder: &beewire.AccountHolder{Email: "w***@g***.com", Since: time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)}},
+			[]string{"held by the TokHive account w***@g***.com since 2026-12-01 08:00 UTC", "it has no Bee online", "Devices page of the TokHive console"}},
+		{"released", beewire.PlatformAccount{Platform: "openai", Status: "account_in_use", PendingFingerprint: fingerprint, Released: true},
+			[]string{"administrator released this account from you", "hello@tokhive.ai"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := accountStatusFixture(t, tc.account, true, time.Now().Add(time.Hour))
@@ -96,7 +101,7 @@ func TestAccountStatusShowsTheLocalAccountBesideHives(t *testing.T) {
 			}
 			// Hive accepts the pending account only while it waits for
 			// confirmation; an account another Provider holds can't be.
-			if tc.name == "in use" && strings.Contains(out.String(), "bee confirm-account") {
+			if tc.account.Status == "account_in_use" && strings.Contains(out.String(), "bee confirm-account") {
 				t.Fatalf("suggested confirming an account in use:\n%s", out.String())
 			}
 			if strings.Contains(out.String(), "synthetic-") || strings.Contains(out.String(), "confirmation-id-secret") {

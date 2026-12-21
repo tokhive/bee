@@ -47,6 +47,46 @@ type PlatformSupply struct {
 	// refusing its requests, such as verifying the account or appealing a
 	// suspension. Only Hive sees those refusals.
 	Notice *SupplyNotice `json:"notice,omitempty"`
+	// Holder is the Provider that holds the account this one's Bee tried to
+	// register, when another Provider holds it (an account_in_use reason).
+	Holder *AccountHolder `json:"holder,omitempty"`
+}
+
+// AccountHolder describes the Provider that holds a subscription account
+// another Provider's Bee is signed in to: enough for whoever is blocked to
+// recognize another TokHive account of their own, or someone they share the
+// subscription with, and to know whether its Bee could still release it. Hive
+// masks the email, as the person asking only proved they can sign in to the
+// subscription, not who they are to its holder.
+type AccountHolder struct {
+	// Email is the holder's TokHive email, masked, such as w***@g***.com.
+	Email string `json:"email"`
+	// Since is when the holder registered the account; zero when Hive did
+	// not record it.
+	Since time.Time `json:"since,omitzero"`
+	// BeeOnline is whether the holder's Bee is connected now.
+	BeeOnline bool `json:"bee_online"`
+	// BeeLastSeenAt is when the holder's Bee was last connected; zero when
+	// it never was or the holder has no Bee bound.
+	BeeLastSeenAt time.Time `json:"bee_last_seen_at,omitzero"`
+}
+
+// Describe says in one sentence who holds the account and whether their Bee
+// is connected, in English, with times in UTC.
+func (h AccountHolder) Describe() string {
+	text := "It is held by the TokHive account " + h.Email
+	if !h.Since.IsZero() {
+		text += " since " + h.Since.UTC().Format("2006-01-02 15:04 UTC")
+	}
+	switch {
+	case h.BeeOnline:
+		text += "; its Bee is online."
+	case !h.BeeLastSeenAt.IsZero():
+		text += "; its Bee was last online " + h.BeeLastSeenAt.UTC().Format("2006-01-02 15:04 UTC") + "."
+	default:
+		text += "; it has no Bee online."
+	}
+	return text
 }
 
 // SupplyNotice is an upstream's request to an account's owner: Reason is
@@ -121,6 +161,15 @@ type PlatformAccount struct {
 	// is what a fixed two second loop was. Zero from a Hive that predates the
 	// field, and an agent must keep its old cadence when it reads zero.
 	SourceValidUntil time.Time `json:"source_valid_until,omitzero"`
+	// Holder is the Provider that holds the account this one tried to
+	// register, for an account_in_use status.
+	Holder *AccountHolder `json:"holder,omitempty"`
+	// Released marks an account_in_use status that an administrator's
+	// release of the account from this Provider causes, rather than another
+	// Provider holding it: the release bars this Provider from registering
+	// it again. Status stays account_in_use, so a Bee that predates the field
+	// still stops supplying the account.
+	Released bool `json:"released,omitempty"`
 }
 
 type MaintenanceTask struct {

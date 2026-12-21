@@ -138,12 +138,25 @@ var statusRules = []statusRule{
 	},
 	{
 		id: "claimed", label: "Claimed", severity: SeverityError,
-		reasons: accountReasons("account_in_use"),
-		describe: func(s *SupplyStatus, platform string, _ PlatformSupply) {
+		reasons: func(platform string) []string {
+			return []string{AccountReason(platform, "account_in_use"), AccountReason(platform, AccountReleased)}
+		},
+		describe: func(s *SupplyStatus, platform string, supply PlatformSupply) {
+			useAnother := "Sign in to " + signInClients[platform] + " with an account no other Provider supplies, then confirm it with `bee account-status --platform " + platform + "` and `bee confirm-account` if Bee asks."
+			if s.Reason == AccountReason(platform, AccountReleased) {
+				// No other Provider need hold it: the release itself bars
+				// this one, so asking someone to release it would lead nowhere.
+				s.Summary = "An administrator released this account from you, which bars you from registering it again."
+				s.Steps = []string{useAnother, "If you think the release was a mistake, email hello@tokhive.ai."}
+				return
+			}
 			s.Summary = "Another Provider has registered this account, and an account supplies for one Provider only."
+			if supply.Holder != nil {
+				s.Summary += " " + supply.Holder.Describe()
+			}
 			s.Steps = []string{
-				"Sign in to " + signInClients[platform] + " with an account no other Provider supplies, then confirm it with `bee account-status --platform " + platform + "` and `bee confirm-account` if Bee asks.",
-				"Or have the Provider who registered this account release it: on that Provider's Bee, stop Bee and run `bee remove-account --platform " + platform + "`. This Bee retries by itself once the account is free. Pausing or disconnecting a Bee does not free it.",
+				useAnother,
+				"Or have the Provider who registered this account release it: in that Provider's Bee remove the account (`bee remove-account --platform " + platform + "`), or, while its Bee is offline, sign in to the TokHive console as that Provider, open Devices and choose Release account. This Bee retries by itself once the account is free. Pausing or disconnecting a Bee does not free it.",
 			}
 		},
 	},

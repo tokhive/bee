@@ -96,6 +96,9 @@ export type SupplyStatus = {
 /** What the upstream asked of the account's owner while refusing its requests. */
 export type SupplyNotice = { reason: string; url?: string; at: string };
 
+/** The Provider that holds an account another one tried to register; Hive masks the email. */
+export type AccountHolder = { email: string; since?: string; bee_online: boolean; bee_last_seen_at?: string };
+
 export type QuotaWindow = {
   scope?: string;
   seconds: number;
@@ -107,7 +110,7 @@ export type PlatformState = {
   /** Absent from a Bee that predates it. */
   status?: SupplyStatus;
   sharing: { state: SharingState; reason?: string };
-  supply: { platform: string; paused: boolean; ready: boolean; reasons: string[]; notice?: SupplyNotice };
+  supply: { platform: string; paused: boolean; ready: boolean; reasons: string[]; notice?: SupplyNotice; holder?: AccountHolder };
   capabilities: {
     status: string;
     plan?: string;

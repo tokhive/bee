@@ -13,7 +13,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Term } from "../components/ui/term";
 import type { Account, Detection, PlatformState, QuotaWindow } from "../lib/bee";
 import { describeError } from "../lib/errors";
-import { maskEmail, monthDay, planLabel, resetTime, shortFingerprint, staleMinutes, windowName } from "../lib/format";
+import { maskEmail, monthDay, pastTime, planLabel, resetTime, shortFingerprint, staleMinutes, windowName } from "../lib/format";
 import type { Messages, NoticeKind } from "../lib/i18n";
 import { ACCOUNT_STATUS_DOCS, BROWSER_SIGN_IN, managesAccounts, needsPerson, severityTone, statusOf, tightest, type CardStatus } from "../lib/model";
 import { cn } from "../lib/utils";
@@ -449,9 +449,21 @@ export function AccountRow({ account, status }: { account: Account; status: Card
     } else if (why.action === "remove_account") {
       buttons = removeButton;
     }
+    // Who holds an account another Provider registered, so the person can
+    // tell whether it is another TokHive account of theirs.
+    const holder = id === "claimed" ? platform?.supply.holder : undefined;
     reason = (
       <div className="text-[13px]">
         {cause}
+        {holder && (
+          <div className="mt-0.5">
+            {t.card.holder(
+              holder.email,
+              pastTime(holder.since),
+              holder.bee_online ? t.card.holderBee.online : holder.bee_last_seen_at ? t.card.holderBee.lastSeen(pastTime(holder.bee_last_seen_at)) : t.card.holderBee.none,
+            )}
+          </div>
+        )}
         {fix && (
           <div className="mt-0.5 text-muted">
             {t.card.how}

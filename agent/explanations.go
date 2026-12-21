@@ -166,7 +166,11 @@ func init() {
 		explain(p.prefix+"_account_in_use", categoryAction, actionRemoveAccount,
 			say("Used by someone else", "已被他人使用"),
 			say("This "+p.name+" account is already shared from another TokHive account.", "这个 "+p.name+" 账号已被另一个 TokHive 账号使用。"),
-			say("Use a different account, or ask the other person to release it in TokHive.", "你可以换用其他账号，或请对方在 TokHive 中释放它。"))
+			say("Use a different account, or ask the other person to release it: in their Bee, or on the Devices page of the TokHive console while their Bee is offline.", "你可以换用其他账号，或请对方释放它：在对方的 Bee 中删除账号，或在其 Bee 离线时到 TokHive 控制台“设备”页释放。"))
+		explain(p.prefix+"_account_released", categoryAction, actionRemoveAccount,
+			say("Released by TokHive", "已被管理员释放"),
+			say("A TokHive administrator released this "+p.name+" account from you, so you cannot share it again.", "TokHive 管理员已将这个 "+p.name+" 账号从你名下释放，你不能再共享它。"),
+			say("Use a different account. If you think this is a mistake, contact TokHive support.", "请换用其他账号；如果你认为有误，请联系 TokHive 客服。"))
 	}
 	for _, code := range []string{"codex_source_unavailable", "codex_authorization_rejected", "claude_source_unavailable", "claude_authorization_rejected"} {
 		e := explanations[code]

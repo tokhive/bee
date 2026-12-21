@@ -87,6 +87,9 @@ var supplyReasonLabels = map[string]string{
 	"claude_confirmation_required":  "Claude account changed; awaiting explicit confirmation",
 
 	"antigravity_account_in_use":         "Google account registered to another Provider",
+	"codex_account_released":             "OpenAI account released from you by an administrator",
+	"claude_account_released":            "Claude account released from you by an administrator",
+	"antigravity_account_released":       "Google account released from you by an administrator",
 	"antigravity_authorization_rejected": "Antigravity authorization rejected by Google",
 	"antigravity_source_unavailable":     "waiting for the Antigravity sign-in; run bee antigravity-login",
 	"antigravity_confirmation_required":  "Google account changed; awaiting explicit confirmation",

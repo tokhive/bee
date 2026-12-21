@@ -38,12 +38,9 @@ var apiKeyPlatforms = map[string]*officialAPIPlatform{
 	"zhipu_coding": &zhipuCoding,
 }
 
-// apiKeyKinds lists apiKeyPlatforms in the order bee api-key and the menu
-// show them.
+// apiKeyKinds lists apiKeyPlatforms in the order the app, bee api-key and
+// the menu show them.
 var apiKeyKinds = []string{"openai_api", "claude_api", "gemini_api", "vertex_api", "zhipu_api", "zhipu_coding"}
-
-// desktopKeyKinds are the kinds the desktop app shows and adds.
-var desktopKeyKinds = []string{"openai_api", "zhipu_api", "zhipu_coding"}
 
 type apiKeyRecord struct {
 	ID   string `json:"id"`
@@ -81,6 +78,8 @@ type apiKeyView struct {
 	// Models are the models the egress configuration selects for the key;
 	// the OpenAI API keys share one selection.
 	Models []string `json:"models"`
+	// Project is a Vertex AI key's Google Cloud project.
+	Project string `json:"project,omitempty"`
 	// Supply is what Hive says of the key, absent while it cannot be asked.
 	Supply  *beewire.OfficialAPISupply `json:"supply,omitempty"`
 	Problem *controlProblem            `json:"problem,omitempty"`
@@ -117,7 +116,7 @@ type apiKeyCheck struct {
 // apiKeyManager is what the control interface needs to manage API keys.
 type apiKeyManager interface {
 	apiKeys(ctx context.Context) ([]apiKeyView, error)
-	checkAPIKey(ctx context.Context, kind, key string) (apiKeyCheck, error)
+	checkAPIKey(ctx context.Context, request apiKeyRequest) (apiKeyCheck, error)
 	addAPIKey(ctx context.Context, request apiKeyRequest) (apiKeyView, error)
 	renameAPIKey(ctx context.Context, id, name string) (apiKeyView, error)
 	replaceAPIKey(ctx context.Context, id, key string) (apiKeyView, error)
@@ -257,7 +256,8 @@ func (r *desktopRunner) keyViews(context.Context) ([]apiKeyView, error) {
 // keyFiles are the files of this Bee's keys, reached as its sources reach
 // the providers.
 func (r *desktopRunner) keyFiles() apiKeyFiles {
-	return apiKeyFiles{configPath: r.configPath, transport: r.keyTransport(), listing: r.keyListing}
+	state, _ := r.status.device()
+	return apiKeyFiles{configPath: r.configPath, transport: r.keyTransport(), listing: r.keyListing, hive: state.Hive}
 }
 
 // keyTransport reaches the official services as the Bee's sources do,
@@ -268,13 +268,12 @@ func (r *desktopRunner) keyTransport() http.RoundTripper {
 
 // checkAPIKey reads the key's model listing, which costs nothing, and says
 // which models it reaches, or why it cannot be added. It keeps nothing.
-func (r *desktopRunner) checkAPIKey(ctx context.Context, kind, key string) (apiKeyCheck, error) {
-	return r.keyFiles().check(ctx, kind, key, "")
-}
-
-// checkKeyReplacing is checkAPIKey for a key to go in place of replacing's.
-func (r *desktopRunner) checkKeyReplacing(ctx context.Context, kind, key, replacing string) (apiKeyCheck, error) {
-	return r.keyFiles().check(ctx, kind, key, replacing)
+func (r *desktopRunner) checkAPIKey(ctx context.Context, request apiKeyRequest) (apiKeyCheck, error) {
+	files := r.keyFiles()
+	if err := files.vertexModels(ctx, &request, nil); err != nil {
+		return apiKeyCheck{}, err
+	}
+	return files.check(ctx, request, "")
 }
 
 func keyLabel(view apiKeyView) string {
@@ -291,7 +290,11 @@ func keyLabel(view apiKeyView) string {
 func (r *desktopRunner) addAPIKey(ctx context.Context, request apiKeyRequest) (apiKeyView, error) {
 	r.accountsMu.Lock()
 	defer r.accountsMu.Unlock()
-	view, err := r.keyFiles().add(ctx, request)
+	files := r.keyFiles()
+	if err := files.vertexModels(ctx, &request, nil); err != nil {
+		return apiKeyView{}, err
+	}
+	view, err := files.add(ctx, request)
 	if err != nil {
 		return apiKeyView{}, err
 	}
@@ -457,7 +460,14 @@ func (r *desktopRunner) replaceAPIKey(ctx context.Context, id, key string) (apiK
 		return apiKeyView{}, err
 	}
 	key = strings.TrimSpace(key)
-	checked, err := r.checkKeyReplacing(ctx, view.Kind, key, id)
+	// A Vertex AI key goes in with its project, checked with the models Hive
+	// offers, or the ones selected when Hive cannot be asked.
+	files := r.keyFiles()
+	request := apiKeyRequest{Kind: view.Kind, Key: key, Project: view.Project}
+	if err := files.vertexModels(ctx, &request, view.Models); err != nil {
+		return apiKeyView{}, err
+	}
+	checked, err := files.check(ctx, request, id)
 	if err != nil {
 		return apiKeyView{}, err
 	}

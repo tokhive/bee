@@ -13,7 +13,7 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from "../components/u
 import { toBeeError, type Account, type ApiKey, type ApiKind, type Detection, type PlatformId } from "../lib/bee";
 import { describeError } from "../lib/errors";
 import { localize, maskEmail, planLabel } from "../lib/format";
-import { accountsOf, keyKindOpen, PLATFORMS } from "../lib/model";
+import { accountsOf, KEY_GROUPS, keyKindOpen, PLATFORMS, type KeyGroup } from "../lib/model";
 import { cn, isMac } from "../lib/utils";
 import { Authorize } from "./Authorize";
 import { KeyKindStep, KeyStep } from "./AddKey";
@@ -101,6 +101,9 @@ export function AddAccount({ initialStep, platform: initialPlatform, replacing: 
   const { go, onboarding, behind } = useNav();
   const [step, setStep] = React.useState<AddStep>(initialPlatform || initialKind ? initialStep : "platform");
   const [keyKind, setKeyKind] = React.useState<ApiKind | undefined>(initialKind);
+  // The provider whose kinds of key are asked for first, Google or Zhipu.
+  const groupOf = (kind?: ApiKind) => (Object.keys(KEY_GROUPS) as KeyGroup[]).find((g) => (KEY_GROUPS[g] as readonly ApiKind[]).includes(kind as ApiKind));
+  const [keyGroup, setKeyGroup] = React.useState<KeyGroup | undefined>(groupOf(initialKind));
   const [platform, setPlatform] = React.useState<PlatformId | undefined>(initialPlatform);
   // Chosen by the person; until then the best way the detection allows.
   const [chosen, setChosen] = React.useState<Method | null>(initialStep === "import" ? "import" : null);
@@ -145,19 +148,24 @@ export function AddAccount({ initialStep, platform: initialPlatform, replacing: 
     </Button>
   );
 
-  if (step === "kind") return <KeyKindStep onBack={() => setStep("platform")} onPick={(kind) => (setKeyKind(kind), setStep("key"))} />;
+  if (step === "kind" && keyGroup) return <KeyKindStep group={keyGroup} onBack={() => setStep("platform")} onPick={(kind) => (setKeyKind(kind), setStep("key"))} />;
   if (step === "key" && keyKind) {
-    const steps = keyKind === "openai_api" ? 2 : 3;
-    const back = replacingKey ? undefined : () => setStep(keyKind === "openai_api" ? "platform" : "kind");
+    const grouped = groupOf(keyKind) !== undefined;
+    const steps = grouped ? 3 : 2;
+    const back = replacingKey ? undefined : () => setStep(grouped ? "kind" : "platform");
     return <KeyStep kind={keyKind} steps={steps} replacing={replacingKey} onBack={back} />;
   }
 
   if (step === "platform" || !platform || !names) {
     const keys = apiKeys ?? [];
-    const zhipuOpen = keyKindOpen(keys, "zhipu_api") || keyKindOpen(keys, "zhipu_coding");
+    const single = (kind: ApiKind) => () => (setKeyKind(kind), setKeyGroup(undefined), setStep("key"));
+    const grouped = (group: KeyGroup) => () => (setKeyGroup(group), setStep("kind"));
+    const groupOpen = (group: KeyGroup) => KEY_GROUPS[group].some((kind) => keyKindOpen(keys, kind));
     const keyCards = [
-      { id: "openai", mark: "openai_api" as const, card: t.keys.cards.openai, open: keyKindOpen(keys, "openai_api"), pick: () => (setKeyKind("openai_api"), setStep("key")) },
-      { id: "zhipu", mark: "zhipu_api" as const, card: t.keys.cards.zhipu, open: zhipuOpen, pick: () => setStep("kind") },
+      { id: "openai", mark: "openai_api" as const, card: t.keys.cards.openai, open: keyKindOpen(keys, "openai_api"), pick: single("openai_api") },
+      { id: "claude", mark: "claude_api" as const, card: t.keys.cards.claude, open: keyKindOpen(keys, "claude_api"), pick: single("claude_api") },
+      { id: "google", mark: "gemini_api" as const, card: t.keys.cards.google, open: groupOpen("google"), pick: grouped("google") },
+      { id: "zhipu", mark: "zhipu_api" as const, card: t.keys.cards.zhipu, open: groupOpen("zhipu"), pick: grouped("zhipu") },
     ];
     return (
       <AddPanel

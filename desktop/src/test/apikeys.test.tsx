@@ -154,7 +154,7 @@ describe("API keys", () => {
     const shell = await show([], (method, path) => {
       if (method === "POST" && path === "/v1/api-keys") return { ...company, id: "acc_new", name: "", last4: "9fK2", supply: undefined };
     });
-    expect(await screen.findByText(/或者 OpenAI、智谱的 API Key/)).toBeInTheDocument();
+    expect(await screen.findByText(/或者 OpenAI、Claude、Google、智谱的 API Key/)).toBeInTheDocument();
     const dialog = await openAdd();
     expect(within(dialog).getByText("订阅账号")).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: /^OpenAI API/ }));
@@ -221,6 +221,58 @@ describe("API keys", () => {
     await userEvent.type(screen.getByLabelText("名称（可选）"), "家里");
     await userEvent.click(screen.getByRole("button", { name: "验证并开始共享" }));
     expect(shell.calls).toContainEqual({ method: "POST", path: "/v1/api-keys", body: { kind: "zhipu_api", key: "zp-key-Ab12", name: "家里" } });
+  });
+
+  it("adds a Claude API key in two steps", async () => {
+    const shell = await show([], (method, path) => {
+      if (method === "POST" && path === "/v1/api-keys") return { ...company, id: "acc_claude", kind: "claude_api", name: "", last4: "Cl4u", models: ["claude-opus-5-5"], supply: undefined };
+    });
+    const dialog = await openAdd();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^Claude API/ }));
+    expect(screen.getByRole("heading", { name: "添加 Claude API Key" })).toBeInTheDocument();
+    expect(screen.getByText("第 2 步，共 2 步 · 粘贴 Key")).toBeInTheDocument();
+    expect(screen.getByText(/console.anthropic.com/)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Key"), "sk-ant-Cl4u");
+    await userEvent.click(screen.getByRole("button", { name: "验证并开始共享" }));
+    expect(shell.calls).toContainEqual({ method: "POST", path: "/v1/api-keys", body: { kind: "claude_api", key: "sk-ant-Cl4u" } });
+    expect(await screen.findByRole("article", { name: "Claude API ·Cl4u" })).toBeInTheDocument();
+  });
+
+  it("Google asks which kind first, and a Vertex AI key needs its project", async () => {
+    const gemini: ApiKey = { ...company, id: "acc_gem", kind: "gemini_api", name: "", last4: "Gm1n", models: ["gemini-4-neon"] };
+    const shell = await show([gemini], (method, path) => {
+      if (method === "POST" && path === "/v1/api-keys") return { ...company, id: "acc_vtx", kind: "vertex_api", name: "", last4: "Vx7a", project: "my-project-123456", models: ["gemini-4-neon"], supply: undefined };
+    });
+    const dialog = await openAdd();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^Google Gemini/ }));
+    expect(screen.getByRole("heading", { name: "添加 Google Gemini Key" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Gemini API Key" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("radio", { name: "Vertex AI Key" })).toHaveAttribute("aria-checked", "true");
+    await userEvent.click(screen.getByRole("button", { name: "下一步" }));
+    expect(screen.getByText("第 3 步，共 3 步 · 粘贴 Key")).toBeInTheDocument();
+    expect(screen.getByText(/对 TokHive 在售的每个 Gemini 模型计算一次 Token 数/)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Key"), "AQ.vertex-Vx7a");
+    const submit = screen.getByRole("button", { name: "验证并开始共享" });
+    expect(submit).toBeDisabled();
+    await userEvent.type(screen.getByLabelText("Google Cloud 项目 ID"), "my-project-123456");
+    await userEvent.click(submit);
+    expect(shell.calls).toContainEqual({ method: "POST", path: "/v1/api-keys", body: { kind: "vertex_api", key: "AQ.vertex-Vx7a", project: "my-project-123456" } });
+    const row = await screen.findByRole("article", { name: "Vertex AI ·Vx7a" });
+    expect(row).toBeInTheDocument();
+  });
+
+  it("a Vertex AI key Google refuses says what to check", async () => {
+    await show([], (method, path) => {
+      if (method === "POST" && path === "/v1/api-keys") refuse(422, "api_key_rejected");
+    });
+    const dialog = await openAdd();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^Google Gemini/ }));
+    await userEvent.click(screen.getByRole("radio", { name: "Vertex AI Key" }));
+    await userEvent.click(screen.getByRole("button", { name: "下一步" }));
+    await userEvent.type(screen.getByLabelText("Key"), "AQ.bad");
+    await userEvent.type(screen.getByLabelText("Google Cloud 项目 ID"), "my-project-123456");
+    await userEvent.click(screen.getByRole("button", { name: "验证并开始共享" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("项目是否已启用 Vertex AI API");
   });
 
   it("the Coding Plan warning shows when it is chosen", async () => {

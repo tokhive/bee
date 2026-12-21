@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/tokhive/bee/beewire"
 	"golang.org/x/term"
 )
 
@@ -217,8 +218,13 @@ func (m *managementMenu) vertexRequest(request *apiKeyRequest) (ok bool, err err
 		m.note("No project entered; nothing was changed.", "未输入项目 ID，未做任何更改。")
 		return false, nil
 	}
+	if !beewire.ValidProjectID(project) {
+		m.note("That is not a Google Cloud project ID, such as my-project-123456; nothing was changed.", "项目 ID 格式不对（例如 my-project-123456），未做任何更改。")
+		return false, nil
+	}
 	request.Project = project
-	models, err := hiveGeminiModels(m.ctx, m.configPath)
+	err = m.keyFiles().vertexModels(m.ctx, request, nil)
+	models := request.Models
 	if err == nil {
 		request.Models = models
 		m.field("Models to check", "待核对模型", strings.Join(models, ", "))

@@ -119,7 +119,7 @@ var apiKeyCommandListing string
 // cliKeyFiles reaches the providers through the proxy the egress
 // configuration or the desktop app names, as bee run would.
 func cliKeyFiles(configPath string) apiKeyFiles {
-	files := apiKeyFiles{configPath: configPath, listing: apiKeyCommandListing, everyKind: true}
+	files := apiKeyFiles{configPath: configPath, listing: apiKeyCommandListing}
 	shape := &egressConfig{}
 	if _, err := os.Lstat(files.egressPath()); err == nil {
 		if shape, err = readEgressShape(files.egressPath()); err != nil {
@@ -159,20 +159,6 @@ func modelList(models string) []string {
 		}
 	}
 	return list
-}
-
-// vertexModels are the models a Vertex AI key is checked with: those the
-// request names, or else the Gemini models Hive offers.
-func vertexModels(ctx context.Context, configPath string, request *apiKeyRequest) error {
-	if request.Kind != "vertex_api" || len(request.Models) > 0 {
-		return nil
-	}
-	models, err := hiveGeminiModels(ctx, configPath)
-	if err != nil {
-		return fmt.Errorf("could not read the Gemini models Hive offers to check the key with (%v); name them with --models", err)
-	}
-	request.Models = models
-	return nil
 }
 
 func listAPIKeys(ctx context.Context, files apiKeyFiles, asJSON bool, out io.Writer) error {
@@ -258,8 +244,8 @@ func addAPIKeyCommand(ctx context.Context, files apiKeyFiles, request apiKeyRequ
 	if kind != "vertex_api" && (request.Project != "" || len(request.Models) > 0) {
 		return errors.New("--project and --models are for a vertex_api key only")
 	}
-	if err := vertexModels(ctx, files.configPath, &request); err != nil {
-		return err
+	if err := files.vertexModels(ctx, &request, nil); err != nil {
+		return fmt.Errorf("%w; name them with --models", err)
 	}
 	key, err := keyInput(ctx, keyFile, out)
 	if err != nil {

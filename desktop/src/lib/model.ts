@@ -192,7 +192,12 @@ export const severityTone: Record<Severity, Tone> = {
 };
 
 /** The official keys in the order the window lists them. */
-export const API_KINDS: ApiKind[] = ["openai_api", "zhipu_api", "zhipu_coding"];
+export const API_KINDS: ApiKind[] = ["openai_api", "claude_api", "gemini_api", "vertex_api", "zhipu_api", "zhipu_coding"];
+
+/** The providers that offer more than one kind of key, asked for which first. */
+export const KEY_GROUPS = { google: ["gemini_api", "vertex_api"], zhipu: ["zhipu_api", "zhipu_coding"] } as const satisfies Record<string, readonly ApiKind[]>;
+
+export type KeyGroup = keyof typeof KEY_GROUPS;
 
 /** How many OpenAI API keys one Provider may supply. */
 export const MAX_OPENAI_KEYS = 16;

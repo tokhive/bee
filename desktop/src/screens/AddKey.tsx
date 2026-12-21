@@ -1,6 +1,7 @@
-// Adding an official API key: for Zhipu, which kind of key first; then the
-// key itself, which Bee checks by reading the provider's model list before
-// keeping it. The same page replaces a key the app added.
+// Adding an official API key: for Google and Zhipu, which kind of key first;
+// then the key itself, which Bee checks by reading the provider's model list
+// (for Vertex AI, which lists none, by counting tokens on each Gemini model
+// TokHive sells) before keeping it. The same page replaces a key the app added.
 import * as React from "react";
 import { useApp } from "../app/context";
 import { useNav } from "../app/nav";
@@ -8,18 +9,19 @@ import { Button } from "../components/ui/button";
 import { Callout } from "../components/ui/bits";
 import { toBeeError, type ApiKey, type ApiKind } from "../lib/bee";
 import { describeError } from "../lib/errors";
-import { keyKindOpen } from "../lib/model";
+import { KEY_GROUPS, keyKindOpen, type KeyGroup } from "../lib/model";
 import { AddPanel, Option } from "./AddAccount";
 
-/** Zhipu's two kinds of key: which one to add. */
-export function KeyKindStep({ onBack, onPick }: { onBack: () => void; onPick: (kind: ApiKind) => void }) {
+/** A provider's kinds of key, Google's or Zhipu's: which one to add. */
+export function KeyKindStep({ group, onBack, onPick }: { group: KeyGroup; onBack: () => void; onPick: (kind: ApiKind) => void }) {
   const { t, apiKeys } = useApp();
   const k = t.keys;
   const open = (kind: ApiKind) => keyKindOpen(apiKeys ?? [], kind);
-  const [kind, setKind] = React.useState<ApiKind | null>(open("zhipu_api") ? "zhipu_api" : open("zhipu_coding") ? "zhipu_coding" : null);
+  const options = KEY_GROUPS[group];
+  const [kind, setKind] = React.useState<ApiKind | null>(options.find(open) ?? null);
   return (
     <AddPanel
-      title={k.kindTitle}
+      title={k.kindTitle[group]}
       sub={k.kindStep}
       footer={
         <>
@@ -32,8 +34,8 @@ export function KeyKindStep({ onBack, onPick }: { onBack: () => void; onPick: (k
         </>
       }
     >
-      <div role="radiogroup" aria-label={k.kindTitle} className="flex flex-col gap-2">
-        {(["zhipu_api", "zhipu_coding"] as const).map((option) => (
+      <div role="radiogroup" aria-label={k.kindTitle[group]} className="flex flex-col gap-2">
+        {options.map((option) => (
           <Option
             key={option}
             checked={kind === option}
@@ -68,6 +70,12 @@ export function KeyStep({ kind, steps, replacing, onBack }: { kind: ApiKind; ste
   const names = k.kinds[kind];
   const [key, setKey] = React.useState("");
   const [name, setName] = React.useState("");
+  // Vertex AI needs the key's project; a replacement keeps the one it had.
+  const vertex = kind === "vertex_api" && !replacing;
+  const [project, setProject] = React.useState("");
+  const projectId = React.useId();
+  const projectHintId = React.useId();
+  const ready = Boolean(key.trim()) && (!vertex || Boolean(project.trim()));
   const [shown, setShown] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<{ text: string; network: boolean } | null>(null);
@@ -81,7 +89,7 @@ export function KeyStep({ kind, steps, replacing, onBack }: { kind: ApiKind; ste
     try {
       const added = replacing
         ? await shell.request<ApiKey>("PATCH", `/v1/api-keys/${replacing.id}`, { key: key.trim() })
-        : await shell.request<ApiKey>("POST", "/v1/api-keys", { kind, key: key.trim(), ...(name.trim() ? { name: name.trim() } : {}) });
+        : await shell.request<ApiKey>("POST", "/v1/api-keys", { kind, key: key.trim(), ...(name.trim() ? { name: name.trim() } : {}), ...(vertex ? { project: project.trim() } : {}) });
       const label = k.label(added?.name || names.name, added?.last4);
       await reloadKeys();
       // The keys share the person's selection, which a new key does not change.
@@ -90,7 +98,7 @@ export function KeyStep({ kind, steps, replacing, onBack }: { kind: ApiKind; ste
       go(onboarding ? { name: "done" } : { name: "accounts" });
     } catch (err) {
       const e = toBeeError(err);
-      const text = k.errors[e.code] ?? describeError(err, explain, t).text;
+      const text = (kind === "vertex_api" && e.code === "api_key_rejected" ? k.vertexRejected : k.errors[e.code]) ?? describeError(err, explain, t).text;
       setError({ text, network: e.code === "api_key_unreachable" });
     } finally {
       setBusy(false);
@@ -109,7 +117,7 @@ export function KeyStep({ kind, steps, replacing, onBack }: { kind: ApiKind; ste
               {t.add.back}
             </Button>
           )}
-          <Button busy={busy} disabled={!key.trim()} onClick={submit}>
+          <Button busy={busy} disabled={!ready} onClick={submit}>
             {busy ? k.checking : replacing ? k.submitReplace : k.submit}
           </Button>
         </>
@@ -119,7 +127,7 @@ export function KeyStep({ kind, steps, replacing, onBack }: { kind: ApiKind; ste
         className="flex flex-col gap-3"
         onSubmit={(e) => {
           e.preventDefault();
-          if (key.trim() && !busy) submit();
+          if (ready && !busy) submit();
         }}
       >
         <div className="flex flex-col gap-1.5">
@@ -152,6 +160,31 @@ export function KeyStep({ kind, steps, replacing, onBack }: { kind: ApiKind; ste
             {names.where}
           </span>
         </div>
+        {vertex && (
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor={projectId} className="text-[12.5px] font-medium">
+              {k.project}
+            </label>
+            <input
+              id={projectId}
+              value={project}
+              autoComplete="off"
+              spellCheck={false}
+              autoCapitalize="off"
+              autoCorrect="off"
+              placeholder="my-project-123456"
+              aria-describedby={projectHintId}
+              onChange={(e) => {
+                setProject(e.target.value);
+                setError(null);
+              }}
+              className="rounded-lg border border-line-strong bg-card px-2.5 py-1.5 font-mono text-[13px] text-fg"
+            />
+            <span id={projectHintId} className="text-xs text-muted">
+              {k.projectHint}
+            </span>
+          </div>
+        )}
         {!replacing && (
           <div className="flex flex-col gap-1.5">
             <label htmlFor={nameId} className="text-[12.5px] font-medium">
@@ -182,7 +215,7 @@ export function KeyStep({ kind, steps, replacing, onBack }: { kind: ApiKind; ste
         </Callout>
       )}
       {kind === "zhipu_coding" && !replacing && <p className="m-0 text-xs text-warn">{k.codingNote}</p>}
-      <p className="m-0 text-xs text-muted">{k.checkNote}</p>
+      <p className="m-0 text-xs text-muted">{kind === "vertex_api" ? k.vertexCheckNote : k.checkNote}</p>
     </AddPanel>
   );
 }

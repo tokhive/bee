@@ -131,8 +131,9 @@ func (cfg *egressConfig) admitStream(host string) (func(), bool) {
 }
 
 // admitLeaseStream registers a residential stream on an already signed lease.
-// While draining, only leases issued before the drain began are in-flight work:
-// a lease created after draining started would extend shutdown indefinitely.
+// While draining, only leases this Bee had already admitted before the drain
+// began are in-flight work: a lease first seen after draining started would
+// extend shutdown indefinitely.
 func (cfg *egressConfig) admitLeaseStream(token string) (func(), bool) {
 	dc := cfg.drainController()
 	if dc == nil {
@@ -143,7 +144,7 @@ func (cfg *egressConfig) admitLeaseStream(token string) (func(), bool) {
 	if dc.stopping {
 		return nil, false
 	}
-	if dc.draining && !cfg.residential.validLease(token, dc.started) {
+	if dc.draining && !cfg.residential.admittedLease(token) {
 		return nil, false
 	}
 	return cfg.beginStream(""), true
@@ -866,8 +867,8 @@ func (cfg *egressConfig) serveStream(out io.Writer) func(context.Context, *tunne
 				egressDebug("stream rejected: residential egress is not configured")
 				return
 			}
-			// A stream on a lease signed before draining began is in-flight
-			// work: it continues while draining and holds the graceful stop open.
+			// A stream on a lease this Bee already admitted is in-flight work:
+			// it continues while draining and holds the graceful stop open.
 			release, ok := cfg.admitLeaseStream(open.Lease)
 			if !ok {
 				return

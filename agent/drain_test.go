@@ -676,14 +676,30 @@ func TestRearmableStopSignalAfterResume(t *testing.T) {
 	waitForDrain(t, "resumed drain to finish", func() bool { return runCtx.Err() != nil })
 }
 
-// Only a lease issued before the drain started is in-flight work. A lease
-// created after draining began (or an invalid one) must not extend shutdown.
+// Only a lease this Bee had already admitted before the drain is in-flight
+// work. Admission does not compare Hive's lease timestamps with the local
+// clock, so skew in either direction cannot admit a new lease or refuse one
+// already in use.
 func TestDrainAdmitsOnlyPreDrainLeases(t *testing.T) {
 	plane, key := residentialForTest(t, "", true)
-	oldToken := residentialToken(t, key, beewire.EgressLease{ID: "old", NotBefore: time.Now().Add(-time.Minute).Unix()})
-	newToken := residentialToken(t, key, beewire.EgressLease{ID: "new", NotBefore: time.Now().Unix()})
+	// Hive's clock is ahead of the Bee's: this pre-drain lease has a NotBefore
+	// after the local drain start.
+	oldToken := residentialToken(t, key, beewire.EgressLease{ID: "old", NotBefore: time.Now().Add(30 * time.Second).Unix()})
+	// A lease first seen during the drain can carry any timestamp, including
+	// one that looks older than the local drain start.
+	newToken := residentialToken(t, key, beewire.EgressLease{ID: "new", NotBefore: time.Now().Add(-time.Minute).Unix()})
 	otherKey := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, beewire.EgressKeyBytes))
 	forgedToken := residentialToken(t, otherKey, beewire.EgressLease{ID: "forged", NotBefore: time.Now().Add(-time.Minute).Unix()})
+
+	// The old lease was already admitted before the drain began.
+	oldLease, err := beewire.ParseEgressLease(oldToken, key.Public().(ed25519.PublicKey), plane.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := plane.admit(oldLease, oldLease.BPS); !ok {
+		t.Fatal("pre-drain lease was not admitted")
+	}
+	plane.release(oldLease.ID)
 
 	status := drainStatusForTest()
 	egress := &egressConfig{residential: plane}
@@ -697,12 +713,12 @@ func TestDrainAdmitsOnlyPreDrainLeases(t *testing.T) {
 	}
 	for _, token := range []string{newToken, forgedToken} {
 		if _, ok := egress.admitLeaseStream(token); ok {
-			t.Fatalf("draining Bee admitted a bad lease: started=%d token=%q", dc.started.Unix(), token[:min(len(token), 40)])
+			t.Fatalf("draining Bee admitted a new or invalid lease: token=%q", token[:min(len(token), 40)])
 		}
 	}
 	release, ok := egress.admitLeaseStream(oldToken)
 	if !ok {
-		t.Fatal("draining Bee refused a lease issued before the drain")
+		t.Fatal("draining Bee refused a lease it had already admitted")
 	}
 	release()
 }
@@ -775,4 +791,192 @@ func TestParentLossDrainIsNotResumable(t *testing.T) {
 	}
 	release()
 	waitForDrain(t, "drain to finish", func() bool { return runCtx.Err() != nil })
+}
+
+// A parent-loss drain cannot be resumed even before the watcher marks the
+// loss, and a refused resume must not reset the drain deadline.
+func TestParentLossBlocksResumeWhileDraining(t *testing.T) {
+	oldPoll := drainPoll.Load()
+	drainPoll.Store(10 * time.Millisecond)
+	defer func() { drainPoll.Store(oldPoll) }()
+
+	status := drainStatusForTest()
+	egress := &egressConfig{}
+	egress.setDrainStatus(status)
+	lossDone := make(chan struct{})
+	parent := withParentLoss(withRunStatus(context.Background(), status), lossDone)
+	runCtx, stop := withDrainControl(parent, status, egress)
+	defer stop()
+	dc := status.drainController()
+	release := egress.beginStream("api.anthropic.com")
+
+	if err := dc.SetDraining(true); err != nil {
+		t.Fatal(err)
+	}
+	dc.mu.Lock()
+	started, generation := dc.started, dc.generation
+	dc.mu.Unlock()
+	close(lossDone)
+	if err := dc.SetDraining(false); err == nil {
+		t.Fatal("a drain was resumed after the parent disappeared")
+	}
+	dc.mu.Lock()
+	changed, newStarted, newGeneration := dc.generation != generation || !dc.started.Equal(started), dc.started, dc.generation
+	dc.mu.Unlock()
+	if changed {
+		t.Fatalf("refused resume changed drain state: generation %d->%d, started %v->%v", generation, newGeneration, started, newStarted)
+	}
+	if !dc.Draining() {
+		t.Fatal("Bee stopped draining after a refused resume")
+	}
+	release()
+	waitForDrain(t, "parent-loss drain to finish", func() bool { return runCtx.Err() != nil })
+}
+
+// A resume accepted just before the parent disappears must still drain again:
+// the watcher keeps watching parent loss across resumes.
+func TestParentLossAfterResumeDrainsAgain(t *testing.T) {
+	oldPoll := drainPoll.Load()
+	drainPoll.Store(10 * time.Millisecond)
+	defer func() { drainPoll.Store(oldPoll) }()
+
+	status := drainStatusForTest()
+	egress := &egressConfig{}
+	egress.setDrainStatus(status)
+	lossDone := make(chan struct{})
+	parent := withParentLoss(withRunStatus(context.Background(), status), lossDone)
+	runCtx, stop := withDrainControl(parent, status, egress)
+	defer stop()
+	dc := status.drainController()
+	release := egress.beginStream("api.anthropic.com")
+
+	if err := dc.SetDraining(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := dc.SetDraining(false); err != nil {
+		t.Fatal(err)
+	}
+	close(lossDone)
+	waitForDrain(t, "parent-loss drain after resume", dc.Draining)
+	if runCtx.Err() != nil {
+		t.Fatal("Bee stopped while a stream was active")
+	}
+	if err := dc.SetDraining(false); err == nil {
+		t.Fatal("a parent-loss drain was resumed")
+	}
+	release()
+	waitForDrain(t, "parent-loss drain to finish", func() bool { return runCtx.Err() != nil })
+}
+
+// A stop must wait for a PUT carrying the opposite state to resolve before
+// trusting an earlier acknowledgement, and reconcile the desired state before
+// cancelling the run.
+func TestStopWaitsForOpposingPendingReport(t *testing.T) {
+	oldSync := drainSyncEvery.Load()
+	drainSyncEvery.Store(20 * time.Millisecond)
+	defer func() { drainSyncEvery.Store(oldSync) }()
+
+	falseStarted := make(chan struct{})
+	releaseFalse := make(chan struct{})
+	var falseOnce, releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseFalse) }) }
+	var trueAcks atomic.Int32
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != beewire.DrainPath {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var state beewire.DrainState
+		if json.NewDecoder(r.Body).Decode(&state) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if state.Draining {
+			trueAcks.Add(1)
+			json.NewEncoder(w).Encode(state)
+			return
+		}
+		falseOnce.Do(func() { close(falseStarted) })
+		<-releaseFalse
+		json.NewEncoder(w).Encode(state)
+	}))
+	defer hive.Close()
+	defer release()
+
+	status := newRunStatus()
+	status.setDevice(localState{Hive: hive.URL, Credential: "bee_credential", Identity: &beewire.Identity{ID: "dev_1"}}, bindingPaired)
+	runCtx, stop := context.WithCancel(context.Background())
+	defer stop()
+	egress := &egressConfig{}
+	egress.setDrainStatus(status)
+	var canceled atomic.Bool
+	dc := newDrainController(status, egress, func() {
+		canceled.Store(true)
+		stop()
+	}, time.Minute)
+	status.setDrainController(dc)
+	syncDone := make(chan struct{})
+	go func() { defer close(syncDone); dc.syncLoop(runCtx) }()
+	defer func() { stop(); <-syncDone }()
+
+	releaseStream := egress.beginStream("api.anthropic.com")
+	if err := dc.SetDraining(true); err != nil {
+		t.Fatal(err)
+	}
+	waitForDrain(t, "first drain report", func() bool {
+		dc.mu.Lock()
+		defer dc.mu.Unlock()
+		return dc.reported != nil && *dc.reported && !dc.needsSyncLocked()
+	})
+	if err := dc.SetDraining(false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-falseStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no resume report reached Hive")
+	}
+	releaseStream()
+	if err := dc.SetDraining(true); err != nil {
+		t.Fatal(err)
+	}
+	waitForDrain(t, "stopping", func() bool {
+		dc.mu.Lock()
+		defer dc.mu.Unlock()
+		return dc.stopping
+	})
+	time.Sleep(100 * time.Millisecond)
+	if canceled.Load() {
+		t.Fatal("stop cancelled the run while a report of the opposite state was in flight")
+	}
+	release()
+	waitForDrain(t, "corrective report and stop", canceled.Load)
+	if got := trueAcks.Load(); got < 2 {
+		t.Fatalf("Hive received %d draining=true reports, want a corrective one after the resume write", got)
+	}
+	if code := status.leaveCode(); code != beewire.CloseDrained {
+		t.Fatalf("leave code = %d, want %d", code, beewire.CloseDrained)
+	}
+}
+
+// A reconnect handshake records the state it carried, but does not discard a
+// report whose outcome is still unknown: that request may reach Hive after
+// the handshake.
+func TestConnectedKeepsAmbiguousReportForReconciliation(t *testing.T) {
+	status := drainStatusForTest()
+	dc := newDrainController(status, nil, func() {}, time.Minute)
+	status.setDrainController(dc)
+	dc.mu.Lock()
+	dc.needsReport = true
+	dc.reported = nil
+	dc.mu.Unlock()
+	dc.connected(false)
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+	if !dc.needsReport {
+		t.Fatal("handshake cleared an ambiguous report that still needs reconciliation")
+	}
+	if dc.reported == nil || *dc.reported {
+		t.Fatalf("reported = %v, want false from the handshake", dc.reported)
+	}
 }

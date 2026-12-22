@@ -94,11 +94,19 @@ type drainController struct {
 	generation uint64
 	closeCode  int
 	started    time.Time
+	// parentLoss closes when the process that started Bee is gone. It is read
+	// under mu together with a resume decision.
+	parentLoss <-chan struct{}
 	// reported is the drain state Hive last confirmed from a handshake or PUT.
 	reported *bool
+	// pending is the state of a PUT that is in flight, if any. awaitReport
+	// waits for a pending write of the opposite state to resolve so it cannot
+	// overwrite the state Hive already confirmed.
+	pending *bool
 	// needsReport marks an ambiguous write: Hive may hold another state than
 	// desired, so the latest desired state must be PUT again even if it
-	// matches reported.
+	// matches reported. A handshake does not clear it, since a request issued
+	// before the handshake can still reach Hive afterwards.
 	needsReport bool
 	// handshakeEpoch increments on each successful handshake so an older PUT
 	// response cannot overwrite the state that handshake established.
@@ -130,6 +138,7 @@ func newDrainController(status *runStatus, egress *egressConfig, cancelRun conte
 func withDrainControl(parent context.Context, status *runStatus, egress *egressConfig) (context.Context, func()) {
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(parent))
 	dc := newDrainController(status, egress, cancel, drainTimeout)
+	dc.parentLoss, _ = parent.Value(parentLossKey{}).(<-chan struct{})
 	status.setDrainController(dc)
 	if egress != nil {
 		egress.setDrainStatus(status)
@@ -137,6 +146,21 @@ func withDrainControl(parent context.Context, status *runStatus, egress *egressC
 	go dc.watch(parent, runCtx)
 	go dc.syncLoop(runCtx)
 	return runCtx, cancel
+}
+
+// parentGoneLocked reports whether the process that started Bee is gone.
+// Caller holds c.mu.
+func (c *drainController) parentGoneLocked() bool {
+	if c.parentLost {
+		return true
+	}
+	select {
+	case <-c.parentLoss:
+		c.parentLost = true
+		return true
+	default:
+		return false
+	}
 }
 
 // watch turns the end of parent into a graceful drain request, and re-arms a
@@ -247,7 +271,7 @@ func (c *drainController) SetDraining(draining bool) error {
 		c.mu.Unlock()
 		return errors.New("the Bee is already stopping")
 	}
-	if !draining && c.parentLost {
+	if !draining && c.parentGoneLocked() {
 		c.mu.Unlock()
 		return errors.New("the parent stopped this Bee")
 	}
@@ -368,7 +392,7 @@ func (c *drainController) stop(gen uint64, reason string) {
 // period passes, so an idle Bee's PUT is not cancelled by its own shutdown.
 func (c *drainController) awaitReport(gen uint64, limit time.Duration) {
 	c.mu.Lock()
-	if c.generation != gen || !c.needsSyncLocked() || !c.canReportLocked() {
+	if c.generation != gen || !c.canReportLocked() || c.reportSettledLocked() {
 		c.mu.Unlock()
 		return
 	}
@@ -383,13 +407,23 @@ func (c *drainController) awaitReport(gen uint64, limit time.Duration) {
 			return
 		}
 		c.mu.Lock()
-		if c.generation != gen || !c.needsSyncLocked() {
+		if c.generation != gen || !c.canReportLocked() || c.reportSettledLocked() {
 			c.mu.Unlock()
 			return
 		}
 		ch = c.reportedCh
 		c.mu.Unlock()
 	}
+}
+
+// reportSettledLocked reports whether Hive is confirmed to hold the current
+// desired state and no report for the opposite state is still in flight to
+// change it. Caller holds c.mu.
+func (c *drainController) reportSettledLocked() bool {
+	if c.needsSyncLocked() {
+		return false
+	}
+	return c.pending == nil || *c.pending == c.draining
 }
 
 // connected records the drain state actually carried by a successful
@@ -402,7 +436,8 @@ func (c *drainController) connected(draining bool) {
 	c.mu.Lock()
 	value := draining
 	c.reported = &value
-	c.needsReport = false
+	// needsReport is kept: a request whose outcome is unknown may still reach
+	// Hive after this handshake, so the latest state must be reconciled.
 	c.handshakeEpoch++
 	c.signalReportedLocked()
 	c.mu.Unlock()
@@ -444,63 +479,79 @@ func (c *drainController) canReportLocked() bool {
 	return binding == bindingPaired && state.Identity != nil
 }
 
+type reportOutcome int
+
+const (
+	// reportConfirmed: Hive now holds the reported state, or lacks the endpoint.
+	reportConfirmed reportOutcome = iota
+	// reportNotApplied: the request was not accepted; a later tick or the next
+	// handshake reports the state again.
+	reportNotApplied
+	// reportUnknown: the write may have reached Hive, so the latest desired
+	// state must be reported again, including false.
+	reportUnknown
+)
+
 // syncOnce reports the current state when Hive has not yet confirmed it. An
 // older Hive that lacks the endpoint is treated as confirmed so the Bee does
 // not retry forever.
 func (c *drainController) syncOnce(ctx context.Context) {
 	c.mu.Lock()
-	if !c.needsSyncLocked() || !c.canReportLocked() {
+	if c.pending != nil || !c.needsSyncLocked() || !c.canReportLocked() {
 		c.mu.Unlock()
 		return
 	}
 	desired, epoch := c.draining, c.handshakeEpoch
+	value := desired
+	c.pending = &value
 	c.mu.Unlock()
 	state, _ := c.status.device()
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	err := callState(callCtx, httpClient(), state, beewire.DrainPath, "PUT", beewire.DrainState{Draining: desired}, nil)
 	cancel()
 	var failure *apiFailure
+	outcome := reportUnknown
 	switch {
 	case err == nil:
-		c.markReportedIfCurrent(desired, epoch)
+		outcome = reportConfirmed
 	case errors.As(err, &failure) && (failure.Status == http.StatusNotFound || failure.Status == http.StatusMethodNotAllowed):
-		c.markReportedIfCurrent(desired, epoch)
+		outcome = reportConfirmed
 		slog.Debug("Hive does not accept drain reports; continuing locally", "module", "drain", "status", failure.Status)
 	case errors.As(err, &failure) && (failure.Status == http.StatusConflict || failure.Status == http.StatusUnauthorized || failure.Status == http.StatusForbidden):
 		// The connection is not registered (yet or any more): a later tick
 		// retries, and the next handshake also carries the state.
+		outcome = reportNotApplied
 		slog.Debug("drain state not reported on this connection", "module", "drain", "error", err.Error())
 	case ctx.Err() != nil:
 		// The run itself ended; there is no later tick to reconcile.
+		outcome = reportNotApplied
 	default:
-		// The request may have reached Hive even though its answer was lost:
-		// require reconciliation of the latest desired state, including false.
-		c.markAmbiguous()
 		slog.Warn("drain state not reported to Hive; retrying", "module", "drain", "error", err.Error())
 	}
+	c.finishReport(desired, epoch, outcome)
 }
 
-// markReportedIfCurrent records a PUT acknowledgement only if no handshake
-// superseded the connection it was sent on; otherwise reconciliation is still
-// required against the newer handshake.
-func (c *drainController) markReportedIfCurrent(draining bool, epoch uint64) {
+// finishReport records what a PUT for desired told us. An acknowledgement from
+// a connection a newer handshake replaced cannot be trusted, and an unknown
+// outcome requires reconciliation of the latest desired state.
+func (c *drainController) finishReport(desired bool, epoch uint64, outcome reportOutcome) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.handshakeEpoch != epoch {
+	c.pending = nil
+	switch outcome {
+	case reportConfirmed:
+		if c.handshakeEpoch != epoch {
+			c.needsReport = true
+		} else {
+			value := desired
+			c.reported = &value
+			c.needsReport = false
+		}
+	case reportUnknown:
+		c.reported = nil
 		c.needsReport = true
-		c.signalReportedLocked()
-		return
+	case reportNotApplied:
+		// Nothing was applied; an existing reconciliation need stays.
 	}
-	value := draining
-	c.reported = &value
-	c.needsReport = false
-	c.signalReportedLocked()
-}
-
-func (c *drainController) markAmbiguous() {
-	c.mu.Lock()
-	c.reported = nil
-	c.needsReport = true
 	c.signalReportedLocked()
 	c.mu.Unlock()
 }

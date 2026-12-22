@@ -33,8 +33,10 @@ In-flight work counted while draining:
 
 New work is refused locally as well as by Hive:
 
-- `egressConfig.serveStream` rejects a non-lease stream while draining. Streams
-  on an already signed residential lease keep running.
+- `egressConfig.serveStream` rejects a non-lease stream while draining. A
+  residential stream keeps running or is admitted only on a lease this Bee had
+  already admitted before the drain began, so a lease first seen after draining
+  started cannot extend shutdown and no Hive clock comparison is needed.
 - `reviewWorker` stops claiming while draining and leaves a task that it
   received in the race window unreported for Hive to reclaim.
 

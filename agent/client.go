@@ -261,7 +261,7 @@ func connect(ctx context.Context, state localState, egress *egressConfig, out io
 		handshakeConnected := err == nil
 		if handshakeConnected {
 			if status != nil {
-				status.drainConnected(drain.Draining)
+				status.drainConnected(drain)
 			}
 			delay, conflicts = time.Second, 0
 			notifyConnected(out, endpoint)

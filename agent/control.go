@@ -90,11 +90,10 @@ func (s *runStatus) leaveCode() int {
 	return beewire.CloseStopping
 }
 
-// drainConnected records that a connection carried the drain state on its
-// handshake.
-func (s *runStatus) drainConnected(draining bool) {
+// drainConnected records the drain state a connection carried on its handshake.
+func (s *runStatus) drainConnected(state beewire.DrainState) {
 	if dc := s.drainController(); dc != nil {
-		dc.connected(draining)
+		dc.connected(state)
 	}
 }
 

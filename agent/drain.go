@@ -443,14 +443,19 @@ func (c *drainController) reportSettledLocked() bool {
 
 // connected records the drain state actually carried by a successful
 // handshake, even when it differs from the current local state: Hive knows
-// that exact value until the sync loop reconciles it.
-func (c *drainController) connected(draining bool) {
+// that exact value until the sync loop reconciles it. A handshake whose
+// sequence predates a local transition cannot confirm the current state, so
+// reconciliation is forced even when its draining flag matches by chance.
+func (c *drainController) connected(state beewire.DrainState) {
 	if c == nil {
 		return
 	}
 	c.mu.Lock()
-	value := draining
+	value := state.Draining
 	c.reported = &value
+	if state.Seq < c.seq {
+		c.needsReport = true
+	}
 	// needsReport is kept: a request whose outcome is unknown may still reach
 	// Hive after this handshake, so the latest state must be reconciled.
 	c.handshakeEpoch++

@@ -439,7 +439,9 @@ func TestConnectedMismatchReconcilesDrainState(t *testing.T) {
 	go func() { defer close(syncDone); dc.syncLoop(runCtx) }()
 	defer func() { stop(); <-syncDone }()
 
-	dc.connected(true)
+	handshake := dc.reportState()
+	handshake.Draining = true
+	dc.connected(handshake)
 	select {
 	case draining := <-reports:
 		if draining {
@@ -828,14 +830,16 @@ func TestStalePutResponseForcesReconciliation(t *testing.T) {
 	go func() { defer close(syncDone); dc.syncLoop(runCtx) }()
 	defer func() { stop(); <-syncDone }()
 
-	dc.connected(true)
+	handshake := dc.reportState()
+	handshake.Draining = true
+	dc.connected(handshake)
 	select {
 	case <-oldStarted:
 	case <-time.After(2 * time.Second):
 		t.Fatal("no initial corrective PUT")
 	}
 	// A new handshake lands while the old PUT is still in flight.
-	dc.connected(true)
+	dc.connected(handshake)
 	close(releaseOld)
 	waitForDrain(t, "reconciliation after handshake", func() bool { return reports.Load() >= 2 })
 }
@@ -1069,7 +1073,9 @@ func TestConnectedKeepsAmbiguousReportForReconciliation(t *testing.T) {
 	dc.needsReport = true
 	dc.reported = nil
 	dc.mu.Unlock()
-	dc.connected(false)
+	handshake := dc.reportState()
+	handshake.Draining = false
+	dc.connected(handshake)
 	dc.mu.Lock()
 	defer dc.mu.Unlock()
 	if !dc.needsReport {
@@ -1077,5 +1083,37 @@ func TestConnectedKeepsAmbiguousReportForReconciliation(t *testing.T) {
 	}
 	if dc.reported == nil || *dc.reported {
 		t.Fatalf("reported = %v, want false from the handshake", dc.reported)
+	}
+}
+
+// A handshake that left before later transitions cannot confirm a state that
+// happens to match its flag: Hive may hold a newer state, so the latest
+// sequence must still be reported.
+func TestStaleHandshakeSequenceForcesReconciliation(t *testing.T) {
+	status := drainStatusForTest()
+	egress := &egressConfig{}
+	egress.setDrainStatus(status)
+	dc := newDrainController(status, egress, func() {}, time.Minute)
+	status.setDrainController(dc)
+	release := egress.beginStream("api.anthropic.com")
+	defer release()
+	handshake := dc.reportState() // running, seq 1
+	if err := dc.SetDraining(true); err != nil {
+		t.Fatal(err)
+	}
+	dc.mu.Lock()
+	confirmed := true
+	dc.reported = &confirmed
+	dc.needsReport = false
+	dc.mu.Unlock()
+	if err := dc.SetDraining(false); err != nil {
+		t.Fatal(err)
+	}
+
+	dc.connected(handshake)
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+	if !dc.needsSyncLocked() {
+		t.Fatalf("stale handshake seq=%d confirmed local seq=%d; Hive would keep draining=true", handshake.Seq, dc.seq)
 	}
 }

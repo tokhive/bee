@@ -54,7 +54,9 @@ New work is refused locally as well as by Hive:
   Bee process starts a new run with sequence 1. Hive ignores a report from
   another run, and within a run ignores a sequence at or below the one it
   already accepted, so a delayed PUT cannot cross a restart, undo a later
-  transition, or undo a reconnect. An older Bee omits both and still applies.
+  transition, or undo a reconnect. A handshake whose sequence predates a local
+  transition cannot confirm the current state, so the latest state is still
+  reported. An older Bee omits both and still applies.
 - `PUT /api/bee/drain` with device auth and body
   `{"draining": true|false, "seq": N, "run": "..."}` updates the live
   connection's flag. The Bee sends it on every transition and retries until

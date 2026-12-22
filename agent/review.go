@@ -84,6 +84,7 @@ type reviewWorker struct {
 	mu sync.Mutex
 	// loop is the context the claiming loop runs in (start).
 	loop    context.Context
+	workers sync.WaitGroup
 	running map[string]*reviewActive
 	// enabled is the Provider's switch as this Bee last heard it, and
 	// switchChecked when it last read it from Hive.
@@ -140,7 +141,31 @@ func (w *reviewWorker) start(ctx context.Context, state localState) {
 	w.state = state
 	if w.loop == nil || w.loop.Err() != nil {
 		w.loop = ctx
-		go w.run(ctx)
+		w.workers.Go(func() { w.run(ctx) })
+	}
+}
+
+const reviewCleanupGrace = 7 * time.Second
+
+type reviewCleanupKey struct{}
+
+func reviewCleanupContext(ctx context.Context) context.Context {
+	if cleanup, ok := ctx.Value(reviewCleanupKey{}).(context.Context); ok {
+		return cleanup
+	}
+	return context.WithoutCancel(ctx)
+}
+
+func (w *reviewWorker) waitForCleanup() {
+	done := make(chan struct{})
+	go func() {
+		w.workers.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(reviewCleanupGrace):
+		slog.Warn("review cleanup timed out", "module", "review")
 	}
 }
 
@@ -283,6 +308,41 @@ func (w *reviewWorker) wake() {
 	}
 }
 
+// active is how many tasks the worker is running now.
+func (w *reviewWorker) active() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.running)
+}
+
+// draining reports whether the Bee is stopping and must not claim new tasks.
+// Running tasks finish and are reported as usual.
+func (w *reviewWorker) draining() bool {
+	return w.status != nil && w.status.isDraining()
+}
+
+// admit registers a claimed task under the drain controller's admission gate,
+// so a drain cannot observe zero active tasks between the final drain check
+// and this insertion.
+func (w *reviewWorker) admit(task beewire.AgentReviewTask) bool {
+	dc := w.status.drainController()
+	if dc == nil {
+		w.mu.Lock()
+		w.running[task.ID] = &reviewActive{task: task, started: time.Now()}
+		w.mu.Unlock()
+		return true
+	}
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+	if dc.draining || dc.stopping {
+		return false
+	}
+	w.mu.Lock()
+	w.running[task.ID] = &reviewActive{task: task, started: time.Now()}
+	w.mu.Unlock()
+	return true
+}
+
 // announced is Hive saying a task is waiting. Hive announces only to a
 // Provider whose switch is on.
 func (w *reviewWorker) announced() {
@@ -334,7 +394,7 @@ func (w *reviewWorker) run(ctx context.Context) {
 	defer ticker.Stop()
 	for {
 		w.locate(ctx)
-		if w.switchOn(ctx) {
+		if !w.draining() && w.switchOn(ctx) {
 			w.refreshAgy(ctx)
 			w.claim(ctx)
 		}
@@ -349,7 +409,7 @@ func (w *reviewWorker) run(ctx context.Context) {
 
 // claim takes tasks until the Bee runs as many as it may or Hive has none.
 func (w *reviewWorker) claim(ctx context.Context) {
-	for ctx.Err() == nil {
+	for ctx.Err() == nil && !w.draining() {
 		w.mu.Lock()
 		running := make([]string, 0, len(w.running))
 		for id := range w.running {
@@ -392,12 +452,15 @@ func (w *reviewWorker) claim(ctx context.Context) {
 			return
 		}
 		task := *answer.Task
-		w.mu.Lock()
-		w.running[task.ID] = &reviewActive{task: task, started: time.Now()}
-		w.mu.Unlock()
+		if !w.admit(task) {
+			// Hive handed the task out just as draining began; leave it
+			// unreported so Hive reclaims it rather than failing it here.
+			slog.Info("review task left for Hive: the Bee is draining", "module", "review", "task", task.ID)
+			return
+		}
 		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "running"}})
 		slog.Info("review task started", "module", "review", "task", task.ID, "kind", reviewTaskKind(task), "repository", task.Repository, "pull_request", task.PullRequest, "model", task.Model)
-		go func() {
+		w.workers.Go(func() {
 			result := w.execute(ctx, task)
 			if ctx.Err() != nil && result.Outcome == beewire.AgentReviewFailed {
 				// The Bee is stopping, and the review with it. That is not
@@ -408,14 +471,14 @@ func (w *reviewWorker) claim(ctx context.Context) {
 				// heartbeat lapses.
 				slog.Info("review task left to Hive: the Bee stopped", "module", "review", "task", task.ID)
 			} else {
-				w.finish(context.WithoutCancel(ctx), task, result)
+				w.finish(reviewCleanupContext(ctx), task, result)
 			}
 			w.mu.Lock()
 			delete(w.running, task.ID)
 			w.mu.Unlock()
 			w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "running"}})
 			w.wake()
-		}()
+		})
 	}
 }
 

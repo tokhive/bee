@@ -42,7 +42,67 @@ type runStatus struct {
 	state       localState
 	binding     string
 	problem     *controlProblem
+	drain       *drainController
 	subscribers map[chan controlEvent]struct{}
+}
+
+func (s *runStatus) setDrainController(dc *drainController) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.drain = dc
+	s.mu.Unlock()
+}
+
+func (s *runStatus) drainController() *drainController {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.drain
+}
+
+// isDraining reports whether this Bee currently refuses new work.
+func (s *runStatus) isDraining() bool {
+	dc := s.drainController()
+	return dc != nil && dc.Draining()
+}
+
+// drainReportState samples the drain state as it appears on the wire.
+func (s *runStatus) drainReportState() beewire.DrainState {
+	dc := s.drainController()
+	if dc == nil {
+		return beewire.DrainState{}
+	}
+	return dc.reportState()
+}
+
+// leaveCode is the close code the connection should send when the run
+// context ends: CloseDrained after a completed drain, CloseStopping otherwise.
+func (s *runStatus) leaveCode() int {
+	if dc := s.drainController(); dc != nil {
+		if code := dc.exitCode(); code != 0 {
+			return code
+		}
+	}
+	return beewire.CloseStopping
+}
+
+// drainConnected records the drain state a connection carried on its handshake.
+func (s *runStatus) drainConnected(state beewire.DrainState) {
+	if dc := s.drainController(); dc != nil {
+		dc.connected(state)
+	}
+}
+
+// drainStatus reports the drain state and active work for the control API.
+func (s *runStatus) drainStatus() drainStatus {
+	if dc := s.drainController(); dc != nil {
+		return dc.Status()
+	}
+	return drainStatus{}
 }
 
 // Binding states a Bee reports.
@@ -232,6 +292,7 @@ type controlOverview struct {
 	Device     *controlDevice  `json:"device"`
 	Pairing    *pairingStatus  `json:"pairing,omitempty"`
 	Connection string          `json:"connection"`
+	Draining   bool            `json:"draining"`
 	Problem    *controlProblem `json:"problem,omitempty"`
 	Sources    []controlSource `json:"sources"`
 	// Accounts are the accounts the desktop app added; desktop mode only.
@@ -717,9 +778,41 @@ func (c *controlServer) handler() http.Handler {
 	})
 	mux.HandleFunc("GET /v1/review", c.review)
 	mux.HandleFunc("PUT /v1/review", c.setReview)
+	mux.HandleFunc("GET /v1/drain", func(w http.ResponseWriter, r *http.Request) {
+		writeControlJSON(w, http.StatusOK, c.status.drainStatus())
+	})
+	mux.HandleFunc("PUT /v1/drain", c.setDrain)
 	mux.HandleFunc("GET /v1/stats/{kind}", c.stats)
 	mux.HandleFunc("GET /v1/events", c.events)
 	return mux
+}
+
+// setDrain starts or cancels a graceful drain on request from the control
+// client, such as a user who changed their mind while the Bee waits.
+func (c *controlServer) setDrain(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Draining *bool `json:"draining"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil || input.Draining == nil {
+		writeControlError(w, http.StatusBadRequest, "invalid_request", `body must be {"draining": true} or {"draining": false}`)
+		return
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		writeControlError(w, http.StatusBadRequest, "invalid_request", `body must be {"draining": true} or {"draining": false}`)
+		return
+	}
+	dc := c.status.drainController()
+	if dc == nil {
+		writeControlError(w, http.StatusConflict, "drain_unavailable", "this Bee is not running a drainable session")
+		return
+	}
+	if err := dc.SetDraining(*input.Draining); err != nil {
+		writeControlError(w, http.StatusConflict, "drain_closing", err.Error())
+		return
+	}
+	writeControlJSON(w, http.StatusOK, dc.Status())
 }
 
 // authorizer signs accounts in; canManage has answered that it exists.
@@ -789,7 +882,7 @@ func (c *controlServer) canPair(w http.ResponseWriter) bool {
 
 func (c *controlServer) overview() controlOverview {
 	state, binding := c.status.device()
-	overview := controlOverview{Version: Version, PID: os.Getpid(), Mode: controlMode(c.pairer), Hive: state.Hive, Binding: binding, Connection: c.status.currentConnection(), Problem: c.status.currentProblem(), Sources: []controlSource{}}
+	overview := controlOverview{Version: Version, PID: os.Getpid(), Mode: controlMode(c.pairer), Hive: state.Hive, Binding: binding, Connection: c.status.currentConnection(), Draining: c.status.isDraining(), Problem: c.status.currentProblem(), Sources: []controlSource{}}
 	if state.Identity != nil {
 		overview.Device = &controlDevice{ID: state.Identity.ID, Name: state.Identity.Name, OwnerEmail: state.Identity.OwnerEmail}
 	}

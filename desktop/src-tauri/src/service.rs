@@ -64,8 +64,12 @@ pub struct ReviewCli {
     pub agy: Option<String>,
 }
 
-/// How long a stopping Bee may take before it is killed.
-const STOP_GRACE: Duration = Duration::from_secs(15);
+/// How long the Bee may drain in-flight work after the app asks it to stop.
+const DRAIN_BUDGET: Duration = Duration::from_secs(10);
+
+/// How long a stopping Bee may take before it is killed. This covers
+/// DRAIN_BUDGET, report (2s), close (1s), review cleanup (7s) and exit overhead.
+const STOP_GRACE: Duration = Duration::from_secs(25);
 
 impl Service {
     pub fn new(config: PathBuf, bee: PathBuf, attach_only: bool) -> Self {
@@ -222,8 +226,19 @@ impl Service {
         // long as the child lives (in `stdin`). When the app goes
         // away, however it ends, even by being killed, the system closes the
         // pipe and Bee stops itself rather than running on with no app.
+        let drain_budget = format!("{}s", DRAIN_BUDGET.as_secs());
         let mut command = Command::new(&self.bee);
-        command.args(["run", "--desktop", "--stop-with-parent", "--config"]).arg(&self.config).stdin(Stdio::piped());
+        command
+            .args([
+                "run",
+                "--desktop",
+                "--stop-with-parent",
+                "--drain-timeout",
+                &drain_budget,
+                "--config",
+            ])
+            .arg(&self.config)
+            .stdin(Stdio::piped());
         // Bee looks for claude and agy on PATH: add the login shell's to the
         // app's short one, and name the ones the person chose.
         if let Some(extra) = self.shell_path.lock().unwrap().as_deref().filter(|p| !p.is_empty()) {

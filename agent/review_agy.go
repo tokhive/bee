@@ -108,7 +108,7 @@ func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.
 		}
 	}
 	waitErr := command.Wait()
-	defer forgetAgyConversation(context.WithoutCancel(ctx), agy, conversation)
+	defer forgetAgyConversation(reviewCleanupContext(ctx), agy, conversation)
 	if run.outcome() != "" {
 		_, usage := meter.snapshot()
 		if final != nil && final.Usage != nil {

@@ -7,10 +7,66 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/tokhive/bee/agent"
 )
+
+// signalSource owns the process's stop signals and can re-arm them after a
+// user cancels a signal-triggered drain.
+type signalSource struct {
+	signals []os.Signal
+	mu      sync.Mutex
+	initial context.Context
+	ctx     context.Context
+	cancel  context.CancelFunc
+	stopped bool
+}
+
+func newSignalSource(signals ...os.Signal) *signalSource {
+	s := &signalSource{signals: signals}
+	s.ctx, s.cancel = signal.NotifyContext(context.Background(), signals...)
+	s.initial = s.ctx
+	return s
+}
+
+// Context is the process context ordinary commands run under. It cancels on
+// the first stop signal and never changes again; only a drainable session
+// follows replacement subscriptions through Done and Rearm.
+func (s *signalSource) Context() context.Context {
+	return s.initial
+}
+
+func (s *signalSource) Done() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ctx.Done()
+}
+
+func (s *signalSource) Rearm() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return
+	}
+	oldStop := s.cancel
+	s.ctx, s.cancel = signal.NotifyContext(context.Background(), s.signals...)
+	// Register the replacement before unregistering the old handler: a
+	// signal in the gap must still be caught, not terminate Bee.
+	if oldStop != nil {
+		oldStop()
+	}
+}
+
+func (s *signalSource) Stop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopped = true
+	if s.cancel != nil {
+		s.cancel()
+	}
+}
 
 // version is set by release builds: -ldflags "-X main.version=v1.2.3".
 var version string
@@ -31,8 +87,9 @@ func main() {
 	if !signal.Ignored(syscall.SIGHUP) {
 		stopSignals = append(stopSignals, syscall.SIGHUP)
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), stopSignals...)
-	defer cancel()
+	source := newSignalSource(stopSignals...)
+	defer source.Stop()
+	ctx := bee.WithStopSignalSource(source.Context(), source)
 	if err := runCommand(ctx, os.Args[1:]); err != nil && !(ctx.Err() != nil && errors.Is(err, ctx.Err())) {
 		if errors.Is(err, bee.ErrInstallHandoffCancelled) {
 			os.Exit(3)

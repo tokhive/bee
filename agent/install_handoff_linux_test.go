@@ -21,6 +21,31 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestHandoffDrainTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		command string
+		want    time.Duration
+	}{
+		{"run_default", "bee\x00run\x00--config\x00/etc/bee.json\x00", defaultDrainTimeout},
+		{"run_separate_flag", "bee\x00run\x00--config\x00/etc/bee.json\x00--drain-timeout\x0010m\x00", 10 * time.Minute},
+		{"run_equals_flag", "bee\x00run\x00--drain-timeout=15s\x00--desktop\x00", 15 * time.Second},
+		{"single_dash", "bee\x00run\x00-drain-timeout\x002m\x00", 2 * time.Minute},
+		{"start_uses_default", "bee\x00start\x00--drain-timeout\x0010m\x00", defaultDrainTimeout},
+		{"menu_uses_default", "bee\x00", defaultDrainTimeout},
+		{"config_value_not_flag", "bee\x00run\x00--config\x00--drain-timeout\x0010m\x00", defaultDrainTimeout},
+		{"after_double_dash", "bee\x00run\x00--\x00--drain-timeout\x0010m\x00", defaultDrainTimeout},
+		{"invalid_value", "bee\x00run\x00--drain-timeout\x00soon\x00", defaultDrainTimeout},
+		{"nonpositive_value", "bee\x00run\x00--drain-timeout\x000s\x00", defaultDrainTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := handoffDrainTimeout([]byte(tc.command)); got != tc.want {
+				t.Fatalf("handoffDrainTimeout(%q) = %s, want %s", tc.command, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestInstallHandoffNative(t *testing.T) {
 	handoffRequireManualTestHost(t)
 	binary := os.Getenv("BEE_HANDOFF_TEST_BINARY")
@@ -86,6 +111,15 @@ func TestInstallHandoffNative(t *testing.T) {
 			status, output := handoffTerminal(t, binary, path, tc.lang, tc.answer)
 			if status != tc.exit {
 				t.Fatalf("exit=%d, expected %d: %s", status, tc.exit, output)
+			}
+			warnings := []string{"immediately", "drain deadline"}
+			if tc.lang == "zh" {
+				warnings = []string{"立即中断", "超时"}
+			}
+			for _, warning := range warnings {
+				if !strings.Contains(output, warning) {
+					t.Fatalf("missing %q in %s", warning, output)
+				}
 			}
 			if tc.exit == 3 {
 				if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {

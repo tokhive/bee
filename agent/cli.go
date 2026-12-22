@@ -142,10 +142,15 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		*configPath = filepath.Join(directory, "tokhive", "bee.json")
 	}
 	if stopWithParent {
+		stdinDone := make(chan struct{})
+		ctx = withParentLoss(ctx, stdinDone)
 		var stop context.CancelFunc
 		ctx, stop = context.WithCancel(ctx)
 		defer stop()
-		go stopWhenClosed(os.Stdin, stop)
+		go stopWhenClosed(os.Stdin, func() {
+			close(stdinDone)
+			stop()
+		})
 	}
 	if command == "login" || command == "run" {
 		unlock, err := lockDevice(*configPath)

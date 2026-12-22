@@ -37,10 +37,31 @@ func (s *signalSource) Done() <-chan struct{} {
 func (s *signalSource) Rearm() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.cancel != nil {
-		s.cancel()
-	}
+	oldStop := s.cancel
 	s.ctx, s.cancel = signal.NotifyContext(context.Background(), s.signals...)
+	// Register the replacement before unregistering the old handler: a
+	// signal in the gap must still be caught, not terminate Bee.
+	if oldStop != nil {
+		oldStop()
+	}
+}
+
+// signalContext is the process context for ordinary commands: it cancels on
+// the current stop signal, while carrying the rearmable source in its values.
+type signalContext struct {
+	context.Context
+	source *signalSource
+}
+
+func (c signalContext) Done() <-chan struct{} { return c.source.Done() }
+
+func (c signalContext) Err() error {
+	select {
+	case <-c.source.Done():
+		return context.Canceled
+	default:
+		return nil
+	}
 }
 
 func (s *signalSource) Stop() {
@@ -48,15 +69,6 @@ func (s *signalSource) Stop() {
 	defer s.mu.Unlock()
 	if s.cancel != nil {
 		s.cancel()
-	}
-}
-
-func (s *signalSource) Stopped() bool {
-	select {
-	case <-s.Done():
-		return true
-	default:
-		return false
 	}
 }
 
@@ -81,8 +93,8 @@ func main() {
 	}
 	source := newSignalSource(stopSignals...)
 	defer source.Stop()
-	ctx := bee.WithStopSignalSource(context.Background(), source)
-	if err := runCommand(ctx, os.Args[1:]); err != nil && !(source.Stopped() && errors.Is(err, context.Canceled)) {
+	ctx := bee.WithStopSignalSource(signalContext{Context: context.Background(), source: source}, source)
+	if err := runCommand(ctx, os.Args[1:]); err != nil && !(ctx.Err() != nil && errors.Is(err, ctx.Err())) {
 		if errors.Is(err, bee.ErrInstallHandoffCancelled) {
 			os.Exit(3)
 		}

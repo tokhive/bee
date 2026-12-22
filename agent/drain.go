@@ -43,6 +43,15 @@ var drainReportGrace = 2 * time.Second
 
 type stopSignalKey struct{}
 
+type parentLossKey struct{}
+
+// withParentLoss attaches a channel that closes when the process that started
+// Bee is gone (--stop-with-parent). Its drain cannot be resumed into an
+// orphaned Bee.
+func withParentLoss(ctx context.Context, done <-chan struct{}) context.Context {
+	return context.WithValue(ctx, parentLossKey{}, done)
+}
+
 // StopSignalSource is a re-armable parent stop signal. A signal that starts a
 // drain is consumed; after the user cancels the drain, Rearm restores signal
 // handling so a later signal still stops the Bee.
@@ -81,6 +90,7 @@ type drainController struct {
 	mu         sync.Mutex
 	draining   bool
 	stopping   bool
+	parentLost bool
 	generation uint64
 	closeCode  int
 	started    time.Time
@@ -90,9 +100,12 @@ type drainController struct {
 	// desired, so the latest desired state must be PUT again even if it
 	// matches reported.
 	needsReport bool
-	changed     chan struct{}
-	reportedCh  chan struct{}
-	wake        chan struct{}
+	// handshakeEpoch increments on each successful handshake so an older PUT
+	// response cannot overwrite the state that handshake established.
+	handshakeEpoch uint64
+	changed        chan struct{}
+	reportedCh     chan struct{}
+	wake           chan struct{}
 }
 
 func newDrainController(status *runStatus, egress *egressConfig, cancelRun context.CancelFunc, timeout time.Duration) *drainController {
@@ -130,32 +143,38 @@ func withDrainControl(parent context.Context, status *runStatus, egress *egressC
 // rearmable stop signal when the user cancels that drain.
 func (c *drainController) watch(parent, runCtx context.Context) {
 	source, _ := parent.Value(stopSignalKey{}).(StopSignalSource)
+	parentLoss, _ := parent.Value(parentLossKey{}).(<-chan struct{})
 	for {
-		done := parent.Done()
-		var parentDone <-chan struct{}
+		stop := parent.Done()
 		if source != nil {
-			done, parentDone = source.Done(), parent.Done()
+			stop = source.Done()
 		}
 		select {
-		case <-parentDone:
+		case <-parentLoss:
+			// The parent that started Bee is gone: this drain is not resumable.
+			c.mu.Lock()
+			c.parentLost = true
+			c.mu.Unlock()
 			if err := c.SetDraining(true); err != nil {
 				slog.Warn("drain request refused", "module", "drain", "error", err.Error())
 			}
 			return
-		case <-done:
+		case <-stop:
 			if err := c.SetDraining(true); err != nil {
 				slog.Warn("drain request refused", "module", "drain", "error", err.Error())
 			}
 			if source == nil {
-				// Without a rearmable source the parent's done channel stays
-				// closed; leave resuming to the control interface.
 				return
 			}
 		case <-runCtx.Done():
 			return
 		}
-		for c.Draining() {
+		for {
 			c.mu.Lock()
+			if !c.draining {
+				c.mu.Unlock()
+				break
+			}
 			changed := c.changed
 			c.mu.Unlock()
 			select {
@@ -227,6 +246,10 @@ func (c *drainController) SetDraining(draining bool) error {
 	if c.stopping {
 		c.mu.Unlock()
 		return errors.New("the Bee is already stopping")
+	}
+	if !draining && c.parentLost {
+		c.mu.Unlock()
+		return errors.New("the parent stopped this Bee")
 	}
 	if c.draining == draining {
 		c.mu.Unlock()
@@ -380,6 +403,7 @@ func (c *drainController) connected(draining bool) {
 	value := draining
 	c.reported = &value
 	c.needsReport = false
+	c.handshakeEpoch++
 	c.signalReportedLocked()
 	c.mu.Unlock()
 	c.wakeSync()
@@ -429,7 +453,7 @@ func (c *drainController) syncOnce(ctx context.Context) {
 		c.mu.Unlock()
 		return
 	}
-	desired := c.draining
+	desired, epoch := c.draining, c.handshakeEpoch
 	c.mu.Unlock()
 	state, _ := c.status.device()
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -438,9 +462,9 @@ func (c *drainController) syncOnce(ctx context.Context) {
 	var failure *apiFailure
 	switch {
 	case err == nil:
-		c.markReported(desired)
+		c.markReportedIfCurrent(desired, epoch)
 	case errors.As(err, &failure) && (failure.Status == http.StatusNotFound || failure.Status == http.StatusMethodNotAllowed):
-		c.markReported(desired)
+		c.markReportedIfCurrent(desired, epoch)
 		slog.Debug("Hive does not accept drain reports; continuing locally", "module", "drain", "status", failure.Status)
 	case errors.As(err, &failure) && (failure.Status == http.StatusConflict || failure.Status == http.StatusUnauthorized || failure.Status == http.StatusForbidden):
 		// The connection is not registered (yet or any more): a later tick
@@ -456,13 +480,21 @@ func (c *drainController) syncOnce(ctx context.Context) {
 	}
 }
 
-func (c *drainController) markReported(draining bool) {
+// markReportedIfCurrent records a PUT acknowledgement only if no handshake
+// superseded the connection it was sent on; otherwise reconciliation is still
+// required against the newer handshake.
+func (c *drainController) markReportedIfCurrent(draining bool, epoch uint64) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.handshakeEpoch != epoch {
+		c.needsReport = true
+		c.signalReportedLocked()
+		return
+	}
 	value := draining
 	c.reported = &value
 	c.needsReport = false
 	c.signalReportedLocked()
-	c.mu.Unlock()
 }
 
 func (c *drainController) markAmbiguous() {

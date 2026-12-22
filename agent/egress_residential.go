@@ -127,6 +127,21 @@ func newResidential(cfg *residentialConfig) (*residential, error) {
 	}, nil
 }
 
+// validLease reports whether token is an unexpired lease for this seller that
+// was issued before a drain began at started. Hive timestamps leases in whole
+// seconds, so a lease issued in the same second as the drain is treated as new.
+func (r *residential) validLease(token string, started time.Time) bool {
+	if r == nil {
+		return false
+	}
+	seller, key := r.connection()
+	if key == nil || seller == "" {
+		return false
+	}
+	lease, err := beewire.ParseEgressLease(token, key, r.now())
+	return err == nil && lease.Seller == seller && lease.NotBefore < started.Unix()
+}
+
 // serve handles one stream whose open metadata carried a lease. stream is an
 // io.ReadWriteCloser so the policy and bridge can be exercised without a live
 // Hive tunnel.

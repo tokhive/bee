@@ -8,9 +8,9 @@ import (
 )
 
 func TestControlDrainResume(t *testing.T) {
-	oldPoll := drainPoll
-	drainPoll = 10 * time.Millisecond
-	defer func() { drainPoll = oldPoll }()
+	oldPoll := drainPoll.Load()
+	drainPoll.Store(10 * time.Millisecond)
+	defer func() { drainPoll.Store(oldPoll) }()
 
 	egress := &egressConfig{}
 	client, status, _ := startControl(t, "https://hive.example", egress)
@@ -57,5 +57,26 @@ func TestControlDrainWithoutControllerIsRefused(t *testing.T) {
 	var status drainStatus
 	if code := getJSON(t, client, "GET", "/v1/drain", "", &status); code != 200 {
 		t.Fatalf("GET status %d", code)
+	}
+}
+
+func TestControlDrainRejectsTrailingData(t *testing.T) {
+	client, status, _ := startControl(t, "https://hive.example", nil)
+	status.setDevice(localState{}, bindingUnpaired)
+	dc := newDrainController(status, nil, func() {}, time.Minute)
+	status.setDrainController(dc)
+
+	for _, body := range []string{
+		`{"draining": true}{"draining": false}`,
+		`{"draining": true} garbage`,
+		`{"draining": true}` + string(make([]byte, 2048)),
+	} {
+		var drain drainStatus
+		if code := getJSON(t, client, "PUT", "/v1/drain", body, &drain); code != 400 {
+			t.Fatalf("PUT %q returned %d, want 400", body[:min(len(body), 40)], code)
+		}
+		if dc.Draining() {
+			t.Fatalf("PUT %q changed drain state", body[:min(len(body), 40)])
+		}
 	}
 }

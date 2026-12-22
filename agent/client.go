@@ -232,8 +232,9 @@ func connect(ctx context.Context, state localState, egress *egressConfig, out io
 		if draining {
 			header.Set(beewire.DrainHeader, "1")
 		}
+		controls := beewire.ControlDrain
 		if egress != nil {
-			controls := beewire.ControlCapabilities + "," + beewire.ControlDrain
+			controls = beewire.ControlCapabilities + "," + controls
 			// A Bee with no review CLI is not told of review tasks; one
 			// installed later polls for them until the next connection.
 			if egress.review != nil && egress.review.installed() {
@@ -242,8 +243,8 @@ func connect(ctx context.Context, state localState, egress *egressConfig, out io
 			if egress.residential != nil {
 				controls += "," + beewire.ControlEgress
 			}
-			header.Set(beewire.ControlsHeader, controls)
 		}
+		header.Set(beewire.ControlsHeader, controls)
 		conn, response, err := websocket.Dial(handshake, endpoint, &websocket.DialOptions{HTTPClient: client, HTTPHeader: header})
 		cancel()
 		metrics.connect(connectStart, err)
@@ -302,8 +303,19 @@ func connect(ctx context.Context, state localState, egress *egressConfig, out io
 				}
 			} else {
 				conn.SetReadLimit(1024)
-				live = conn.CloseRead(ctx)
-				end = func() {}
+				// Keep the read loop alive until the close handshake has
+				// delivered leave's close frame, then cancel it.
+				readCtx, stopRead := context.WithCancel(context.WithoutCancel(ctx))
+				live = conn.CloseRead(readCtx)
+				stopLeaving := context.AfterFunc(ctx, func() {
+					code := beewire.CloseStopping
+					if status != nil {
+						code = status.leaveCode()
+					}
+					leave(conn, code)
+					stopRead()
+				})
+				end = func() { stopLeaving(); stopRead() }
 			}
 			liveness := relay.NewLiveness(conn, moved)
 			var syncErr error

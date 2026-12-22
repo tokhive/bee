@@ -7,10 +7,58 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/tokhive/bee/agent"
 )
+
+// signalSource owns the process's stop signals and can re-arm them after a
+// user cancels a signal-triggered drain.
+type signalSource struct {
+	signals []os.Signal
+	mu      sync.Mutex
+	ctx     context.Context
+	cancel  context.CancelFunc
+}
+
+func newSignalSource(signals ...os.Signal) *signalSource {
+	s := &signalSource{signals: signals}
+	s.Rearm()
+	return s
+}
+
+func (s *signalSource) Done() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ctx.Done()
+}
+
+func (s *signalSource) Rearm() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cancel != nil {
+		s.cancel()
+	}
+	s.ctx, s.cancel = signal.NotifyContext(context.Background(), s.signals...)
+}
+
+func (s *signalSource) Stop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cancel != nil {
+		s.cancel()
+	}
+}
+
+func (s *signalSource) Stopped() bool {
+	select {
+	case <-s.Done():
+		return true
+	default:
+		return false
+	}
+}
 
 // version is set by release builds: -ldflags "-X main.version=v1.2.3".
 var version string
@@ -31,9 +79,10 @@ func main() {
 	if !signal.Ignored(syscall.SIGHUP) {
 		stopSignals = append(stopSignals, syscall.SIGHUP)
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), stopSignals...)
-	defer cancel()
-	if err := runCommand(ctx, os.Args[1:]); err != nil && !(ctx.Err() != nil && errors.Is(err, ctx.Err())) {
+	source := newSignalSource(stopSignals...)
+	defer source.Stop()
+	ctx := bee.WithStopSignalSource(context.Background(), source)
+	if err := runCommand(ctx, os.Args[1:]); err != nil && !(source.Stopped() && errors.Is(err, context.Canceled)) {
 		if errors.Is(err, bee.ErrInstallHandoffCancelled) {
 			os.Exit(3)
 		}

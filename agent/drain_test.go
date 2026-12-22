@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -34,9 +35,9 @@ func waitForDrain(t *testing.T, what string, cond func() bool) {
 }
 
 func TestDrainWaitsForActiveWorkThenLeavesWithDrainedCode(t *testing.T) {
-	oldPoll := drainPoll
-	drainPoll = 10 * time.Millisecond
-	defer func() { drainPoll = oldPoll }()
+	oldPoll := drainPoll.Load()
+	drainPoll.Store(10 * time.Millisecond)
+	defer func() { drainPoll.Store(oldPoll) }()
 
 	status := drainStatusForTest()
 	egress := &egressConfig{}
@@ -74,9 +75,9 @@ func TestDrainWaitsForActiveWorkThenLeavesWithDrainedCode(t *testing.T) {
 }
 
 func TestDrainWaitsForRunningReviewTasks(t *testing.T) {
-	oldPoll := drainPoll
-	drainPoll = 10 * time.Millisecond
-	defer func() { drainPoll = oldPoll }()
+	oldPoll := drainPoll.Load()
+	drainPoll.Store(10 * time.Millisecond)
+	defer func() { drainPoll.Store(oldPoll) }()
 
 	status := drainStatusForTest()
 	egress := &egressConfig{}
@@ -104,9 +105,9 @@ func TestDrainWaitsForRunningReviewTasks(t *testing.T) {
 }
 
 func TestResumeDuringDrainKeepsBeeRunning(t *testing.T) {
-	oldPoll := drainPoll
-	drainPoll = 10 * time.Millisecond
-	defer func() { drainPoll = oldPoll }()
+	oldPoll := drainPoll.Load()
+	drainPoll.Store(10 * time.Millisecond)
+	defer func() { drainPoll.Store(oldPoll) }()
 
 	status := drainStatusForTest()
 	egress := &egressConfig{}
@@ -146,9 +147,9 @@ func TestResumeDuringDrainKeepsBeeRunning(t *testing.T) {
 }
 
 func TestDrainTimeoutStopsWithStoppingCode(t *testing.T) {
-	oldPoll := drainPoll
-	drainPoll = 10 * time.Millisecond
-	defer func() { drainPoll = oldPoll }()
+	oldPoll := drainPoll.Load()
+	drainPoll.Store(10 * time.Millisecond)
+	defer func() { drainPoll.Store(oldPoll) }()
 
 	status := drainStatusForTest()
 	egress := &egressConfig{}
@@ -169,9 +170,9 @@ func TestDrainTimeoutStopsWithStoppingCode(t *testing.T) {
 }
 
 func TestReviewDoesNotClaimWhileDraining(t *testing.T) {
-	oldPoll := drainPoll
-	drainPoll = 10 * time.Millisecond
-	defer func() { drainPoll = oldPoll }()
+	oldPoll := drainPoll.Load()
+	drainPoll.Store(10 * time.Millisecond)
+	defer func() { drainPoll.Store(oldPoll) }()
 
 	var claims atomic.Int32
 	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -195,9 +196,10 @@ func TestReviewDoesNotClaimWhileDraining(t *testing.T) {
 // A draining Bee tells Hive on reconnect and leaves with CloseDrained once its
 // work finishes; Hive learns the drain state through PUT /api/bee/drain.
 func TestConnectReportsDrainAndLeavesDrained(t *testing.T) {
-	oldPoll, oldSync := drainPoll, drainSyncEvery
-	drainPoll, drainSyncEvery = 10*time.Millisecond, 20*time.Millisecond
-	defer func() { drainPoll, drainSyncEvery = oldPoll, oldSync }()
+	oldPoll, oldSync := drainPoll.Load(), drainSyncEvery.Load()
+	drainPoll.Store(10 * time.Millisecond)
+	drainSyncEvery.Store(20 * time.Millisecond)
+	defer func() { drainPoll.Store(oldPoll); drainSyncEvery.Store(oldSync) }()
 
 	connected := make(chan struct{})
 	closeCode := make(chan websocket.StatusCode, 1)
@@ -286,4 +288,386 @@ func TestConnectReportsDrainAndLeavesDrained(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("connect did not return")
 	}
+}
+
+// A stream admitted just as a drain begins must be counted before the drain
+// commits to stopping, so the Bee never cancels an accepted stream.
+func TestDrainAdmissionNeverLosesAcceptedStream(t *testing.T) {
+	oldPoll := drainPoll.Load()
+	drainPoll.Store(2 * time.Millisecond)
+	defer func() { drainPoll.Store(oldPoll) }()
+
+	for round := 0; round < 60; round++ {
+		status := drainStatusForTest()
+		egress := &egressConfig{}
+		egress.setDrainStatus(status)
+		var activeAtCancel atomic.Int32
+		var cancelled atomic.Bool
+		dc := newDrainController(status, egress, func() {
+			activeAtCancel.Store(int32(egress.activeStreamCount()))
+			cancelled.Store(true)
+		}, time.Minute)
+		status.setDrainController(dc)
+
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				release, ok := egress.admitStream("api.anthropic.com")
+				if !ok {
+					return
+				}
+				time.Sleep(time.Millisecond)
+				release()
+			}
+		}()
+		if err := dc.SetDraining(true); err != nil {
+			t.Fatal(err)
+		}
+		wg.Wait()
+		waitForDrain(t, "drain to finish", cancelled.Load)
+		if got := activeAtCancel.Load(); got != 0 {
+			t.Fatalf("round %d: drain cancelled with %d active streams", round, got)
+		}
+	}
+}
+
+// The same gate must cover the final drain check and registration of a claim.
+func TestDrainAdmissionNeverLosesAcceptedReview(t *testing.T) {
+	oldPoll := drainPoll.Load()
+	drainPoll.Store(2 * time.Millisecond)
+	defer func() { drainPoll.Store(oldPoll) }()
+
+	status := drainStatusForTest()
+	egress := &egressConfig{}
+	egress.setDrainStatus(status)
+	worker := &reviewWorker{status: status, running: map[string]*reviewActive{}}
+	egress.review = worker
+	var activeAtCancel atomic.Int32
+	var cancelled atomic.Bool
+	dc := newDrainController(status, egress, func() {
+		activeAtCancel.Store(int32(worker.active()))
+		cancelled.Store(true)
+	}, time.Minute)
+	status.setDrainController(dc)
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			id := "task_" + string(rune('a'+i%26))
+			if !worker.admit(beewire.AgentReviewTask{ID: id}) {
+				return
+			}
+			time.Sleep(time.Millisecond)
+			worker.mu.Lock()
+			delete(worker.running, id)
+			worker.mu.Unlock()
+		}
+	}()
+	if err := dc.SetDraining(true); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	waitForDrain(t, "drain to finish", cancelled.Load)
+	if got := activeAtCancel.Load(); got != 0 {
+		t.Fatalf("drain cancelled with %d active reviews", got)
+	}
+}
+
+// A handshake can carry a drain state that differs from the local state by
+// the time it completes; the sync loop must correct Hive afterwards.
+func TestConnectedMismatchReconcilesDrainState(t *testing.T) {
+	oldSync := drainSyncEvery.Load()
+	drainSyncEvery.Store(20 * time.Millisecond)
+	defer func() { drainSyncEvery.Store(oldSync) }()
+
+	reports := make(chan bool, 8)
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != beewire.DrainPath {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var state beewire.DrainState
+		if json.NewDecoder(r.Body).Decode(&state) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		reports <- state.Draining
+		json.NewEncoder(w).Encode(state)
+	}))
+	defer hive.Close()
+
+	status := newRunStatus()
+	status.setDevice(localState{Hive: hive.URL, Credential: "bee_credential", Identity: &beewire.Identity{ID: "dev_1"}}, bindingPaired)
+	runCtx, stop := context.WithCancel(context.Background())
+	defer stop()
+	dc := newDrainController(status, nil, stop, time.Minute)
+	status.setDrainController(dc)
+	syncDone := make(chan struct{})
+	go func() { defer close(syncDone); dc.syncLoop(runCtx) }()
+	defer func() { stop(); <-syncDone }()
+
+	dc.connected(true)
+	select {
+	case draining := <-reports:
+		if draining {
+			t.Fatal("Hive was not told to clear draining")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no corrective drain report sent")
+	}
+}
+
+// A lost response after Hive applied draining=true must not be mistaken for
+// confirmation: resuming still sends draining=false.
+func TestAmbiguousReportRetriesResume(t *testing.T) {
+	oldSync := drainSyncEvery.Load()
+	drainSyncEvery.Store(20 * time.Millisecond)
+	defer func() { drainSyncEvery.Store(oldSync) }()
+
+	reports := make(chan bool, 8)
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var state beewire.DrainState
+		if json.NewDecoder(r.Body).Decode(&state) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		reports <- state.Draining
+		if state.Draining {
+			// Hive applied the state but its answer never reaches Bee.
+			if hj, ok := w.(http.Hijacker); ok {
+				conn, _, err := hj.Hijack()
+				if err == nil {
+					conn.Close()
+					return
+				}
+			}
+		}
+		json.NewEncoder(w).Encode(state)
+	}))
+	defer hive.Close()
+
+	status := newRunStatus()
+	status.setDevice(localState{Hive: hive.URL, Credential: "bee_credential", Identity: &beewire.Identity{ID: "dev_1"}}, bindingPaired)
+	runCtx, stop := context.WithCancel(context.Background())
+	defer stop()
+	egress := &egressConfig{}
+	egress.setDrainStatus(status)
+	dc := newDrainController(status, egress, stop, time.Minute)
+	status.setDrainController(dc)
+	syncDone := make(chan struct{})
+	go func() { defer close(syncDone); dc.syncLoop(runCtx) }()
+	defer func() { stop(); <-syncDone }()
+
+	release := egress.beginStream("api.anthropic.com")
+	defer release()
+	if err := dc.SetDraining(true); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case draining := <-reports:
+		if !draining {
+			t.Fatal("first report was not draining=true")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no initial drain report")
+	}
+	waitForDrain(t, "ambiguous report", func() bool {
+		dc.mu.Lock()
+		defer dc.mu.Unlock()
+		return dc.needsReport
+	})
+	if err := dc.SetDraining(false); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case draining := <-reports:
+			if !draining {
+				return
+			}
+		case <-deadline:
+			t.Fatal("no corrective report after resume")
+		}
+	}
+}
+
+// On an idle Bee, the first drain report must have a bounded chance to reach
+// Hive before the run context is cancelled by shutdown.
+func TestIdleDrainReportsBeforeCancel(t *testing.T) {
+	oldPoll, oldSync := drainPoll.Load(), drainSyncEvery.Load()
+	drainPoll.Store(10 * time.Millisecond)
+	drainSyncEvery.Store(20 * time.Millisecond)
+	defer func() { drainPoll.Store(oldPoll); drainSyncEvery.Store(oldSync) }()
+
+	var reported atomic.Bool
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != beewire.DrainPath {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var state beewire.DrainState
+		if json.NewDecoder(r.Body).Decode(&state) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		time.Sleep(60 * time.Millisecond)
+		reported.Store(true)
+		json.NewEncoder(w).Encode(state)
+	}))
+	defer hive.Close()
+
+	status := newRunStatus()
+	status.setDevice(localState{Hive: hive.URL, Credential: "bee_credential", Identity: &beewire.Identity{ID: "dev_1"}}, bindingPaired)
+	runCtx, stop := context.WithCancel(context.Background())
+	defer stop()
+	var reportedAtCancel atomic.Bool
+	dc := newDrainController(status, nil, func() {
+		reportedAtCancel.Store(reported.Load())
+		stop()
+	}, time.Minute)
+	status.setDrainController(dc)
+	syncDone := make(chan struct{})
+	go func() { defer close(syncDone); dc.syncLoop(runCtx) }()
+	defer func() { stop(); <-syncDone }()
+
+	if err := dc.SetDraining(true); err != nil {
+		t.Fatal(err)
+	}
+	waitForDrain(t, "idle drain to cancel", func() bool { return runCtx.Err() != nil })
+	if !reportedAtCancel.Load() {
+		t.Fatal("run context was cancelled before the drain report completed")
+	}
+}
+
+// A Bee without egress configuration still gives Hive a graceful close frame.
+func TestPresenceOnlyConnectLeavesDrained(t *testing.T) {
+	connected := make(chan struct{})
+	closeCode := make(chan websocket.StatusCode, 1)
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == beewire.DrainPath {
+			var state beewire.DrainState
+			if json.NewDecoder(r.Body).Decode(&state) != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			json.NewEncoder(w).Encode(state)
+			return
+		}
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		close(connected)
+		for {
+			if _, _, err := conn.Read(context.Background()); err != nil {
+				closeCode <- websocket.CloseStatus(err)
+				return
+			}
+		}
+	}))
+	defer hive.Close()
+
+	state := localState{Hive: hive.URL, Identity: &beewire.Identity{ID: "dev_1", OwnerID: "u1"}, Credential: "bee_credential"}
+	status := newRunStatus()
+	status.setDevice(state, bindingPaired)
+	parent := withRunStatus(context.Background(), status)
+	runCtx, stopDrain := withDrainControl(parent, status, nil)
+	defer stopDrain()
+
+	done := make(chan error, 1)
+	go func() { done <- connect(runCtx, state, nil, io.Discard) }()
+	select {
+	case <-connected:
+	case <-time.After(3 * time.Second):
+		t.Fatal("presence-only Bee did not connect")
+	}
+	if err := status.drainController().SetDraining(true); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case code := <-closeCode:
+		if int(code) != beewire.CloseDrained {
+			t.Fatalf("Hive saw close status %d, want %d", code, beewire.CloseDrained)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Hive saw no close")
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("connect returned %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("connect did not return")
+	}
+}
+
+type fakeSignalSource struct {
+	mu     sync.Mutex
+	done   chan struct{}
+	rearms int
+}
+
+func newFakeSignalSource() *fakeSignalSource {
+	return &fakeSignalSource{done: make(chan struct{})}
+}
+
+func (s *fakeSignalSource) Done() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.done
+}
+
+func (s *fakeSignalSource) Rearm() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.done = make(chan struct{})
+	s.rearms++
+}
+
+func (s *fakeSignalSource) Signal() {
+	s.mu.Lock()
+	done := s.done
+	s.mu.Unlock()
+	close(done)
+}
+
+func (s *fakeSignalSource) Rearms() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rearms
+}
+
+// Resuming a signal-triggered drain must re-arm the stop signal so a later
+// signal still drains and stops the Bee instead of being swallowed.
+func TestRearmableStopSignalAfterResume(t *testing.T) {
+	status := drainStatusForTest()
+	egress := &egressConfig{}
+	egress.setDrainStatus(status)
+	source := newFakeSignalSource()
+	parent := WithStopSignalSource(withRunStatus(context.Background(), status), source)
+	runCtx, stop := withDrainControl(parent, status, egress)
+	defer stop()
+	dc := status.drainController()
+
+	release := egress.beginStream("api.anthropic.com")
+	source.Signal()
+	waitForDrain(t, "signal-triggered drain", dc.Draining)
+	if err := dc.SetDraining(false); err != nil {
+		t.Fatal(err)
+	}
+	waitForDrain(t, "signal rearm", func() bool { return source.Rearms() > 0 })
+	source.Signal()
+	waitForDrain(t, "second signal-triggered drain", dc.Draining)
+	if runCtx.Err() != nil {
+		t.Fatal("Bee stopped while a stream was active")
+	}
+	release()
+	waitForDrain(t, "resumed drain to finish", func() bool { return runCtx.Err() != nil })
 }

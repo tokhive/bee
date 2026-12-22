@@ -296,6 +296,28 @@ func (w *reviewWorker) draining() bool {
 	return w.status != nil && w.status.isDraining()
 }
 
+// admit registers a claimed task under the drain controller's admission gate,
+// so a drain cannot observe zero active tasks between the final drain check
+// and this insertion.
+func (w *reviewWorker) admit(task beewire.AgentReviewTask) bool {
+	dc := w.status.drainController()
+	if dc == nil {
+		w.mu.Lock()
+		w.running[task.ID] = &reviewActive{task: task, started: time.Now()}
+		w.mu.Unlock()
+		return true
+	}
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+	if dc.draining || dc.stopping {
+		return false
+	}
+	w.mu.Lock()
+	w.running[task.ID] = &reviewActive{task: task, started: time.Now()}
+	w.mu.Unlock()
+	return true
+}
+
 // announced is Hive saying a task is waiting. Hive announces only to a
 // Provider whose switch is on.
 func (w *reviewWorker) announced() {
@@ -405,15 +427,12 @@ func (w *reviewWorker) claim(ctx context.Context) {
 			return
 		}
 		task := *answer.Task
-		if w.draining() {
+		if !w.admit(task) {
 			// Hive handed the task out just as draining began; leave it
 			// unreported so Hive reclaims it rather than failing it here.
 			slog.Info("review task left for Hive: the Bee is draining", "module", "review", "task", task.ID)
 			return
 		}
-		w.mu.Lock()
-		w.running[task.ID] = &reviewActive{task: task, started: time.Now()}
-		w.mu.Unlock()
 		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "running"}})
 		slog.Info("review task started", "module", "review", "task", task.ID, "kind", reviewTaskKind(task), "repository", task.Repository, "pull_request", task.PullRequest, "model", task.Model)
 		go func() {

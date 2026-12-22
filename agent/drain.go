@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tokhive/bee/beewire"
@@ -15,13 +16,45 @@ import (
 // before it closes anyway. Tests shorten it.
 var drainTimeout = 5 * time.Minute
 
+// atomicDuration lets tests shorten polling intervals without racing the
+// background goroutines that read them.
+type atomicDuration struct{ v atomic.Int64 }
+
+func newAtomicDuration(d time.Duration) *atomicDuration {
+	a := &atomicDuration{}
+	a.Store(d)
+	return a
+}
+
+func (a *atomicDuration) Load() time.Duration   { return time.Duration(a.v.Load()) }
+func (a *atomicDuration) Store(d time.Duration) { a.v.Store(int64(d)) }
+
 // drainPoll is how often the wait loop rechecks active work; finishing a
 // stream or review task does not have to signal it, while a resume does.
-var drainPoll = 100 * time.Millisecond
+var drainPoll = newAtomicDuration(100 * time.Millisecond)
 
 // drainSyncEvery is how often an unacknowledged drain state is retried
 // against Hive. Tests shorten it.
-var drainSyncEvery = 2 * time.Second
+var drainSyncEvery = newAtomicDuration(2 * time.Second)
+
+// drainReportGrace bounds how long a Bee waits for its first drain report to
+// reach Hive before cancelling the run context on an idle connection.
+var drainReportGrace = 2 * time.Second
+
+type stopSignalKey struct{}
+
+// StopSignalSource is a re-armable parent stop signal. A signal that starts a
+// drain is consumed; after the user cancels the drain, Rearm restores signal
+// handling so a later signal still stops the Bee.
+type StopSignalSource interface {
+	Done() <-chan struct{}
+	Rearm()
+}
+
+// WithStopSignalSource attaches a re-armable stop signal to the run context.
+func WithStopSignalSource(ctx context.Context, source StopSignalSource) context.Context {
+	return context.WithValue(ctx, stopSignalKey{}, source)
+}
 
 // drainStatus is the local control interface's view of the drain state and
 // what is still holding a stopping Bee open.
@@ -35,6 +68,10 @@ type drainStatus struct {
 // drainController owns the running -> draining -> stopping transitions. A
 // drain can be cancelled while work is still finishing; every transition
 // bumps generation so an older wait loop cannot close a resumed Bee.
+//
+// mu is also the admission gate: checking whether the Bee is draining and
+// registering new work happen under it, serialized with the final zero-work
+// check that commits to stopping.
 type drainController struct {
 	status    *runStatus
 	egress    *egressConfig
@@ -47,10 +84,15 @@ type drainController struct {
 	generation uint64
 	closeCode  int
 	started    time.Time
-	// reported is the drain state Hive last confirmed, if any.
+	// reported is the drain state Hive last confirmed from a handshake or PUT.
 	reported *bool
-	changed  chan struct{}
-	wake     chan struct{}
+	// needsReport marks an ambiguous write: Hive may hold another state than
+	// desired, so the latest desired state must be PUT again even if it
+	// matches reported.
+	needsReport bool
+	changed     chan struct{}
+	reportedCh  chan struct{}
+	wake        chan struct{}
 }
 
 func newDrainController(status *runStatus, egress *egressConfig, cancelRun context.CancelFunc, timeout time.Duration) *drainController {
@@ -58,12 +100,13 @@ func newDrainController(status *runStatus, egress *egressConfig, cancelRun conte
 		timeout = drainTimeout
 	}
 	return &drainController{
-		status:    status,
-		egress:    egress,
-		cancelRun: cancelRun,
-		timeout:   timeout,
-		changed:   make(chan struct{}),
-		wake:      make(chan struct{}, 1),
+		status:     status,
+		egress:     egress,
+		cancelRun:  cancelRun,
+		timeout:    timeout,
+		changed:    make(chan struct{}),
+		reportedCh: make(chan struct{}),
+		wake:       make(chan struct{}, 1),
 	}
 }
 
@@ -83,14 +126,45 @@ func withDrainControl(parent context.Context, status *runStatus, egress *egressC
 	return runCtx, cancel
 }
 
-// watch turns the end of parent into a graceful drain request.
+// watch turns the end of parent into a graceful drain request, and re-arms a
+// rearmable stop signal when the user cancels that drain.
 func (c *drainController) watch(parent, runCtx context.Context) {
-	select {
-	case <-parent.Done():
-		if err := c.SetDraining(true); err != nil {
-			slog.Warn("drain request refused", "module", "drain", "error", err.Error())
+	source, _ := parent.Value(stopSignalKey{}).(StopSignalSource)
+	for {
+		done := parent.Done()
+		var parentDone <-chan struct{}
+		if source != nil {
+			done, parentDone = source.Done(), parent.Done()
 		}
-	case <-runCtx.Done():
+		select {
+		case <-parentDone:
+			if err := c.SetDraining(true); err != nil {
+				slog.Warn("drain request refused", "module", "drain", "error", err.Error())
+			}
+			return
+		case <-done:
+			if err := c.SetDraining(true); err != nil {
+				slog.Warn("drain request refused", "module", "drain", "error", err.Error())
+			}
+			if source == nil {
+				// Without a rearmable source the parent's done channel stays
+				// closed; leave resuming to the control interface.
+				return
+			}
+		case <-runCtx.Done():
+			return
+		}
+		for c.Draining() {
+			c.mu.Lock()
+			changed := c.changed
+			c.mu.Unlock()
+			select {
+			case <-changed:
+			case <-runCtx.Done():
+				return
+			}
+		}
+		source.Rearm()
 	}
 }
 
@@ -130,6 +204,20 @@ func (c *drainController) Status() drainStatus {
 		}
 	}
 	return status
+}
+
+// activeLocked returns the in-flight work count. Caller holds c.mu, which
+// serializes it with work admission.
+func (c *drainController) activeLocked() (int, int) {
+	if c.egress == nil {
+		return 0, 0
+	}
+	streams := c.egress.activeStreamCount()
+	reviews := 0
+	if c.egress.review != nil {
+		reviews = c.egress.review.active()
+	}
+	return streams, reviews
 }
 
 // SetDraining starts or cancels a graceful drain. Starting one while already
@@ -173,6 +261,13 @@ func (c *drainController) signalChangedLocked() {
 	c.changed = make(chan struct{})
 }
 
+// signalReportedLocked wakes waiters of Hive's acknowledged drain state.
+// Caller holds c.mu.
+func (c *drainController) signalReportedLocked() {
+	close(c.reportedCh)
+	c.reportedCh = make(chan struct{})
+}
+
 func (c *drainController) publish() {
 	if c.status == nil {
 		return
@@ -197,20 +292,26 @@ func (c *drainController) wait(gen uint64) {
 			return
 		}
 		started, changed := c.started, c.changed
-		c.mu.Unlock()
-		status := c.Status()
-		if status.ActiveStreams == 0 && status.ActiveReviews == 0 {
-			c.finish(gen, beewire.CloseDrained,
-				"in-flight work finished")
-			return
-		}
+		streams, reviews := c.activeLocked()
 		remaining := started.Add(c.timeout).Sub(time.Now())
-		if remaining <= 0 {
-			c.finish(gen, beewire.CloseStopping,
-				"drain timed out with work still active")
+		if streams == 0 && reviews == 0 {
+			// Commit to stopping under the admission gate: no new stream or
+			// review task can slip in between the zero-work check and here.
+			c.stopping = true
+			c.closeCode = beewire.CloseDrained
+			c.mu.Unlock()
+			c.stop(gen, "in-flight work finished")
 			return
 		}
-		delay := drainPoll
+		if remaining <= 0 {
+			c.stopping = true
+			c.closeCode = beewire.CloseStopping
+			c.mu.Unlock()
+			c.stop(gen, "drain timed out with work still active")
+			return
+		}
+		c.mu.Unlock()
+		delay := drainPoll.Load()
 		if remaining < delay {
 			delay = remaining
 		}
@@ -223,20 +324,15 @@ func (c *drainController) wait(gen uint64) {
 	}
 }
 
-// finish ends the current drain if it is still the current one, chooses the
-// close code, and cancels the run context so the connection loop leaves.
-func (c *drainController) finish(gen uint64, code int, reason string) {
+// stop gives Hive a bounded chance to receive the drain report before
+// cancelling the run context, then closes the connection.
+func (c *drainController) stop(gen uint64, reason string) {
+	c.awaitReport(gen, drainReportGrace)
 	c.mu.Lock()
-	if c.stopping || !c.draining || c.generation != gen {
-		c.mu.Unlock()
-		return
-	}
-	c.stopping = true
-	c.closeCode = code
-	status := c.status
+	code := c.closeCode
 	c.mu.Unlock()
 	attrs := []any{"module", "drain", "reason", reason, "graceful", code == beewire.CloseDrained}
-	if status != nil {
+	if c.status != nil {
 		s := c.Status()
 		attrs = append(attrs, "active_streams", s.ActiveStreams, "active_reviews", s.ActiveReviews)
 	}
@@ -245,24 +341,53 @@ func (c *drainController) finish(gen uint64, code int, reason string) {
 	c.cancelRun()
 }
 
-// connected records that a new connection carried the current drain state on
-// the handshake, so the sync loop need not send it again while it holds.
+// awaitReport waits until Hive confirms the drain state or a bounded grace
+// period passes, so an idle Bee's PUT is not cancelled by its own shutdown.
+func (c *drainController) awaitReport(gen uint64, limit time.Duration) {
+	c.mu.Lock()
+	if c.generation != gen || !c.needsSyncLocked() || !c.canReportLocked() {
+		c.mu.Unlock()
+		return
+	}
+	ch := c.reportedCh
+	c.mu.Unlock()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ch:
+		case <-timer.C:
+			return
+		}
+		c.mu.Lock()
+		if c.generation != gen || !c.needsSyncLocked() {
+			c.mu.Unlock()
+			return
+		}
+		ch = c.reportedCh
+		c.mu.Unlock()
+	}
+}
+
+// connected records the drain state actually carried by a successful
+// handshake, even when it differs from the current local state: Hive knows
+// that exact value until the sync loop reconciles it.
 func (c *drainController) connected(draining bool) {
 	if c == nil {
 		return
 	}
 	c.mu.Lock()
-	if c.draining == draining {
-		value := draining
-		c.reported = &value
-	}
+	value := draining
+	c.reported = &value
+	c.needsReport = false
+	c.signalReportedLocked()
 	c.mu.Unlock()
 	c.wakeSync()
 }
 
 // syncLoop keeps Hive's copy of the drain flag aligned with the local state.
 func (c *drainController) syncLoop(ctx context.Context) {
-	ticker := time.NewTicker(drainSyncEvery)
+	ticker := time.NewTicker(drainSyncEvery.Load())
 	defer ticker.Stop()
 	for {
 		c.syncOnce(ctx)
@@ -275,34 +400,38 @@ func (c *drainController) syncLoop(ctx context.Context) {
 	}
 }
 
+// needsSyncLocked reports whether Hive's known state differs from desired, or
+// an ambiguous write requires reconciliation. Caller holds c.mu.
+func (c *drainController) needsSyncLocked() bool {
+	if c.needsReport {
+		return true
+	}
+	if c.reported == nil {
+		return c.draining
+	}
+	return *c.reported != c.draining
+}
+
+func (c *drainController) canReportLocked() bool {
+	if c.status == nil {
+		return false
+	}
+	state, binding := c.status.device()
+	return binding == bindingPaired && state.Identity != nil
+}
+
 // syncOnce reports the current state when Hive has not yet confirmed it. An
 // older Hive that lacks the endpoint is treated as confirmed so the Bee does
 // not retry forever.
 func (c *drainController) syncOnce(ctx context.Context) {
 	c.mu.Lock()
+	if !c.needsSyncLocked() || !c.canReportLocked() {
+		c.mu.Unlock()
+		return
+	}
 	desired := c.draining
-	var reported bool
-	known := c.reported != nil
-	if known {
-		reported = *c.reported
-	}
 	c.mu.Unlock()
-	if known && reported == desired {
-		return
-	}
-	if !known && !desired {
-		// A fresh connection is not draining unless its handshake said so;
-		// no need to call Hive before the Bee has ever drained.
-		c.markReported(false)
-		return
-	}
-	if c.status == nil {
-		return
-	}
-	state, binding := c.status.device()
-	if binding != bindingPaired || state.Identity == nil {
-		return
-	}
+	state, _ := c.status.device()
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	err := callState(callCtx, httpClient(), state, beewire.DrainPath, "PUT", beewire.DrainState{Draining: desired}, nil)
 	cancel()
@@ -313,12 +442,16 @@ func (c *drainController) syncOnce(ctx context.Context) {
 	case errors.As(err, &failure) && (failure.Status == http.StatusNotFound || failure.Status == http.StatusMethodNotAllowed):
 		c.markReported(desired)
 		slog.Debug("Hive does not accept drain reports; continuing locally", "module", "drain", "status", failure.Status)
-	case ctx.Err() != nil:
 	case errors.As(err, &failure) && (failure.Status == http.StatusConflict || failure.Status == http.StatusUnauthorized || failure.Status == http.StatusForbidden):
 		// The connection is not registered (yet or any more): a later tick
 		// retries, and the next handshake also carries the state.
 		slog.Debug("drain state not reported on this connection", "module", "drain", "error", err.Error())
+	case ctx.Err() != nil:
+		// The run itself ended; there is no later tick to reconcile.
 	default:
+		// The request may have reached Hive even though its answer was lost:
+		// require reconciliation of the latest desired state, including false.
+		c.markAmbiguous()
 		slog.Warn("drain state not reported to Hive; retrying", "module", "drain", "error", err.Error())
 	}
 }
@@ -327,5 +460,15 @@ func (c *drainController) markReported(draining bool) {
 	c.mu.Lock()
 	value := draining
 	c.reported = &value
+	c.needsReport = false
+	c.signalReportedLocked()
+	c.mu.Unlock()
+}
+
+func (c *drainController) markAmbiguous() {
+	c.mu.Lock()
+	c.reported = nil
+	c.needsReport = true
+	c.signalReportedLocked()
 	c.mu.Unlock()
 }

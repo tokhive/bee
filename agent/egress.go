@@ -108,8 +108,42 @@ func (cfg *egressConfig) setDrainStatus(status *runStatus) {
 	}
 }
 
-func (cfg *egressConfig) draining() bool {
-	return cfg != nil && cfg.status != nil && cfg.status.isDraining()
+func (cfg *egressConfig) drainController() *drainController {
+	if cfg == nil || cfg.status == nil {
+		return nil
+	}
+	return cfg.status.drainController()
+}
+
+// admitStream checks the drain state and registers one active stream under the
+// drain controller's admission gate, so a drain cannot finish in the gap.
+func (cfg *egressConfig) admitStream(host string) (func(), bool) {
+	dc := cfg.drainController()
+	if dc == nil {
+		return cfg.beginStream(host), true
+	}
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+	if dc.draining || dc.stopping {
+		return nil, false
+	}
+	return cfg.beginStream(host), true
+}
+
+// admitLeaseStream registers a residential stream on an already signed lease.
+// It holds the admission gate even while draining, because that stream is
+// in-flight work, but refuses once the Bee has committed to stopping.
+func (cfg *egressConfig) admitLeaseStream() (func(), bool) {
+	dc := cfg.drainController()
+	if dc == nil {
+		return cfg.beginStream(""), true
+	}
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+	if dc.stopping {
+		return nil, false
+	}
+	return cfg.beginStream(""), true
 }
 
 // beginStream counts one active stream; host, when set, is also counted for
@@ -831,13 +865,13 @@ func (cfg *egressConfig) serveStream(out io.Writer) func(context.Context, *tunne
 			}
 			// A stream on an already signed lease is in-flight work: it
 			// continues while draining and holds the graceful stop open.
-			defer cfg.beginStream("")()
+			release, ok := cfg.admitLeaseStream()
+			if !ok {
+				return
+			}
+			defer release()
 			egressDebug("residential stream for %q entered through %q", open.Host, open.Entry)
 			cfg.residential.serve(live, stream, open.Host, open.Lease)
-			return
-		}
-		if cfg.draining() {
-			egressDebug("stream rejected: the Bee is draining")
 			return
 		}
 		egressDebug("stream opened for %q", open.Host)
@@ -846,7 +880,12 @@ func (cfg *egressConfig) serveStream(out io.Writer) func(context.Context, *tunne
 			cfg.failures.report(out, fail("BEE-EGRESS-NOT-ALLOWED", strconv.Quote(open.Host)), open.Host)
 			return
 		}
-		defer cfg.streamOpened(open.Host)()
+		release, ok := cfg.admitStream(open.Host)
+		if !ok {
+			egressDebug("stream rejected: the Bee is draining")
+			return
+		}
+		defer release()
 		live, timing := startBeeStream(live, open.Host, cfg.ConnectProxy != "")
 		upstream, err := cfg.dialEgress(live, open.Host)
 		timing.Open(err)

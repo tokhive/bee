@@ -785,9 +785,13 @@ func (c *controlServer) setDrain(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Draining *bool `json:"draining"`
 	}
-	decoder := json.NewDecoder(io.LimitReader(r.Body, 1024))
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&input); err != nil || input.Draining == nil {
+		writeControlError(w, http.StatusBadRequest, "invalid_request", `body must be {"draining": true} or {"draining": false}`)
+		return
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
 		writeControlError(w, http.StatusBadRequest, "invalid_request", `body must be {"draining": true} or {"draining": false}`)
 		return
 	}

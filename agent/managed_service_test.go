@@ -1,6 +1,7 @@
 package bee
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -43,8 +44,36 @@ func TestManagedAcceptsInstallerUnitAndLiteralPaths(t *testing.T) {
 		t.Fatalf("%+v %v", state, err)
 	}
 }
+func TestManagedAcceptsLegacyUnitWithoutStopTimeout(t *testing.T) {
+	s, _ := managedFixture(t)
+	raw, err := os.ReadFile(s.unitPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyUnit := strings.Replace(string(raw), "TimeoutStopSec=330\n", "", 1)
+	if err := os.WriteFile(s.unitPath, []byte(legacyUnit), 0644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	s.out = &out
+	state, err := s.inspect(context.Background())
+	if err != nil || state.ActiveState != "inactive" {
+		t.Fatalf("%+v %v", state, err)
+	}
+	if !strings.Contains(out.String(), "install.sh") {
+		t.Fatalf("missing reinstall prompt: %q", out.String())
+	}
+	out.Reset()
+	if _, err := s.inspect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("repeated reinstall prompt: %q", out.String())
+	}
+}
+
 func TestManagedRejectsChangedTargetsAndUnsafeUnits(t *testing.T) {
-	for _, change := range []string{"user", "binary", "config", "override", "symlink", "extra"} {
+	for _, change := range []string{"user", "binary", "config", "override", "symlink", "extra", "timeout"} {
 		t.Run(change, func(t *testing.T) {
 			s, calls := managedFixture(t)
 			switch change {
@@ -54,6 +83,9 @@ func TestManagedRejectsChangedTargetsAndUnsafeUnits(t *testing.T) {
 				s.binary = filepath.Join(t.TempDir(), "different")
 			case "config":
 				s.configPath += "other"
+			case "timeout":
+				raw, _ := os.ReadFile(s.unitPath)
+				os.WriteFile(s.unitPath, []byte(strings.Replace(string(raw), "TimeoutStopSec=330", "TimeoutStopSec=60", 1)), 0644)
 			case "symlink":
 				raw, _ := os.ReadFile(s.unitPath)
 				os.Remove(s.unitPath)

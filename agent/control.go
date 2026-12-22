@@ -70,11 +70,11 @@ func (s *runStatus) isDraining() bool {
 	return dc != nil && dc.Draining()
 }
 
-// drainReportState samples the drain state and its sequence for a handshake.
-func (s *runStatus) drainReportState() (bool, uint64) {
+// drainReportState samples the drain state as it appears on the wire.
+func (s *runStatus) drainReportState() beewire.DrainState {
 	dc := s.drainController()
 	if dc == nil {
-		return false, 0
+		return beewire.DrainState{}
 	}
 	return dc.reportState()
 }
@@ -103,7 +103,7 @@ func (s *runStatus) drainStatus() drainStatus {
 	if dc := s.drainController(); dc != nil {
 		return dc.Status()
 	}
-	return drainStatus{Draining: s.isDraining()}
+	return drainStatus{}
 }
 
 // Binding states a Bee reports.

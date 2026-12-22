@@ -47,17 +47,19 @@ New work is refused locally as well as by Hive:
 - `X-Bee-Controls` gains `drain` (the Bee supports reporting its drain state).
 - `X-Bee-Draining: 1` on the connect request says the Bee is already draining
   when it (re)connects, so a reconnect never looks like fresh supply.
-- `X-Bee-Drain-Seq` (with `X-Bee-Draining`) and `"seq"` in the PUT body carry
-  the sequence of the state being reported. Every Bee transition increments it;
-  a reconnect handshake carries the sequence of the snapshot it sent. Hive
-  ignores a report with a sequence at or below the one it already accepted, so
-  a delayed PUT cannot undo a later transition or reconnect; an older Bee omits
-  the sequence and still applies.
+- `X-Bee-Drain-Seq` and `X-Bee-Drain-Run` (with `X-Bee-Draining`) and `"seq"`
+  and `"run"` in the PUT body carry the sequence and process identity of the
+  state being reported. Every Bee transition increments the sequence; a
+  reconnect handshake carries the snapshot for the same process run, and a new
+  Bee process starts a new run with sequence 1. Hive ignores a report from
+  another run, and within a run ignores a sequence at or below the one it
+  already accepted, so a delayed PUT cannot cross a restart, undo a later
+  transition, or undo a reconnect. An older Bee omits both and still applies.
 - `PUT /api/bee/drain` with device auth and body
-  `{"draining": true|false, "seq": N}` updates the live connection's flag. The
-  Bee sends it on every transition and retries until Hive acknowledges it; an
-  older Hive (404/405) is accepted as unsupported and does not affect the
-  local drain.
+  `{"draining": true|false, "seq": N, "run": "..."}` updates the live
+  connection's flag. The Bee sends it on every transition and retries until
+  Hive acknowledges it; an older Hive (404/405) is accepted as unsupported and
+  does not affect the local drain.
 - Close codes: `CloseDrained = 4004` for a completed drain; `CloseStopping`
   (4001) stays for a forced stop (including a drain timeout).
 
@@ -68,8 +70,12 @@ and a 1s close handshake, so a supervisor waiting for Bee to exit must allow
 that whole budget:
 
 - The desktop app passes `--drain-timeout 10s` and keeps its 15s kill timeout.
-- Linux `install-handoff` waits for `shutdownBudget() + 5s`.
-- The systemd unit sets `TimeoutStopSec=330`.
+- Linux `install-handoff` waits for the verified worker's configured
+  `--drain-timeout` (default 5m; menu and `start` workers use the default)
+  plus the 2s report grace, 1s close handshake, and 5s cleanup margin.
+- The systemd unit sets `TimeoutStopSec=330`. Managed service inspection also
+  accepts units from an older installer that lack this directive and prompts
+  the user to rerun `install.sh`; a present directive must be exactly 330.
 
 ## Hive behaviour
 

@@ -34,9 +34,9 @@ func installHandoff(ctx context.Context, args []string, out io.Writer) error {
 	if !logx.Readable(os.Stdin) {
 		return errors.New("install-handoff requires a terminal for confirmation; stop the existing Bee manually")
 	}
-	// A graceful drain may take its full budget before the lock is released;
-	// the margin covers process cleanup after the close handshake.
-	err := handoffWithInput(ctx, *path, os.Stdin, out, shutdownBudget()+5*time.Second)
+	// Zero timeout derives the wait from the verified worker's drain-timeout;
+	// a graceful drain may take its full budget before the lock is released.
+	err := handoffWithInput(ctx, *path, os.Stdin, out, 0)
 	if err == nil {
 		err = ctx.Err()
 	}
@@ -62,7 +62,12 @@ func handoffWithInput(ctx context.Context, path string, input io.Reader, out io.
 		return nil // The original holder exited before inspection.
 	}
 	defer process.close()
-	fmt.Fprintf(out, ui.text("Bee PID %d (UID %d) is running outside the managed systemd service.\nConfiguration: %s\nStopping it will interrupt current work.\n", "检测到 systemd 托管服务之外的 Bee 进程，PID %d（UID %d）。\n配置：%s\n停止会中断当前正在处理的任务。\n"), process.pid, os.Getuid(), path)
+	if timeout <= 0 {
+		// The worker's own drain deadline plus its report, close handshake, and
+		// process cleanup margins.
+		timeout = process.drainTimeout + drainReportGrace + leaveGrace + 5*time.Second
+	}
+	fmt.Fprintf(out, ui.text("Bee PID %d (UID %d) is running outside the managed systemd service.\nConfiguration: %s\nStopping it asks Bee to finish in-flight work first.\n", "检测到 systemd 托管服务之外的 Bee 进程，PID %d（UID %d）。\n配置：%s\n停止前会先等待正在处理的任务结束。\n"), process.pid, os.Getuid(), path)
 	reader := bufio.NewReader(input)
 	for {
 		fmt.Fprint(out, ui.text("Stop this Bee and switch to systemd background operation? [y/N]: ", "是否停止此 Bee 并改由 systemd 在后台运行？[y/N]: "))
@@ -121,9 +126,10 @@ func readHandoffAnswer(ctx context.Context, reader *bufio.Reader) (string, error
 }
 
 type handoffBee struct {
-	pid, pidfd int
-	lock       *os.File
-	stat       unix.Stat_t
+	pid, pidfd   int
+	lock         *os.File
+	stat         unix.Stat_t
+	drainTimeout time.Duration
 }
 
 func inspectHandoff(path string) (*handoffBee, error) {
@@ -245,6 +251,7 @@ func (p *handoffBee) validate() error {
 	if err := validateHandoffMetadata(status, command, cgroup, os.Getuid()); err != nil {
 		return fmt.Errorf("PID %d: %w", p.pid, err)
 	}
+	p.drainTimeout = handoffDrainTimeout(command)
 	info, err := buildinfo.ReadFile(filepath.Join(proc, "exe"))
 	if err != nil {
 		return fmt.Errorf("read PID %d executable build identity: %w", p.pid, err)
@@ -304,6 +311,41 @@ func validateHandoffMetadata(status, command, cgroup []byte, uid int) error {
 		}
 	}
 	return nil
+}
+
+// handoffDrainTimeout reads --drain-timeout from a verified Bee run command.
+// Older workers, menu processes, and start workers use the default budget.
+func handoffDrainTimeout(command []byte) time.Duration {
+	args := strings.Split(strings.TrimSuffix(string(command), "\x00"), "\x00")
+	if len(args) < 2 || args[1] != "run" {
+		return defaultDrainTimeout
+	}
+	timeout := defaultDrainTimeout
+	for i := 2; i < len(args); i++ {
+		arg := args[i]
+		var value string
+		switch {
+		case arg == "--":
+			return timeout
+		case arg == "--drain-timeout" || arg == "-drain-timeout":
+			if i+1 >= len(args) {
+				continue
+			}
+			i++
+			value = args[i]
+		case strings.HasPrefix(arg, "--drain-timeout=") || strings.HasPrefix(arg, "-drain-timeout="):
+			_, value, _ = strings.Cut(arg, "=")
+		case arg == "--config" || arg == "-config" || arg == "--egress-config" || arg == "-egress-config" || arg == "--hive" || arg == "-hive" || arg == "--name" || arg == "-name":
+			i++
+			continue
+		default:
+			continue
+		}
+		if parsed, err := time.ParseDuration(value); err == nil && parsed > 0 {
+			timeout = parsed
+		}
+	}
+	return timeout
 }
 
 func (p *handoffBee) exited() (bool, error) {

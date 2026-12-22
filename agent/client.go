@@ -228,17 +228,19 @@ func connect(ctx context.Context, state localState, egress *egressConfig, out io
 		handshake, cancel := context.WithTimeout(ctx, 10*time.Second)
 		slog.Info("connecting to Hive", "module", "connect", "endpoint", endpoint, "delay_backoff", delay.String())
 		status := runStatusFrom(ctx)
-		var draining bool
-		var drainSeq uint64
+		var drain beewire.DrainState
 		if status != nil {
-			draining, drainSeq = status.drainReportState()
+			drain = status.drainReportState()
 		}
 		header := http.Header{"Authorization": []string{"Bearer " + state.Credential}, "User-Agent": []string{userAgent()}}
-		if draining {
+		if drain.Draining {
 			header.Set(beewire.DrainHeader, "1")
 		}
-		if drainSeq != 0 {
-			header.Set(beewire.DrainSeqHeader, strconv.FormatUint(drainSeq, 10))
+		if drain.Seq != 0 {
+			header.Set(beewire.DrainSeqHeader, strconv.FormatUint(drain.Seq, 10))
+		}
+		if drain.Run != "" {
+			header.Set(beewire.DrainRunHeader, drain.Run)
 		}
 		controls := beewire.ControlDrain
 		if egress != nil {
@@ -259,7 +261,7 @@ func connect(ctx context.Context, state localState, egress *egressConfig, out io
 		handshakeConnected := err == nil
 		if handshakeConnected {
 			if status != nil {
-				status.drainConnected(draining)
+				status.drainConnected(drain.Draining)
 			}
 			delay, conflicts = time.Second, 0
 			notifyConnected(out, endpoint)

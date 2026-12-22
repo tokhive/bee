@@ -206,8 +206,10 @@ func TestConnectReportsDrainAndLeavesDrained(t *testing.T) {
 	connected := make(chan struct{})
 	closeCode := make(chan websocket.StatusCode, 1)
 	var sawDrainHeader, sawDrainSeqHeader atomic.Bool
+	var sawDrainRun atomic.Value
 	var drainReports atomic.Int32
 	var reportSeq atomic.Uint64
+	var reportRun atomic.Value
 	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == beewire.DrainPath {
 			if r.Method != "PUT" {
@@ -225,6 +227,9 @@ func TestConnectReportsDrainAndLeavesDrained(t *testing.T) {
 			if state.Seq != 0 {
 				reportSeq.Store(state.Seq)
 			}
+			if state.Run != "" {
+				reportRun.Store(state.Run)
+			}
 			json.NewEncoder(w).Encode(state)
 			return
 		}
@@ -232,6 +237,9 @@ func TestConnectReportsDrainAndLeavesDrained(t *testing.T) {
 			sawDrainHeader.Store(true)
 			if r.Header.Get(beewire.DrainSeqHeader) != "" {
 				sawDrainSeqHeader.Store(true)
+			}
+			if run := r.Header.Get(beewire.DrainRunHeader); run != "" {
+				sawDrainRun.Store(run)
 			}
 		}
 		conn, err := websocket.Accept(w, r, nil)
@@ -281,9 +289,15 @@ func TestConnectReportsDrainAndLeavesDrained(t *testing.T) {
 	if !sawDrainSeqHeader.Load() {
 		t.Fatal("connect did not carry the drain sequence header")
 	}
+	if run, _ := sawDrainRun.Load().(string); run == "" {
+		t.Fatal("connect did not carry the drain run header")
+	}
 	waitForDrain(t, "drain report", func() bool { return drainReports.Load() > 0 })
 	if reportSeq.Load() == 0 {
 		t.Fatal("drain report did not carry a sequence")
+	}
+	if sawDrainRun.Load() != reportRun.Load() {
+		t.Fatalf("handshake run=%v, report run=%v", sawDrainRun.Load(), reportRun.Load())
 	}
 
 	release()
@@ -760,23 +774,23 @@ func TestDrainSequenceIncrementsOnTransitions(t *testing.T) {
 	status.setDrainController(dc)
 	hold := egress.beginStream("api.anthropic.com")
 	defer hold()
-	draining, initial := dc.reportState()
-	if draining || initial == 0 {
-		t.Fatalf("initial report state = (%v, %d), want (false, positive)", draining, initial)
+	initial := dc.reportState()
+	if initial.Draining || initial.Seq == 0 || initial.Run == "" {
+		t.Fatalf("initial report state = %+v, want non-draining, positive seq, non-empty run", initial)
 	}
 	if err := dc.SetDraining(true); err != nil {
 		t.Fatal(err)
 	}
-	draining, drainingSeq := dc.reportState()
-	if !draining || drainingSeq <= initial {
-		t.Fatalf("drain report state = (%v, %d), want (true, > %d)", draining, drainingSeq, initial)
+	draining := dc.reportState()
+	if !draining.Draining || draining.Seq <= initial.Seq || draining.Run != initial.Run {
+		t.Fatalf("drain report state = %+v, want draining, seq > %d, run %q", draining, initial.Seq, initial.Run)
 	}
 	if err := dc.SetDraining(false); err != nil {
 		t.Fatal(err)
 	}
-	draining, resumedSeq := dc.reportState()
-	if draining || resumedSeq <= drainingSeq {
-		t.Fatalf("resume report state = (%v, %d), want (false, > %d)", draining, resumedSeq, drainingSeq)
+	resumed := dc.reportState()
+	if resumed.Draining || resumed.Seq <= draining.Seq || resumed.Run != initial.Run {
+		t.Fatalf("resume report state = %+v, want non-draining, seq > %d, run %q", resumed, draining.Seq, initial.Run)
 	}
 }
 

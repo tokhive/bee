@@ -23,6 +23,7 @@ type managedService struct {
 	in                                                                io.Reader
 	out                                                               io.Writer
 	execute                                                           func(context.Context, string, []string, io.Reader, io.Writer) (string, error)
+	warnedLegacyUnit                                                  bool
 }
 
 func newManagedService(configPath, egressPath string, in io.Reader, out io.Writer) (*managedService, error) {
@@ -107,8 +108,13 @@ func (s *managedService) inspect(ctx context.Context) (serviceState, error) {
 	if props["NeedDaemonReload"] != "no" {
 		return state, fmt.Errorf("tokhive-bee NeedDaemonReload=%q; loaded and saved settings must agree", props["NeedDaemonReload"])
 	}
-	if err := s.validateUnit(props["User"]); err != nil {
+	legacy, err := s.validateUnit(props["User"])
+	if err != nil {
 		return state, err
+	}
+	if legacy && s.out != nil && !s.warnedLegacyUnit {
+		s.warnedLegacyUnit = true
+		fmt.Fprintln(s.out, "The tokhive-bee service unit predates TimeoutStopSec=330; rerun install.sh so a graceful stop can finish.")
 	}
 	return state, nil
 }

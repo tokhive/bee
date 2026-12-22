@@ -101,9 +101,11 @@ type drainController struct {
 	seq       uint64
 	closeCode int
 	started   time.Time
-	// parentLoss closes when the process that started Bee is gone. It is read
-	// under mu together with a resume decision.
+	// parentLoss closes when the process that started Bee is gone; parentDone
+	// is the cancellation channel of a non-rearmable parent context. Either
+	// makes the drain non-resumable.
 	parentLoss <-chan struct{}
+	parentDone <-chan struct{}
 	// reported is the drain state Hive last confirmed from a handshake or PUT.
 	reported *bool
 	// pending is the state of a PUT that is in flight, if any. awaitReport
@@ -153,6 +155,11 @@ func withDrainControlFor(parent context.Context, status *runStatus, egress *egre
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(parent))
 	dc := newDrainController(status, egress, cancel, timeout)
 	dc.parentLoss, _ = parent.Value(parentLossKey{}).(<-chan struct{})
+	if _, rearmable := parent.Value(stopSignalKey{}).(StopSignalSource); !rearmable {
+		// Cancelling an ordinary parent must not leave a resumed Bee serving
+		// after the only watcher for that parent has gone.
+		dc.parentDone = parent.Done()
+	}
 	status.setDrainController(dc)
 	if egress != nil {
 		egress.setDrainStatus(status)
@@ -167,6 +174,11 @@ func withDrainControlFor(parent context.Context, status *runStatus, egress *egre
 func (c *drainController) parentGoneLocked() bool {
 	select {
 	case <-c.parentLoss:
+		return true
+	default:
+	}
+	select {
+	case <-c.parentDone:
 		return true
 	default:
 		return false

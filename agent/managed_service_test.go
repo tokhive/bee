@@ -44,36 +44,40 @@ func TestManagedAcceptsInstallerUnitAndLiteralPaths(t *testing.T) {
 		t.Fatalf("%+v %v", state, err)
 	}
 }
-func TestManagedAcceptsLegacyUnitWithoutStopTimeout(t *testing.T) {
-	s, _ := managedFixture(t)
-	raw, err := os.ReadFile(s.unitPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacyUnit := strings.Replace(string(raw), "TimeoutStopSec=330\n", "", 1)
-	if err := os.WriteFile(s.unitPath, []byte(legacyUnit), 0644); err != nil {
-		t.Fatal(err)
-	}
-	var out bytes.Buffer
-	s.out = &out
-	state, err := s.inspect(context.Background())
-	if err != nil || state.ActiveState != "inactive" {
-		t.Fatalf("%+v %v", state, err)
-	}
-	if !strings.Contains(out.String(), "install.sh") {
-		t.Fatalf("missing reinstall prompt: %q", out.String())
-	}
-	out.Reset()
-	if _, err := s.inspect(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if out.Len() != 0 {
-		t.Fatalf("repeated reinstall prompt: %q", out.String())
+func TestManagedAcceptsLegacyUnitWithoutGracefulStopSettings(t *testing.T) {
+	for _, omitted := range []string{"TimeoutStopSec=330\n", "KillMode=mixed\n"} {
+		t.Run(strings.TrimSuffix(omitted, "\n"), func(t *testing.T) {
+			s, _ := managedFixture(t)
+			raw, err := os.ReadFile(s.unitPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			legacyUnit := strings.Replace(string(raw), omitted, "", 1)
+			if err := os.WriteFile(s.unitPath, []byte(legacyUnit), 0644); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			s.out = &out
+			state, err := s.inspect(context.Background())
+			if err != nil || state.ActiveState != "inactive" {
+				t.Fatalf("%+v %v", state, err)
+			}
+			if !strings.Contains(out.String(), "install.sh") {
+				t.Fatalf("missing reinstall prompt: %q", out.String())
+			}
+			out.Reset()
+			if _, err := s.inspect(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if out.Len() != 0 {
+				t.Fatalf("repeated reinstall prompt: %q", out.String())
+			}
+		})
 	}
 }
 
 func TestManagedRejectsChangedTargetsAndUnsafeUnits(t *testing.T) {
-	for _, change := range []string{"user", "binary", "config", "override", "symlink", "extra", "timeout"} {
+	for _, change := range []string{"user", "binary", "config", "override", "symlink", "extra", "timeout", "killmode"} {
 		t.Run(change, func(t *testing.T) {
 			s, calls := managedFixture(t)
 			switch change {
@@ -86,6 +90,9 @@ func TestManagedRejectsChangedTargetsAndUnsafeUnits(t *testing.T) {
 			case "timeout":
 				raw, _ := os.ReadFile(s.unitPath)
 				os.WriteFile(s.unitPath, []byte(strings.Replace(string(raw), "TimeoutStopSec=330", "TimeoutStopSec=60", 1)), 0644)
+			case "killmode":
+				raw, _ := os.ReadFile(s.unitPath)
+				os.WriteFile(s.unitPath, []byte(strings.Replace(string(raw), "KillMode=mixed", "KillMode=control-group", 1)), 0644)
 			case "symlink":
 				raw, _ := os.ReadFile(s.unitPath)
 				os.Remove(s.unitPath)
@@ -186,7 +193,7 @@ func TestManagedLogsAreBoundedAndNeverImplicitlyElevated(t *testing.T) {
 }
 
 func managedUnitFixture(s *managedService) string {
-	return "# Managed by Bee install.sh.\n[Unit]\nDescription=TokHive Bee\nAfter=network.target\n[Service]\nType=simple\nUser=dayong\nEnvironment=" + serviceQuote("HOME=/home/dayong", false) + "\nEnvironment=" + serviceQuote("PATH=/usr/bin", false) + "\nEnvironment=" + serviceQuote("XDG_CONFIG_HOME="+filepath.Dir(filepath.Dir(s.configPath)), false) + "\nExecCondition=/usr/bin/test -f " + serviceQuote(s.configPath, true) + "\nExecCondition=/usr/bin/test -f " + serviceQuote(s.egressPath, true) + "\nExecStart=/bin/sh -c " + serviceQuote(`exec "$@"`, true) + " bee " + serviceQuote(s.binary, true) + " run --config " + serviceQuote(s.configPath, true) + " --egress-config " + serviceQuote(s.egressPath, true) + "\nTimeoutStopSec=330\nRestart=on-failure\nRestartSec=10\n[Install]\nWantedBy=multi-user.target\n"
+	return "# Managed by Bee install.sh.\n[Unit]\nDescription=TokHive Bee\nAfter=network.target\n[Service]\nType=simple\nUser=dayong\nEnvironment=" + serviceQuote("HOME=/home/dayong", false) + "\nEnvironment=" + serviceQuote("PATH=/usr/bin", false) + "\nEnvironment=" + serviceQuote("XDG_CONFIG_HOME="+filepath.Dir(filepath.Dir(s.configPath)), false) + "\nExecCondition=/usr/bin/test -f " + serviceQuote(s.configPath, true) + "\nExecCondition=/usr/bin/test -f " + serviceQuote(s.egressPath, true) + "\nExecStart=/bin/sh -c " + serviceQuote(`exec "$@"`, true) + " bee " + serviceQuote(s.binary, true) + " run --config " + serviceQuote(s.configPath, true) + " --egress-config " + serviceQuote(s.egressPath, true) + "\nKillMode=mixed\nTimeoutStopSec=330\nRestart=on-failure\nRestartSec=10\n[Install]\nWantedBy=multi-user.target\n"
 }
 
 func TestManagedRejectsStaleLoadedUnitAndTransitionalState(t *testing.T) {

@@ -11,8 +11,9 @@ import (
 
 // This deliberately accepts the installer's narrow unit format. Unknown
 // directives and overrides require manual management rather than a guessed target.
-// Units from an older installer may omit Service.TimeoutStopSec; the returned
-// legacy flag lets inspect suggest reinstalling without blocking service use.
+// Units from an older installer may omit Service.TimeoutStopSec or
+// Service.KillMode; the returned legacy flag lets inspect suggest reinstalling
+// without blocking service use.
 func (s *managedService) validateUnit(owner string) (legacy bool, err error) {
 	info, err := os.Lstat(s.unitPath)
 	if err != nil {
@@ -35,6 +36,7 @@ func (s *managedService) validateUnit(owner string) (legacy bool, err error) {
 		"Service.ExecStart":     {"/bin/sh -c " + serviceQuote(`exec "$@"`, true) + " bee " + serviceQuote(s.binary, true) + " run --config " + serviceQuote(s.configPath, true) + " --egress-config " + serviceQuote(s.egressPath, true)},
 		"Install.WantedBy":      {"multi-user.target"},
 	}
+	optional := map[string]string{"Service.TimeoutStopSec": "330", "Service.KillMode": "mixed"}
 	seen := map[string]int{}
 	env := map[string]string{}
 	section := ""
@@ -77,9 +79,9 @@ func (s *managedService) validateUnit(owner string) (legacy bool, err error) {
 			env[name] = v
 			continue
 		}
-		if full == "Service.TimeoutStopSec" {
-			if value != "330" || seen[full] != 0 {
-				return false, fmt.Errorf("service %s=%q does not match this Bee configuration/executable; expected %q; manage it manually", full, value, []string{"330"})
+		if want, ok := optional[full]; ok {
+			if value != want || seen[full] != 0 {
+				return false, fmt.Errorf("service %s=%q does not match this Bee configuration/executable; expected %q; manage it manually", full, value, []string{want})
 			}
 			seen[full]++
 			continue
@@ -105,7 +107,12 @@ func (s *managedService) validateUnit(owner string) (legacy bool, err error) {
 	if env["HOME"] == "" || env["PATH"] == "" {
 		return false, fmt.Errorf("service HOME/PATH is missing; manage it manually")
 	}
-	return seen["Service.TimeoutStopSec"] == 0, nil
+	for key := range optional {
+		if seen[key] == 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 func serviceQuote(value string, argument bool) string {
 	value = strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "%", "%%").Replace(value)

@@ -498,6 +498,9 @@ ExecCondition=/usr/bin/test -f $(unit_argument "$egress_path")
 # The shell program is fixed; paths are positional arguments, never shell code.
 # exec replaces the shell with Bee, so systemd supervises Bee's process directly.
 ExecStart=/bin/sh -c $(unit_argument 'exec "$@"') bee $(unit_argument "$directory/bee") run --config $(unit_argument "$config_path") --egress-config $(unit_argument "$egress_path")
+# Send the stop signal to Bee alone so it can finish in-flight reviews; systemd
+# SIGKILLs remaining children once TimeoutStopSec expires.
+KillMode=mixed
 # Allow Bee's graceful drain (5m) plus its final report and close handshake.
 TimeoutStopSec=330
 Restart=on-failure

@@ -73,9 +73,14 @@ that whole budget:
 - Linux `install-handoff` waits for the verified worker's configured
   `--drain-timeout` (default 5m; menu and `start` workers use the default)
   plus the 2s report grace, 1s close handshake, and 5s cleanup margin.
-- The systemd unit sets `TimeoutStopSec=330`. Managed service inspection also
-  accepts units from an older installer that lack this directive and prompts
-  the user to rerun `install.sh`; a present directive must be exactly 330.
+- The systemd unit sets `KillMode=mixed` so the initial stop signal reaches
+  Bee alone while review children keep running, and `TimeoutStopSec=330`.
+  Managed service inspection also accepts units from an older installer that
+  lack either directive and prompts the user to rerun `install.sh`; when
+  present they must be exactly `mixed` and `330`.
+- Review CLIs run in a session of their own (`withoutTerminal`), so terminal
+  Ctrl-C or hangup reaches Bee alone while a drain waits for them; cancelling
+  the review context at the drain deadline kills the CLI process group.
 
 ## Hive behaviour
 

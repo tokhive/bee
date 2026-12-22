@@ -114,7 +114,7 @@ func (s *managedService) inspect(ctx context.Context) (serviceState, error) {
 	}
 	if legacy && s.out != nil && !s.warnedLegacyUnit {
 		s.warnedLegacyUnit = true
-		fmt.Fprintln(s.out, "The tokhive-bee service unit predates TimeoutStopSec=330; rerun install.sh so a graceful stop can finish.")
+		fmt.Fprintln(s.out, "The tokhive-bee service unit predates the graceful-stop settings (TimeoutStopSec=330, KillMode=mixed); rerun install.sh so stops wait for in-flight work.")
 	}
 	return state, nil
 }

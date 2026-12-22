@@ -840,6 +840,34 @@ func TestStalePutResponseForcesReconciliation(t *testing.T) {
 	waitForDrain(t, "reconciliation after handshake", func() bool { return reports.Load() >= 2 })
 }
 
+// Cancelling an ordinary parent context makes the resulting drain
+// non-resumable: the non-rearmable watcher exits after starting the drain, so
+// a resume would otherwise leave Bee serving after its caller cancelled.
+func TestParentCancelDrainIsNotResumable(t *testing.T) {
+	status := drainStatusForTest()
+	egress := &egressConfig{}
+	egress.setDrainStatus(status)
+	parent, cancelParent := context.WithCancel(context.Background())
+	runCtx, stop := withDrainControl(parent, status, egress)
+	defer stop()
+	dc := status.drainController()
+	release := egress.beginStream("api.anthropic.com")
+	var releaseOnce sync.Once
+	releaseStream := func() { releaseOnce.Do(release) }
+	defer releaseStream()
+
+	cancelParent()
+	waitForDrain(t, "parent-cancel drain", dc.Draining)
+	if err := dc.SetDraining(false); err == nil {
+		t.Fatal("a parent-cancel drain was resumed")
+	}
+	if runCtx.Err() != nil {
+		t.Fatal("Bee stopped while a stream was active")
+	}
+	releaseStream()
+	waitForDrain(t, "drain to finish", func() bool { return runCtx.Err() != nil })
+}
+
 func TestParentLossDrainIsNotResumable(t *testing.T) {
 	status := drainStatusForTest()
 	egress := &egressConfig{}

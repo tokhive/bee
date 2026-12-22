@@ -205,8 +205,9 @@ func TestConnectReportsDrainAndLeavesDrained(t *testing.T) {
 
 	connected := make(chan struct{})
 	closeCode := make(chan websocket.StatusCode, 1)
-	var sawDrainHeader atomic.Bool
+	var sawDrainHeader, sawDrainSeqHeader atomic.Bool
 	var drainReports atomic.Int32
+	var reportSeq atomic.Uint64
 	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == beewire.DrainPath {
 			if r.Method != "PUT" {
@@ -221,11 +222,17 @@ func TestConnectReportsDrainAndLeavesDrained(t *testing.T) {
 			if state.Draining {
 				drainReports.Add(1)
 			}
+			if state.Seq != 0 {
+				reportSeq.Store(state.Seq)
+			}
 			json.NewEncoder(w).Encode(state)
 			return
 		}
 		if r.Header.Get(beewire.DrainHeader) == "1" {
 			sawDrainHeader.Store(true)
+			if r.Header.Get(beewire.DrainSeqHeader) != "" {
+				sawDrainSeqHeader.Store(true)
+			}
 		}
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -271,7 +278,13 @@ func TestConnectReportsDrainAndLeavesDrained(t *testing.T) {
 	if !sawDrainHeader.Load() {
 		t.Fatal("connect did not carry the draining header")
 	}
+	if !sawDrainSeqHeader.Load() {
+		t.Fatal("connect did not carry the drain sequence header")
+	}
 	waitForDrain(t, "drain report", func() bool { return drainReports.Load() > 0 })
+	if reportSeq.Load() == 0 {
+		t.Fatal("drain report did not carry a sequence")
+	}
 
 	release()
 	select {
@@ -700,20 +713,34 @@ func TestDrainAdmitsOnlyPreDrainLeases(t *testing.T) {
 		t.Fatal("pre-drain lease was not admitted")
 	}
 	plane.release(oldLease.ID)
+	// A stream admitted just before the drain may still be dialling when the
+	// drain starts; its lease must not become eligible for later streams.
+	lateToken := residentialToken(t, key, beewire.EgressLease{ID: "late", NotBefore: time.Now().Add(-time.Minute).Unix()})
 
 	status := drainStatusForTest()
 	egress := &egressConfig{residential: plane}
 	egress.setDrainStatus(status)
 	dc := newDrainController(status, egress, func() {}, time.Minute)
 	status.setDrainController(dc)
-	hold := egress.beginStream("api.anthropic.com")
-	defer hold()
+	releaseLate, ok := egress.admitLeaseStream(lateToken)
+	if !ok {
+		t.Fatal("running Bee refused a new lease")
+	}
+	defer releaseLate()
 	if err := dc.SetDraining(true); err != nil {
 		t.Fatal(err)
 	}
-	for _, token := range []string{newToken, forgedToken} {
+	lateLease, err := beewire.ParseEgressLease(lateToken, key.Public().(ed25519.PublicKey), plane.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := plane.admit(lateLease, lateLease.BPS); !ok {
+		t.Fatal("late lease was not admitted")
+	}
+	plane.release(lateLease.ID)
+	for _, token := range []string{newToken, lateToken, forgedToken} {
 		if _, ok := egress.admitLeaseStream(token); ok {
-			t.Fatalf("draining Bee admitted a new or invalid lease: token=%q", token[:min(len(token), 40)])
+			t.Fatalf("draining Bee admitted a lease outside the drain snapshot: token=%q", token[:min(len(token), 40)])
 		}
 	}
 	release, ok := egress.admitLeaseStream(oldToken)
@@ -721,6 +748,36 @@ func TestDrainAdmitsOnlyPreDrainLeases(t *testing.T) {
 		t.Fatal("draining Bee refused a lease it had already admitted")
 	}
 	release()
+}
+
+// Every drain transition gets a new sequence so Hive can discard delayed
+// reports from an older state.
+func TestDrainSequenceIncrementsOnTransitions(t *testing.T) {
+	status := drainStatusForTest()
+	egress := &egressConfig{}
+	egress.setDrainStatus(status)
+	dc := newDrainController(status, egress, func() {}, time.Minute)
+	status.setDrainController(dc)
+	hold := egress.beginStream("api.anthropic.com")
+	defer hold()
+	draining, initial := dc.reportState()
+	if draining || initial == 0 {
+		t.Fatalf("initial report state = (%v, %d), want (false, positive)", draining, initial)
+	}
+	if err := dc.SetDraining(true); err != nil {
+		t.Fatal(err)
+	}
+	draining, drainingSeq := dc.reportState()
+	if !draining || drainingSeq <= initial {
+		t.Fatalf("drain report state = (%v, %d), want (true, > %d)", draining, drainingSeq, initial)
+	}
+	if err := dc.SetDraining(false); err != nil {
+		t.Fatal(err)
+	}
+	draining, resumedSeq := dc.reportState()
+	if draining || resumedSeq <= drainingSeq {
+		t.Fatalf("resume report state = (%v, %d), want (false, > %d)", draining, resumedSeq, drainingSeq)
+	}
 }
 
 // A PUT response that arrives after a reconnect must not erase the state the

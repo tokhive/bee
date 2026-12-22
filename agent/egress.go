@@ -871,6 +871,7 @@ func (cfg *egressConfig) serveStream(out io.Writer) func(context.Context, *tunne
 			// it continues while draining and holds the graceful stop open.
 			release, ok := cfg.admitLeaseStream(open.Lease)
 			if !ok {
+				_ = stream.Reset()
 				return
 			}
 			defer release()
@@ -887,6 +888,7 @@ func (cfg *egressConfig) serveStream(out io.Writer) func(context.Context, *tunne
 		release, ok := cfg.admitStream(open.Host)
 		if !ok {
 			egressDebug("stream rejected: the Bee is draining")
+			_ = stream.Reset()
 			return
 		}
 		defer release()

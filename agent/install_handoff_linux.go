@@ -34,7 +34,9 @@ func installHandoff(ctx context.Context, args []string, out io.Writer) error {
 	if !logx.Readable(os.Stdin) {
 		return errors.New("install-handoff requires a terminal for confirmation; stop the existing Bee manually")
 	}
-	err := handoffWithInput(ctx, *path, os.Stdin, out, 10*time.Second)
+	// A graceful drain may take its full budget before the lock is released;
+	// the margin covers process cleanup after the close handshake.
+	err := handoffWithInput(ctx, *path, os.Stdin, out, shutdownBudget()+5*time.Second)
 	if err == nil {
 		err = ctx.Err()
 	}

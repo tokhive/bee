@@ -28,12 +28,19 @@ const ControlDrain = "drain"
 // supply. Its presence is the boolean; an older Hive ignores it.
 const DrainHeader = "X-Bee-Draining"
 
+// DrainSeqHeader carries the drain state's sequence on a connection request,
+// paired with DrainHeader. Hive ignores a report older than the sequence it
+// already holds, so a delayed PUT cannot undo a later transition.
+const DrainSeqHeader = "X-Bee-Drain-Seq"
+
 // DrainPath is where a Bee tells Hive whether it takes new work.
 const DrainPath = "/api/bee/drain"
 
-// DrainState is the body of PUT /api/bee/drain.
+// DrainState is the body of PUT /api/bee/drain. Seq orders reports from one
+// Bee process; it is zero when an older Bee omits it and then always applies.
 type DrainState struct {
-	Draining bool `json:"draining"`
+	Draining bool   `json:"draining"`
+	Seq      uint64 `json:"seq,omitempty"`
 }
 
 // Control is the open metadata of a control stream, which Hive closes as soon

@@ -28,7 +28,7 @@ func (s *managedService) validateUnit(owner string) error {
 	}
 	expected := map[string][]string{
 		"Unit.Description": {"TokHive Bee"}, "Unit.After": {"network.target"},
-		"Service.Type": {"simple"}, "Service.User": {owner}, "Service.Restart": {"on-failure"}, "Service.RestartSec": {"10"},
+		"Service.Type": {"simple"}, "Service.User": {owner}, "Service.Restart": {"on-failure"}, "Service.RestartSec": {"10"}, "Service.TimeoutStopSec": {"330"},
 		"Service.ExecCondition": {"/usr/bin/test -f " + serviceQuote(s.configPath, true), "/usr/bin/test -f " + serviceQuote(s.egressPath, true)},
 		"Service.ExecStart":     {"/bin/sh -c " + serviceQuote(`exec "$@"`, true) + " bee " + serviceQuote(s.binary, true) + " run --config " + serviceQuote(s.configPath, true) + " --egress-config " + serviceQuote(s.egressPath, true)},
 		"Install.WantedBy":      {"multi-user.target"},

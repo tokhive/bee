@@ -116,10 +116,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	desktop := false
 	stopWithParent := false
+	var drainBudget time.Duration
 	if command == "run" {
 		flags.StringVar(&egressPath, "egress-config", "", "encrypted egress configuration file")
 		flags.BoolVar(&desktop, "desktop", false, "run for the desktop app: start unpaired, pair through the local control interface and keep running when the device is replaced")
 		flags.BoolVar(&stopWithParent, "stop-with-parent", false, "stop when the standard input closes, which is how a parent that started Bee for its own use, such as the desktop app, ends it when the parent itself goes away")
+		flags.DurationVar(&drainBudget, "drain-timeout", defaultDrainTimeout, "maximum time to wait for in-flight work when stopping")
 	}
 	if command == "login" {
 		flags.StringVar(&origin, "hive", "", "Hive address (default "+DefaultHive+")")
@@ -133,6 +135,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if (control || accountCommand) && !supplyPlatform(platform) {
 		return errors.New("--platform must specify openai, claude or google")
+	}
+	if command == "run" && drainBudget <= 0 {
+		return errors.New("--drain-timeout must be positive")
 	}
 	if *configPath == "" {
 		directory, err := os.UserConfigDir()
@@ -160,7 +165,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		defer unlock()
 	}
 	if command == "run" && desktop {
-		return runDesktop(ctx, *configPath, egressPath, out)
+		return runDesktop(ctx, *configPath, egressPath, drainBudget, out)
 	}
 	state, err := readState(*configPath)
 	if err != nil {
@@ -241,7 +246,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		if egress != nil {
 			egress.review = newReviewWorker(ctx, reviewProxyOf(egress), status)
 		}
-		runCtx, stopDrain := withDrainControl(ctx, status, egress)
+		runCtx, stopDrain := withDrainControlFor(ctx, status, egress, drainBudget)
 		defer stopDrain()
 		defer serveControl(*configPath, egress, status, nil, console)()
 		return runWithTelemetry(runCtx, func(live context.Context) error { return connect(live, state, egress, console) })

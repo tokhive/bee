@@ -121,7 +121,7 @@ func newDesktopRunner(configPath string, egress *egressConfig, status *runStatus
 }
 
 // runDesktop is bee run --desktop. The caller holds the configuration lock.
-func runDesktop(ctx context.Context, configPath, egressPath string, out io.Writer) error {
+func runDesktop(ctx context.Context, configPath, egressPath string, drainBudget time.Duration, out io.Writer) error {
 	state, err := readState(configPath)
 	if err != nil {
 		return err
@@ -166,7 +166,7 @@ func runDesktop(ctx context.Context, configPath, egressPath string, out io.Write
 	}
 	ctx = withRunStatus(ctx, status)
 	egress.review = newReviewWorker(ctx, reviewProxyOf(egress), status)
-	runCtx, stopDrain := withDrainControl(ctx, status, egress)
+	runCtx, stopDrain := withDrainControlFor(ctx, status, egress, drainBudget)
 	defer stopDrain()
 	defer serveControl(configPath, egress, status, runner, console)()
 	go runner.completeIdentitiesEvery(runCtx, 30*time.Second)

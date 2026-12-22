@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -227,10 +228,17 @@ func connect(ctx context.Context, state localState, egress *egressConfig, out io
 		handshake, cancel := context.WithTimeout(ctx, 10*time.Second)
 		slog.Info("connecting to Hive", "module", "connect", "endpoint", endpoint, "delay_backoff", delay.String())
 		status := runStatusFrom(ctx)
-		draining := status != nil && status.isDraining()
+		var draining bool
+		var drainSeq uint64
+		if status != nil {
+			draining, drainSeq = status.drainReportState()
+		}
 		header := http.Header{"Authorization": []string{"Bearer " + state.Credential}, "User-Agent": []string{userAgent()}}
 		if draining {
 			header.Set(beewire.DrainHeader, "1")
+		}
+		if drainSeq != 0 {
+			header.Set(beewire.DrainSeqHeader, strconv.FormatUint(drainSeq, 10))
 		}
 		controls := beewire.ControlDrain
 		if egress != nil {

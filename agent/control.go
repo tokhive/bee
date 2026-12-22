@@ -70,6 +70,15 @@ func (s *runStatus) isDraining() bool {
 	return dc != nil && dc.Draining()
 }
 
+// drainReportState samples the drain state and its sequence for a handshake.
+func (s *runStatus) drainReportState() (bool, uint64) {
+	dc := s.drainController()
+	if dc == nil {
+		return false, 0
+	}
+	return dc.reportState()
+}
+
 // leaveCode is the close code the connection should send when the run
 // context ends: CloseDrained after a completed drain, CloseStopping otherwise.
 func (s *runStatus) leaveCode() int {

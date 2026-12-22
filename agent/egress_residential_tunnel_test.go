@@ -3,6 +3,7 @@ package bee
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -83,5 +84,70 @@ func TestResidentialOverRelayTunnel(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("denied host left the stream open")
+	}
+}
+
+// Drain refusals reset the stream so Hive and the caller can tell a refusal
+// apart from an upstream that finished normally.
+func TestDrainRefusalsResetStreams(t *testing.T) {
+	target, stop := echoListener(t)
+	defer stop()
+	plane, key := residentialForTest(t, target, true)
+	cfg := &egressConfig{residential: plane, failures: newEgressFailures(), Targets: []string{"target.test:80"}}
+	status := newRunStatus()
+	status.setDrainController(newDrainController(status, cfg, func() {}, time.Minute))
+	cfg.setDrainStatus(status)
+	hold := cfg.beginStream("api.anthropic.com")
+	defer hold()
+	if err := status.drainController().SetDraining(true); err != nil {
+		t.Fatal(err)
+	}
+
+	peerReady := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		session := relay.New(r.Context(), conn, tunnel.Low, cfg.serveStream(io.Discard), relay.Options{})
+		close(peerReady)
+		<-session.Context.Done()
+	}))
+	defer server.Close()
+	conn, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := relay.New(context.Background(), conn, tunnel.High, nil, relay.Options{})
+	defer client.Close()
+	<-peerReady
+
+	unseenLease := residentialToken(t, key, beewire.EgressLease{ID: "unseen"})
+	for name, open := range map[string]map[string]string{
+		"non-lease":    {"host": "target.test:80"},
+		"unseen-lease": {"host": "target.test:80", "lease": unseenLease},
+	} {
+		metadata, err := json.Marshal(open)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream, err := client.Mux.Dial(metadata)
+		if err != nil {
+			t.Fatalf("%s: dial: %v", name, err)
+		}
+		readDone := make(chan error, 1)
+		go func() {
+			_, err := stream.Read(make([]byte, 1))
+			readDone <- err
+		}()
+		select {
+		case err := <-readDone:
+			if !errors.Is(err, tunnel.ErrStreamReset) {
+				t.Fatalf("%s: refused stream ended with %v, want ErrStreamReset", name, err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s: refused stream stayed open", name)
+		}
+		_ = stream.Close()
 	}
 }

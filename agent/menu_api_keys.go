@@ -139,6 +139,7 @@ var keyWhere = map[string]struct{ en, zh string }{
 	"vertex_api":   {"A Vertex AI express-mode key, or a Google Cloud API key bound to a service account allowed to call Vertex AI. You also need the ID of the project it belongs to.", "Vertex AI express mode 的 Key，或绑定了服务账号（需有调用 Vertex AI 的权限）的 Google Cloud API Key。还需要 Key 所在项目的 ID。"},
 	"zhipu_api":    {"Create one on the API keys page of open.bigmodel.cn; it is billed by use.", "在 open.bigmodel.cn 的 API Keys 页面创建，按量计费。"},
 	"zhipu_coding": {"Find the plan's key on Zhipu's Coding Plan page.", "在智谱 Coding Plan 页面上找到套餐的 Key。"},
+	"kimi_api":     {"Create one on the API keys page of platform.kimi.com; it is billed by use. Top up at least ¥50 in total first: below that Kimi allows 3 requests a minute.", "在 platform.kimi.com 的 API Keys 页面创建，按量计费。先累计充值满 50 元：不到 50 元时 Kimi 每分钟只允许 3 次请求。"},
 }
 
 func (m *managementMenu) addKey() error {

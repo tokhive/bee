@@ -28,7 +28,7 @@ type apiKey struct {
 	Supply         *beewire.OfficialAPISupply `json:"supply,omitempty"`
 	Problem        *problem                   `json:"problem,omitempty"`
 	ListedModels   []string                   `json:"listed_models,omitempty"`
-	// Usage is what Zhipu says a Zhipu key has left.
+	// Usage is what the vendor says a Zhipu or Kimi key has left.
 	Usage *keyUsage `json:"usage,omitempty"`
 	// UnselectedModels is only in the answer to adding an OpenAI API key.
 	UnselectedModels []string `json:"unselected_models,omitempty"`
@@ -42,12 +42,13 @@ var keyListings = map[string][]string{
 	"vertex_api":   {"gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash"},
 	"zhipu_api":    {"glm-5.4", "glm-5.3", "glm-5.3-air", "glm-5v"},
 	"zhipu_coding": {"glm-5.4", "glm-5.3", "glm-5.3-air"},
+	"kimi_api":     {"kimi-k3.1-pro", "kimi-k3"},
 }
 
 // Hive sells some of what the listings show.
-var soldModels = []string{"gpt-6", "gpt-6-mini", "gpt-5.5", "o5", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash", "glm-5.4", "glm-5.3", "glm-5.3-air"}
+var soldModels = []string{"gpt-6", "gpt-6-mini", "gpt-5.5", "o5", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash", "glm-5.4", "glm-5.3", "glm-5.3-air", "kimi-k3.1-pro", "kimi-k3"}
 
-var kindLabels = map[string]string{"openai_api": "OpenAI API", "claude_api": "Claude API", "gemini_api": "Gemini API", "vertex_api": "Vertex AI API", "zhipu_api": "Zhipu GLM", "zhipu_coding": "Zhipu GLM Coding Plan"}
+var kindLabels = map[string]string{"openai_api": "OpenAI API", "claude_api": "Claude API", "gemini_api": "Gemini API", "vertex_api": "Vertex AI API", "zhipu_api": "Zhipu GLM", "zhipu_coding": "Zhipu GLM Coding Plan", "kimi_api": "Kimi API"}
 
 func keyPrint(seed string) string {
 	sum := sha256.Sum256([]byte(seed))
@@ -74,7 +75,7 @@ type keyUsage struct {
 	Balance    string                `json:"balance,omitempty"`
 }
 
-// usageOf is what the mock's Zhipu says a key of kind has left: a Lite plan
+// usageOf is what the mock's vendor says a key of kind has left: a Lite plan
 // part used, or a balance, empty for a key added as "low".
 func usageOf(kind string, low bool) *keyUsage {
 	now := time.Now().UTC()
@@ -85,7 +86,7 @@ func usageOf(kind string, low bool) *keyUsage {
 			{Seconds: 18000, UsedPercent: &five, ResetAt: now.Add(2*time.Hour + 14*time.Minute)},
 			{Seconds: 604800, UsedPercent: &week, ResetAt: now.Add(4*24*time.Hour + 3*time.Hour)},
 		}}
-	case "zhipu_api":
+	case "zhipu_api", "kimi_api":
 		if low {
 			return &keyUsage{ObservedAt: now, Balance: "0.00"}
 		}
@@ -122,7 +123,7 @@ func baseKeys() []apiKey {
 func (m *mock) keyCheck(kind, key, project string) (int, string, string, []string) {
 	key, project = strings.TrimSpace(key), strings.TrimSpace(project)
 	if _, ok := keyListings[kind]; !ok {
-		return 400, "invalid_request", "kind must be openai_api, claude_api, gemini_api, vertex_api, zhipu_api or zhipu_coding", nil
+		return 400, "invalid_request", "kind must be openai_api, claude_api, gemini_api, vertex_api, zhipu_api, zhipu_coding or kimi_api", nil
 	}
 	if kind == "vertex_api" && project == "" {
 		return 400, "invalid_request", "a Vertex AI API key needs the ID of the Google Cloud project it belongs to", nil

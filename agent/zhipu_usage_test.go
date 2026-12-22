@@ -70,7 +70,7 @@ func TestZhipuQuotaRefusals(t *testing.T) {
 		{"not JSON", 200, `<html>`, false},
 	} {
 		usage, err := zhipuQuota(context.Background(), http.DefaultClient, zhipuAnswering(t, c.status, c.body), "key")
-		if err == nil || usage != nil || errors.Is(err, errZhipuKeyRefused) != c.refused {
+		if err == nil || usage != nil || errors.Is(err, errKeyRefused) != c.refused {
 			t.Errorf("%s: %+v %v", c.name, usage, err)
 		}
 	}

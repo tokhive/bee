@@ -41,7 +41,7 @@ const (
 	keyUsageRetry = time.Minute
 )
 
-// keyUsage is what a Zhipu key has left, as the control interface shows it.
+// keyUsage is what a Zhipu or Kimi key has left, as the control interface shows it.
 type keyUsage struct {
 	ObservedAt time.Time `json:"observed_at"`
 	// Plan is a Coding Plan's tier, as Zhipu names it: lite, pro, max.
@@ -52,8 +52,8 @@ type keyUsage struct {
 	Balance string `json:"balance,omitempty"`
 }
 
-// keyUsages keeps each Zhipu key's last answer, so the app's frequent
-// listing asks Zhipu once per keyUsageInterval.
+// keyUsages keeps each key's last answer, so the app's frequent listing asks
+// its vendor once per keyUsageInterval.
 type keyUsages struct {
 	mu      sync.Mutex
 	entries map[string]*keyUsageEntry
@@ -64,16 +64,16 @@ type keyUsageEntry struct {
 	due   time.Time
 }
 
-// fill gives each Zhipu key in views what it has left: the kept answer, or a
+// fill gives each Zhipu and Kimi key in views what it has left: the kept answer, or a
 // new one when it is due. Keys are asked at once, each for at most 8
 // seconds; one that cannot be asked keeps its last answer. origin, set by
-// tests, stands in for Zhipu.
+// tests, stands in for the vendor.
 func (u *keyUsages) fill(ctx context.Context, transport http.RoundTripper, origin string, views []apiKeyView) {
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var wait sync.WaitGroup
 	for i := range views {
 		view := &views[i]
-		read := zhipuUsageReader(view.Kind)
+		read := keyUsageReader(view.Kind)
 		if read == nil || view.Problem != nil || view.file == "" {
 			continue
 		}
@@ -114,11 +114,11 @@ func (u *keyUsages) fill(ctx context.Context, transport http.RoundTripper, origi
 			switch {
 			case err == nil:
 				entry.usage, entry.due = usage, time.Now().Add(keyUsageInterval)
-			case errors.Is(err, errZhipuKeyRefused):
+			case errors.Is(err, errKeyRefused):
 				// The key's status says why; an old answer would mislead.
 				entry.usage = nil
 			default:
-				slog.Warn("Zhipu key's usage could not be read", "module", "desktop", "platform", view.Kind, "cause", err)
+				slog.Warn("API key's usage could not be read", "module", "desktop", "platform", view.Kind, "cause", err)
 			}
 			view.Usage = entry.usage
 		})
@@ -126,19 +126,21 @@ func (u *keyUsages) fill(ctx context.Context, transport http.RoundTripper, origi
 	wait.Wait()
 }
 
-// zhipuUsageReader is how a key of kind reads what it has left, nil for a
+// keyUsageReader is how a key of kind reads what it has left, nil for a
 // kind that has nothing to read.
-func zhipuUsageReader(kind string) func(context.Context, *http.Client, string, string) (*keyUsage, error) {
+func keyUsageReader(kind string) func(context.Context, *http.Client, string, string) (*keyUsage, error) {
 	switch kind {
 	case "zhipu_coding":
 		return zhipuQuota
 	case "zhipu_api":
 		return zhipuBalance
+	case "kimi_api":
+		return kimiBalance
 	}
 	return nil
 }
 
-var errZhipuKeyRefused = errors.New("Zhipu refused the key")
+var errKeyRefused = errors.New("the vendor refused the key")
 
 // zhipuGet asks Zhipu for path with key and decodes its answer: Zhipu
 // answers HTTP 200 with success false for what it cannot do (an account
@@ -157,7 +159,7 @@ func zhipuGet(ctx context.Context, client *http.Client, origin, path, key string
 	}
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
-		return errZhipuKeyRefused
+		return errKeyRefused
 	}
 	if res.StatusCode != http.StatusOK {
 		return fmt.Errorf("%s answered HTTP %d", path, res.StatusCode)
@@ -174,7 +176,7 @@ func zhipuGet(ctx context.Context, client *http.Client, origin, path, key string
 	if answer.Success != nil && !*answer.Success {
 		// 1000 is how Zhipu answers a key it does not know with HTTP 200.
 		if string(answer.Code) == "1000" {
-			return errZhipuKeyRefused
+			return errKeyRefused
 		}
 		return fmt.Errorf("%s refused: %s %s", path, answer.Code, answer.Msg)
 	}
@@ -255,9 +257,14 @@ func zhipuBalance(ctx context.Context, client *http.Client, origin, key string) 
 	if amount == nil || math.IsNaN(*amount) || math.IsInf(*amount, 0) {
 		return nil, errors.New("the account reported no balance")
 	}
-	// Two places, rounded down, so it never shows more than can be spent.
-	cents := math.Floor(*amount*100 + 1e-6)
-	return &keyUsage{ObservedAt: time.Now().UTC(), Balance: strconv.FormatFloat(cents/100, 'f', 2, 64)}, nil
+	return balanceLeft(*amount), nil
+}
+
+// balanceLeft shows an account's balance in yuan to two places, rounded down,
+// so it never shows more than can be spent.
+func balanceLeft(amount float64) *keyUsage {
+	cents := math.Floor(amount*100 + 1e-6)
+	return &keyUsage{ObservedAt: time.Now().UTC(), Balance: strconv.FormatFloat(cents/100, 'f', 2, 64)}
 }
 
 // keyQuotaReading keeps a Coding Plan key's last quota for its status reports
@@ -306,7 +313,7 @@ func (r *keyQuotaReading) last(print string, read func(context.Context) (*keyUsa
 			if quota.Valid() {
 				r.quota, r.due = quota, time.Now().Add(keyUsageInterval)
 			}
-		case errors.Is(err, errZhipuKeyRefused):
+		case errors.Is(err, errKeyRefused):
 			// The key's status says why; an old answer would mislead.
 			r.quota = nil
 		default:

@@ -114,6 +114,22 @@ var (
 	// key is is the Provider's choice of where to put it.
 	zhipuAPI    = zhipuKey("zhipu_api", "Zhipu API", "BEE-CONFIG-ZHIPU-API", "/api/bee/zhipu-api/status", beewire.VendorModePAYG)
 	zhipuCoding = zhipuKey("zhipu_coding", "Zhipu Coding Plan", "BEE-CONFIG-ZHIPU-CODING", "/api/bee/zhipu-coding/status", beewire.VendorModeCoding)
+	// kimiAPI is a pay-as-you-go key of Kimi's mainland open platform (Hive
+	// ADR 0063). A Kimi Code membership key belongs to another site, which
+	// refuses this one as this one refuses it.
+	kimiAPI = officialAPIPlatform{
+		name: "kimi_api", label: "Kimi API", code: "BEE-CONFIG-KIMI-API",
+		target: "api.moonshot.cn:443", origin: "https://api.moonshot.cn", statusPath: "/api/bee/kimi-api/status",
+		secret: func(key string) tee.Secret { return tee.Secret{Header: "authorization", Scheme: "Bearer", Token: key} },
+		listing: func(req *http.Request, key string) {
+			req.Header.Set("Authorization", "Bearer "+key)
+		},
+		page: func(origin, _ string) string { return origin + "/v1/models" },
+		read: readDataListing,
+		register: func(r *beewire.CredentialRegistration, k *beewire.OfficialAPIKey) {
+			r.VendorAPI = &beewire.VendorAPIKey{Vendor: beewire.KimiVendor, Region: beewire.VendorRegionCN, Mode: beewire.VendorModePAYG, KeyFingerprint: k.KeyFingerprint}
+		},
+	}
 )
 
 // zhipuKey is a Zhipu key of either mode. Zhipu takes both as a bearer token
@@ -505,6 +521,10 @@ func (cfg *egressConfig) synchronizeZhipuAPI(ctx context.Context, state localSta
 
 func (cfg *egressConfig) synchronizeZhipuCoding(ctx context.Context, state localState, lease string, out io.Writer, force bool) error {
 	return cfg.ZhipuCoding.synchronize(ctx, state, lease, out, force, cfg.InboxKeyID)
+}
+
+func (cfg *egressConfig) synchronizeKimiAPI(ctx context.Context, state localState, lease string, out io.Writer, force bool) error {
+	return cfg.KimiAPI.synchronize(ctx, state, lease, out, force, cfg.InboxKeyID)
 }
 
 func (s *officialAPISource) synchronize(ctx context.Context, state localState, lease string, out io.Writer, force bool, inboxKeyID string) error {

@@ -84,6 +84,7 @@ type reviewWorker struct {
 	mu sync.Mutex
 	// loop is the context the claiming loop runs in (start).
 	loop    context.Context
+	workers sync.WaitGroup
 	running map[string]*reviewActive
 	// enabled is the Provider's switch as this Bee last heard it, and
 	// switchChecked when it last read it from Hive.
@@ -140,7 +141,31 @@ func (w *reviewWorker) start(ctx context.Context, state localState) {
 	w.state = state
 	if w.loop == nil || w.loop.Err() != nil {
 		w.loop = ctx
-		go w.run(ctx)
+		w.workers.Go(func() { w.run(ctx) })
+	}
+}
+
+const reviewCleanupGrace = 7 * time.Second
+
+type reviewCleanupKey struct{}
+
+func reviewCleanupContext(ctx context.Context) context.Context {
+	if cleanup, ok := ctx.Value(reviewCleanupKey{}).(context.Context); ok {
+		return cleanup
+	}
+	return context.WithoutCancel(ctx)
+}
+
+func (w *reviewWorker) waitForCleanup() {
+	done := make(chan struct{})
+	go func() {
+		w.workers.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(reviewCleanupGrace):
+		slog.Warn("review cleanup timed out", "module", "review")
 	}
 }
 
@@ -435,7 +460,7 @@ func (w *reviewWorker) claim(ctx context.Context) {
 		}
 		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "running"}})
 		slog.Info("review task started", "module", "review", "task", task.ID, "kind", reviewTaskKind(task), "repository", task.Repository, "pull_request", task.PullRequest, "model", task.Model)
-		go func() {
+		w.workers.Go(func() {
 			result := w.execute(ctx, task)
 			if ctx.Err() != nil && result.Outcome == beewire.AgentReviewFailed {
 				// The Bee is stopping, and the review with it. That is not
@@ -446,14 +471,14 @@ func (w *reviewWorker) claim(ctx context.Context) {
 				// heartbeat lapses.
 				slog.Info("review task left to Hive: the Bee stopped", "module", "review", "task", task.ID)
 			} else {
-				w.finish(context.WithoutCancel(ctx), task, result)
+				w.finish(reviewCleanupContext(ctx), task, result)
 			}
 			w.mu.Lock()
 			delete(w.running, task.ID)
 			w.mu.Unlock()
 			w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "running"}})
 			w.wake()
-		}()
+		})
 	}
 }
 

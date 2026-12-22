@@ -112,6 +112,15 @@ func TestInstallHandoffNative(t *testing.T) {
 			if status != tc.exit {
 				t.Fatalf("exit=%d, expected %d: %s", status, tc.exit, output)
 			}
+			warnings := []string{"immediately", "drain deadline"}
+			if tc.lang == "zh" {
+				warnings = []string{"立即中断", "超时"}
+			}
+			for _, warning := range warnings {
+				if !strings.Contains(output, warning) {
+					t.Fatalf("missing %q in %s", warning, output)
+				}
+			}
 			if tc.exit == 3 {
 				if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
 					t.Fatal("declined CLI stopped Bee", err)

@@ -59,22 +59,22 @@ New work is refused locally as well as by Hive:
   reported. An older Bee omits both and still applies.
 - `PUT /api/bee/drain` with device auth and body
   `{"draining": true|false, "seq": N, "run": "..."}` updates the live
-  connection's flag. The Bee sends it on every transition and retries until
-  Hive acknowledges it; an older Hive (404/405) is accepted as unsupported and
-  does not affect the local drain.
+  connection's flag and returns the effective state, even for stale reports.
+  Bee retries until the returned run, sequence and flag match. An older
+  Hive (404/405) is accepted as unsupported and does not affect local drain.
 - Close codes: `CloseDrained = 4004` for a completed drain; `CloseStopping`
   (4001) stays for a forced stop (including a drain timeout).
 
 ## Supervisors
 
-A graceful stop can take `drainTimeout` (default 5m) plus a 2s report grace
-and a 1s close handshake, so a supervisor waiting for Bee to exit must allow
+A graceful stop can take `drainTimeout` (default 5m) plus a 2s report grace,
+a 1s close handshake and up to 7s for review cleanup. Supervisors must allow
 that whole budget:
 
-- The desktop app passes `--drain-timeout 10s` and keeps its 15s kill timeout.
+- The desktop app passes `--drain-timeout 10s` and allows 25s before killing Bee.
 - Linux `install-handoff` waits for the verified worker's configured
   `--drain-timeout` (default 5m; menu and `start` workers use the default)
-  plus the 2s report grace, 1s close handshake, and 5s cleanup margin.
+  plus the 2s report grace, 1s close handshake, 7s review cleanup and 5s margin.
 - The systemd unit sets `KillMode=mixed` so the initial stop signal reaches
   Bee alone while review children keep running, and `TimeoutStopSec=330`.
   Managed service inspection also accepts units from an older installer that
@@ -83,6 +83,8 @@ that whole budget:
 - Review CLIs run in a session of their own (`withoutTerminal`), so terminal
   Ctrl-C or hangup reaches Bee alone while a drain waits for them; cancelling
   the review context at the drain deadline kills the CLI process group.
+  On exit Bee allows 5s for cleanup commands and result delivery, then
+  cancels them and allows another 2s for workers to return.
 
 ## Hive behaviour
 

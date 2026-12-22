@@ -68,8 +68,8 @@ pub struct ReviewCli {
 const DRAIN_BUDGET: Duration = Duration::from_secs(10);
 
 /// How long a stopping Bee may take before it is killed. This covers
-/// DRAIN_BUDGET plus the Bee's report grace (2s) and close handshake (1s).
-const STOP_GRACE: Duration = Duration::from_secs(15);
+/// DRAIN_BUDGET, report (2s), close (1s), review cleanup (7s) and exit overhead.
+const STOP_GRACE: Duration = Duration::from_secs(25);
 
 impl Service {
     pub fn new(config: PathBuf, bee: PathBuf, attach_only: bool) -> Self {

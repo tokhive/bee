@@ -65,9 +65,9 @@ func handoffWithInput(ctx context.Context, path string, input io.Reader, out io.
 	if timeout <= 0 {
 		// The worker's own drain deadline plus its report, close handshake, and
 		// process cleanup margins.
-		timeout = process.drainTimeout + drainReportGrace + leaveGrace + 5*time.Second
+		timeout = process.drainTimeout + drainReportGrace + leaveGrace + reviewCleanupGrace + 5*time.Second
 	}
-	fmt.Fprintf(out, ui.text("Bee PID %d (UID %d) is running outside the managed systemd service.\nConfiguration: %s\nStopping it asks Bee to finish in-flight work first.\n", "检测到 systemd 托管服务之外的 Bee 进程，PID %d（UID %d）。\n配置：%s\n停止前会先等待正在处理的任务结束。\n"), process.pid, os.Getuid(), path)
+	fmt.Fprintf(out, ui.text("Bee PID %d (UID %d) is running outside the managed systemd service.\nConfiguration: %s\nOlder versions may interrupt in-flight work immediately. Newer versions wait for it to finish but may interrupt it at the drain deadline.\n", "检测到 systemd 托管服务之外的 Bee 进程，PID %d（UID %d）。\n配置：%s\n旧版 Bee 可能立即中断正在处理的任务。新版会等待任务完成，但超时后仍可能中断任务。\n"), process.pid, os.Getuid(), path)
 	reader := bufio.NewReader(input)
 	for {
 		fmt.Fprint(out, ui.text("Stop this Bee and switch to systemd background operation? [y/N]: ", "是否停止此 Bee 并改由 systemd 在后台运行？[y/N]: "))

@@ -139,7 +139,7 @@ func agySandbox(ctx context.Context, agy, proxy string) agyProblem {
 	if err != nil {
 		slog.Debug("agy sandbox check did not finish", "module", "review", "error", err.Error())
 	}
-	forgetAgyConversation(context.WithoutCancel(ctx), agy, agyConversation(out))
+	forgetAgyConversation(reviewCleanupContext(ctx), agy, agyConversation(out))
 	if reason := agySandboxUnavailable(logFile); reason != "" {
 		return agyNoSandbox(reason)
 	}

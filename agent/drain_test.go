@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -639,6 +640,68 @@ func TestPresenceOnlyConnectLeavesDrained(t *testing.T) {
 	}
 }
 
+func TestDrainOwnerWaitsForReviewCleanup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		status := drainStatusForTest()
+		worker := &reviewWorker{status: status, running: map[string]*reviewActive{"task": {}}}
+		ctx, stop := withDrainControlFor(t.Context(), status, &egressConfig{review: worker}, time.Second)
+		cleaned := make(chan struct{})
+		worker.workers.Go(func() {
+			<-ctx.Done()
+			<-reviewCleanupContext(ctx).Done()
+			time.Sleep(time.Second)
+			close(cleaned)
+		})
+		if err := status.drainController().SetDraining(true); err != nil {
+			t.Fatal(err)
+		}
+		<-ctx.Done()
+		start := time.Now()
+		stop()
+		select {
+		case <-cleaned:
+		default:
+			t.Fatal("run owner returned before review cleanup")
+		}
+		if time.Since(start) >= reviewCleanupGrace {
+			t.Fatal("cleanup exceeded its budget")
+		}
+	})
+}
+
+func TestDrainOwnerBoundsReviewCleanup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		worker := &reviewWorker{}
+		release := make(chan struct{})
+		defer close(release)
+		worker.workers.Go(func() { <-release })
+		_, stop := withDrainControl(t.Context(), drainStatusForTest(), &egressConfig{review: worker})
+		start := time.Now()
+		stop()
+		if elapsed := time.Since(start); elapsed != reviewCleanupGrace {
+			t.Fatalf("cleanup took %v, want %v", elapsed, reviewCleanupGrace)
+		}
+	})
+}
+
+func TestDrainRejectsMismatchedAcknowledgement(t *testing.T) {
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var state beewire.DrainState
+		json.NewDecoder(r.Body).Decode(&state)
+		state.Run = "other"
+		json.NewEncoder(w).Encode(state)
+	}))
+	defer hive.Close()
+	status := newRunStatus()
+	status.setDevice(localState{Hive: hive.URL, Identity: &beewire.Identity{ID: "dev"}}, bindingPaired)
+	dc := newDrainController(status, nil, nil, time.Minute)
+	dc.draining = true
+	dc.syncOnce(t.Context())
+	if !dc.needsReport {
+		t.Fatal("another run's acknowledgement did not trigger reconciliation")
+	}
+}
+
 type fakeSignalSource struct {
 	mu     sync.Mutex
 	done   chan struct{}
@@ -694,7 +757,9 @@ func TestRearmableStopSignalAfterResume(t *testing.T) {
 		if err := dc.SetDraining(false); err != nil {
 			t.Fatal(err)
 		}
-		waitForDrain(t, "signal rearm", func() bool { return source.Rearms() >= cycle })
+		if source.Rearms() != cycle {
+			t.Fatal("resume returned before signal rearm")
+		}
 	}
 	if runCtx.Err() != nil {
 		t.Fatal("Bee stopped while a stream was active")

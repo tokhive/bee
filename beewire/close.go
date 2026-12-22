@@ -18,6 +18,9 @@ const (
 	// leaving the connection rather than serve with a credential it cannot
 	// vouch for.
 	CloseSyncFailed = 4003
+	// CloseDrained: the Bee stopped taking new work, finished what it already
+	// had, and is leaving the connection cleanly.
+	CloseDrained = 4004
 )
 
 // CloseReason is what a close code says, or "" for a code this build does
@@ -30,6 +33,8 @@ func CloseReason(code int) string {
 		return "the Bee's heartbeat found the connection silent"
 	case CloseSyncFailed:
 		return "the Bee's authorization synchronization failed"
+	case CloseDrained:
+		return "the Bee finished its in-flight work and stopped gracefully"
 	}
 	return ""
 }

@@ -49,11 +49,11 @@ print(json.dumps(units))
 		if e = os.WriteFile(s.unitPath, []byte(f.Unit), 0644); e != nil {
 			t.Fatal(e)
 		}
-		if e = s.validateUnit("dayong"); e != nil {
-			t.Fatalf("real installer unit rejected: %v\n%s", e, f.Unit)
+		if legacy, e := s.validateUnit("dayong"); e != nil || legacy {
+			t.Fatalf("real installer unit rejected: legacy=%v err=%v\n%s", legacy, e, f.Unit)
 		}
 		s.binary += ".other"
-		if e = s.validateUnit("dayong"); e == nil {
+		if _, e = s.validateUnit("dayong"); e == nil {
 			t.Fatal("mismatching executable accepted")
 		}
 	}

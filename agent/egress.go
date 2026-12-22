@@ -93,26 +93,101 @@ type egressConfig struct {
 	// account source, so one can be added while connected.
 	liveSources bool
 	// streams counts the streams bridged to each upstream right now, so an
-	// account can be removed once its work has finished.
+	// account can be removed once its work has finished. active counts all
+	// bridged streams, including residential ones, for graceful drain.
 	streamsMu sync.Mutex
 	streams   map[string]int
+	active    int
+	// status tells the stream handler whether the Bee is draining.
+	status *runStatus
 }
 
-func (cfg *egressConfig) streamOpened(host string) func() {
+// setDrainStatus points the egress handler at the run's drain state.
+func (cfg *egressConfig) setDrainStatus(status *runStatus) {
+	if cfg != nil {
+		cfg.status = status
+	}
+}
+
+func (cfg *egressConfig) drainController() *drainController {
+	if cfg == nil || cfg.status == nil {
+		return nil
+	}
+	return cfg.status.drainController()
+}
+
+// admitStream checks the drain state and registers one active stream under the
+// drain controller's admission gate, so a drain cannot finish in the gap.
+func (cfg *egressConfig) admitStream(host string) (func(), bool) {
+	dc := cfg.drainController()
+	if dc == nil {
+		return cfg.beginStream(host), true
+	}
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+	if dc.draining || dc.stopping {
+		return nil, false
+	}
+	return cfg.beginStream(host), true
+}
+
+// admitLeaseStream registers a residential stream on an already signed lease.
+// While draining, only leases this Bee had already admitted before the drain
+// began are in-flight work: a lease first seen after draining started would
+// extend shutdown indefinitely.
+func (cfg *egressConfig) admitLeaseStream(token string) (func(), bool) {
+	dc := cfg.drainController()
+	if dc == nil {
+		return cfg.beginStream(""), true
+	}
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+	if dc.stopping {
+		return nil, false
+	}
+	if dc.draining && !cfg.residential.admittedLease(token) {
+		return nil, false
+	}
+	return cfg.beginStream(""), true
+}
+
+// beginStream counts one active stream; host, when set, is also counted for
+// account removal waits.
+func (cfg *egressConfig) beginStream(host string) func() {
 	cfg.streamsMu.Lock()
 	if cfg.streams == nil {
 		cfg.streams = map[string]int{}
 	}
-	cfg.streams[host]++
+	if host != "" {
+		cfg.streams[host]++
+	}
+	cfg.active++
 	cfg.streamsMu.Unlock()
 	return func() {
 		cfg.streamsMu.Lock()
-		cfg.streams[host]--
-		if cfg.streams[host] == 0 {
-			delete(cfg.streams, host)
+		if host != "" {
+			cfg.streams[host]--
+			if cfg.streams[host] == 0 {
+				delete(cfg.streams, host)
+			}
+		}
+		if cfg.active > 0 {
+			cfg.active--
 		}
 		cfg.streamsMu.Unlock()
 	}
+}
+
+func (cfg *egressConfig) streamOpened(host string) func() {
+	return cfg.beginStream(host)
+}
+
+// activeStreamCount is how many streams are bridged right now across every
+// upstream, including residential egress.
+func (cfg *egressConfig) activeStreamCount() int {
+	cfg.streamsMu.Lock()
+	defer cfg.streamsMu.Unlock()
+	return cfg.active
 }
 
 // activeStreams is how many streams are bridged to host now.
@@ -796,6 +871,14 @@ func (cfg *egressConfig) serveStream(out io.Writer) func(context.Context, *tunne
 				egressDebug("stream rejected: residential egress is not configured")
 				return
 			}
+			// A stream on a lease this Bee already admitted is in-flight work:
+			// it continues while draining and holds the graceful stop open.
+			release, ok := cfg.admitLeaseStream(open.Lease)
+			if !ok {
+				_ = stream.Reset()
+				return
+			}
+			defer release()
 			egressDebug("residential stream for %q entered through %q", open.Host, open.Entry)
 			cfg.residential.serve(live, stream, open.Host, open.Lease)
 			return
@@ -806,7 +889,13 @@ func (cfg *egressConfig) serveStream(out io.Writer) func(context.Context, *tunne
 			cfg.failures.report(out, fail("BEE-EGRESS-NOT-ALLOWED", strconv.Quote(open.Host)), open.Host)
 			return
 		}
-		defer cfg.streamOpened(open.Host)()
+		release, ok := cfg.admitStream(open.Host)
+		if !ok {
+			egressDebug("stream rejected: the Bee is draining")
+			_ = stream.Reset()
+			return
+		}
+		defer release()
 		live, timing := startBeeStream(live, open.Host, cfg.ConnectProxy != "")
 		upstream, err := cfg.dialEgress(live, open.Host)
 		timing.Open(err)

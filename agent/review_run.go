@@ -344,7 +344,7 @@ func reviewArguments(task beewire.AgentReviewTask) []string {
 // outcome that halted it.
 func (w *reviewWorker) runClaude(ctx context.Context, run *reviewRun, task beewire.AgentReviewTask, repo, claude string) beewire.AgentReviewResult {
 	meter := run.meter
-	command := exec.CommandContext(run.ctx, claude, reviewArguments(task)...)
+	command := withoutTerminal(exec.CommandContext(run.ctx, claude, reviewArguments(task)...))
 	command.Dir = repo
 	command.Env = reviewProxyEnv(reviewEnv(beewire.AgentReviewClaude, os.Environ()), w.proxy)
 	command.Stdin = strings.NewReader(task.Prompt)

@@ -76,6 +76,9 @@ type residential struct {
 
 	mu     sync.Mutex
 	leases map[string]*residentialLease
+	// drainLeases snapshots the leases admitted when the current drain began;
+	// only those may keep opening streams while draining.
+	drainLeases map[string]struct{}
 
 	now    func() time.Time
 	lookup func(context.Context, string, string) ([]netip.Addr, error)
@@ -125,6 +128,41 @@ func newResidential(cfg *residentialConfig) (*residential, error) {
 			Timeout: 10 * time.Second,
 		}).DialContext,
 	}, nil
+}
+
+// beginDrain snapshots the leases admitted so far. Leases created after this
+// point do not join the snapshot, so a stream that was still dialing when the
+// drain began cannot admit later streams on its lease.
+func (r *residential) beginDrain() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.drainLeases = make(map[string]struct{}, len(r.leases))
+	for id := range r.leases {
+		r.drainLeases[id] = struct{}{}
+	}
+}
+
+// admittedLease reports whether token is a valid lease for this connection
+// that this Bee had already admitted before the drain began. The decision does
+// not compare Hive's lease timestamps with the local clock.
+func (r *residential) admittedLease(token string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.key == nil || r.seller == "" {
+		return false
+	}
+	lease, err := beewire.ParseEgressLease(token, r.key, r.now())
+	if err != nil || lease.Seller != r.seller {
+		return false
+	}
+	_, ok := r.drainLeases[lease.ID]
+	return ok
 }
 
 // serve handles one stream whose open metadata carried a lease. stream is an

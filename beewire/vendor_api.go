@@ -3,11 +3,13 @@ package beewire
 // A compatible vendor's key (Hive ADR 0059): a vendor whose models answer
 // Chat Completions and Anthropic Messages alike, so Hive forwards each
 // buyer's request to the vendor's endpoint for that protocol as it is. Zhipu
-// is the first.
+// was the first; Kimi is the second (Hive ADR 0063).
 const (
 	ZhipuVendor = "zhipu"
+	KimiVendor  = "kimi"
 	// VendorRegionCN is the vendor's mainland site, open.bigmodel.cn for
-	// Zhipu; it is the only region served so far.
+	// Zhipu and api.moonshot.cn for Kimi; it is the only region served so
+	// far.
 	VendorRegionCN = "cn"
 	// VendorModePAYG is a key billed to the Provider's balance;
 	// VendorModeCoding is a coding subscription's key, which draws on the
@@ -30,18 +32,17 @@ func (k VendorAPIKey) Valid() bool {
 	return k.Platform() != "" && validFingerprint(k.KeyFingerprint)
 }
 
+// vendorPlatforms is the source Hive keeps each kind of vendor key under, by
+// vendor, region and mode.
+var vendorPlatforms = map[[3]string]string{
+	{ZhipuVendor, VendorRegionCN, VendorModePAYG}:   "zhipu_api",
+	{ZhipuVendor, VendorRegionCN, VendorModeCoding}: "zhipu_coding",
+	{KimiVendor, VendorRegionCN, VendorModePAYG}:    "kimi_api",
+}
+
 // Platform is the source Hive keeps the key under, one per vendor and mode:
 // zhipu_api for a pay-as-you-go key, zhipu_coding for a Coding Plan key. It
 // is empty for a vendor, region or mode Hive does not serve.
 func (k VendorAPIKey) Platform() string {
-	if k.Vendor != ZhipuVendor || k.Region != VendorRegionCN {
-		return ""
-	}
-	switch k.Mode {
-	case VendorModePAYG:
-		return "zhipu_api"
-	case VendorModeCoding:
-		return "zhipu_coding"
-	}
-	return ""
+	return vendorPlatforms[[3]string{k.Vendor, k.Region, k.Mode}]
 }

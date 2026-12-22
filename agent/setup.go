@@ -386,6 +386,7 @@ type egressFile struct {
 	VertexAPI    *apiKeySetting      `json:"vertex_api,omitempty"`
 	ZhipuAPI     *apiKeySetting      `json:"zhipu_api,omitempty"`
 	ZhipuCoding  *apiKeySetting      `json:"zhipu_coding,omitempty"`
+	KimiAPI      *apiKeySetting      `json:"kimi_api,omitempty"`
 	Reseller     *resellerSetting    `json:"reseller,omitempty"`
 }
 
@@ -420,7 +421,7 @@ func keptSources(existing *egressConfig) []string {
 	for _, source := range []struct {
 		name string
 		set  bool
-	}{{"openai_api", existing.OpenAIAPI != nil}, {"claude_api", existing.ClaudeAPI != nil}, {"gemini_api", existing.GeminiAPI != nil}, {"vertex_api", existing.VertexAPI != nil}, {"zhipu_api", existing.ZhipuAPI != nil}, {"zhipu_coding", existing.ZhipuCoding != nil}, {"reseller", existing.Reseller != nil}} {
+	}{{"openai_api", existing.OpenAIAPI != nil}, {"claude_api", existing.ClaudeAPI != nil}, {"gemini_api", existing.GeminiAPI != nil}, {"vertex_api", existing.VertexAPI != nil}, {"zhipu_api", existing.ZhipuAPI != nil}, {"zhipu_coding", existing.ZhipuCoding != nil}, {"kimi_api", existing.KimiAPI != nil}, {"reseller", existing.Reseller != nil}} {
 		if source.set {
 			kept = append(kept, source.name)
 		}
@@ -478,6 +479,7 @@ func buildEgress(chosen []detectedAccount, existing *egressConfig, proxy *string
 		cfg.OpenAIAPI, cfg.ClaudeAPI = keptAPIKey(existing.OpenAIAPI), keptAPIKey(existing.ClaudeAPI)
 		cfg.GeminiAPI, cfg.VertexAPI = keptAPIKey(existing.GeminiAPI), keptAPIKey(existing.VertexAPI)
 		cfg.ZhipuAPI, cfg.ZhipuCoding = keptAPIKey(existing.ZhipuAPI), keptAPIKey(existing.ZhipuCoding)
+		cfg.KimiAPI = keptAPIKey(existing.KimiAPI)
 		if existing.Reseller != nil {
 			cfg.Reseller = &resellerSetting{Reseller: existing.Reseller.Reseller, KeyFile: existing.Reseller.KeyFile}
 		}

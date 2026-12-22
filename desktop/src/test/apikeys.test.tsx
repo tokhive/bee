@@ -154,7 +154,7 @@ describe("API keys", () => {
     const shell = await show([], (method, path) => {
       if (method === "POST" && path === "/v1/api-keys") return { ...company, id: "acc_new", name: "", last4: "9fK2", supply: undefined };
     });
-    expect(await screen.findByText(/或者 OpenAI、Claude、Google、智谱的 API Key/)).toBeInTheDocument();
+    expect(await screen.findByText(/或者 OpenAI、Claude、Google、智谱、Kimi 的 API Key/)).toBeInTheDocument();
     const dialog = await openAdd();
     expect(within(dialog).getByText("订阅账号")).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: /^OpenAI API/ }));
@@ -236,6 +236,23 @@ describe("API keys", () => {
     await userEvent.click(screen.getByRole("button", { name: "验证并开始共享" }));
     expect(shell.calls).toContainEqual({ method: "POST", path: "/v1/api-keys", body: { kind: "claude_api", key: "sk-ant-Cl4u" } });
     expect(await screen.findByRole("article", { name: "Claude API ·Cl4u" })).toBeInTheDocument();
+  });
+
+  it("adds a Kimi key in two steps, and shows the balance it draws on", async () => {
+    const shell = await show([], (method, path) => {
+      if (method === "POST" && path === "/v1/api-keys") return { ...company, id: "acc_kimi", kind: "kimi_api", name: "", last4: "Km1k", models: ["kimi-k3.1-pro"], supply: undefined, usage: { observed_at: new Date().toISOString(), balance: "49.58" } };
+    });
+    const dialog = await openAdd();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^Kimi/ }));
+    expect(screen.getByRole("heading", { name: "添加 Kimi Key" })).toBeInTheDocument();
+    expect(screen.getByText("第 2 步，共 2 步 · 粘贴 Key")).toBeInTheDocument();
+    // Below ¥50 topped up, Kimi's limits leave the key nearly useless here.
+    expect(screen.getByText(/累计充值满 50 元/)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Key"), "sk-kimi-Km1k");
+    await userEvent.click(screen.getByRole("button", { name: "验证并开始共享" }));
+    expect(shell.calls).toContainEqual({ method: "POST", path: "/v1/api-keys", body: { kind: "kimi_api", key: "sk-kimi-Km1k" } });
+    const row = await screen.findByRole("article", { name: "Kimi ·Km1k" });
+    expect(within(row).getByText(/49\.58/)).toBeInTheDocument();
   });
 
   it("Google asks which kind first, and a Vertex AI key needs its project", async () => {

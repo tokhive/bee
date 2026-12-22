@@ -12,7 +12,11 @@ func TestVendorAPIKeyPlatform(t *testing.T) {
 		{VendorAPIKey{Vendor: "zhipu", Region: "cn", Mode: "coding", KeyFingerprint: print}, "zhipu_coding"},
 		// Only the mainland site is served so far.
 		{VendorAPIKey{Vendor: "zhipu", Region: "intl", Mode: "payg", KeyFingerprint: print}, ""},
-		{VendorAPIKey{Vendor: "kimi", Region: "cn", Mode: "payg", KeyFingerprint: print}, ""},
+		{VendorAPIKey{Vendor: "kimi", Region: "cn", Mode: "payg", KeyFingerprint: print}, "kimi_api"},
+		{VendorAPIKey{Vendor: "kimi", Region: "intl", Mode: "payg", KeyFingerprint: print}, ""},
+		// Kimi's membership keys are not served yet.
+		{VendorAPIKey{Vendor: "kimi", Region: "cn", Mode: "coding", KeyFingerprint: print}, ""},
+		{VendorAPIKey{Vendor: "deepseek", Region: "cn", Mode: "payg", KeyFingerprint: print}, ""},
 		{VendorAPIKey{Vendor: "zhipu", Region: "cn", Mode: "plan", KeyFingerprint: print}, ""},
 	} {
 		if got := c.key.Platform(); got != c.platform || c.key.Valid() != (c.platform != "") {

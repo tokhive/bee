@@ -14,8 +14,8 @@ func TestVendorAPIKeyPlatform(t *testing.T) {
 		{VendorAPIKey{Vendor: "zhipu", Region: "intl", Mode: "payg", KeyFingerprint: print}, ""},
 		{VendorAPIKey{Vendor: "kimi", Region: "cn", Mode: "payg", KeyFingerprint: print}, "kimi_api"},
 		{VendorAPIKey{Vendor: "kimi", Region: "intl", Mode: "payg", KeyFingerprint: print}, ""},
-		// Kimi's membership keys are not served yet.
-		{VendorAPIKey{Vendor: "kimi", Region: "cn", Mode: "coding", KeyFingerprint: print}, ""},
+		{VendorAPIKey{Vendor: "kimi", Region: "cn", Mode: "coding", KeyFingerprint: print}, "kimi_coding"},
+		{VendorAPIKey{Vendor: "kimi", Region: "intl", Mode: "coding", KeyFingerprint: print}, ""},
 		{VendorAPIKey{Vendor: "deepseek", Region: "cn", Mode: "payg", KeyFingerprint: print}, ""},
 		{VendorAPIKey{Vendor: "zhipu", Region: "cn", Mode: "plan", KeyFingerprint: print}, ""},
 	} {

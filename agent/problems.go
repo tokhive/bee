@@ -156,6 +156,14 @@ var problems = map[string]problem{
 		"the Kimi API key file is missing, unreadable, open to other users or does not hold a single key",
 		"set kimi_api.key_file to an absolute path holding only a pay-as-you-go key of platform.kimi.com, with permissions 600",
 	},
+	"BEE-CONFIG-KIMI-CODING": {
+		"Kimi Code membership supply configuration is invalid",
+		"select 1 to 512 distinct model IDs, as Kimi Code names them (k3.1-pro); local_url is only for loopback test fixtures",
+	},
+	"BEE-CONFIG-KIMI-CODING-KEY": {
+		"the Kimi Code membership key file is missing, unreadable, open to other users or does not hold a single key",
+		"set kimi_coding.key_file to an absolute path holding only a key of the Kimi Code console, with permissions 600",
+	},
 	"BEE-CONFIG-ZHIPU-CODING": {
 		"Zhipu Coding Plan supply configuration is invalid",
 		"select 1 to 512 distinct model IDs; local_url is only for loopback test fixtures",

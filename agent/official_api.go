@@ -37,6 +37,10 @@ type officialAPIPlatform struct {
 	// the source's project when it names one.
 	probe    func(origin, project, model string) string
 	register func(r *beewire.CredentialRegistration, k *beewire.OfficialAPIKey)
+	// quota, for a plan's key, reads what the plan has left, which goes to
+	// Hive with the key's status at most every quotaEvery.
+	quota      func(ctx context.Context, client *http.Client, origin, key string) (*keyUsage, error)
+	quotaEvery time.Duration
 }
 
 var (
@@ -113,40 +117,40 @@ var (
 	// bills by the key, whichever endpoint it calls, so which of the two a
 	// key is is the Provider's choice of where to put it.
 	zhipuAPI    = zhipuKey("zhipu_api", "Zhipu API", "BEE-CONFIG-ZHIPU-API", "/api/bee/zhipu-api/status", beewire.VendorModePAYG)
-	zhipuCoding = zhipuKey("zhipu_coding", "Zhipu Coding Plan", "BEE-CONFIG-ZHIPU-CODING", "/api/bee/zhipu-coding/status", beewire.VendorModeCoding)
-	// kimiAPI is a pay-as-you-go key of Kimi's mainland open platform (Hive
-	// ADR 0063). A Kimi Code membership key belongs to another site, which
-	// refuses this one as this one refuses it.
-	kimiAPI = officialAPIPlatform{
-		name: "kimi_api", label: "Kimi API", code: "BEE-CONFIG-KIMI-API",
-		target: "api.moonshot.cn:443", origin: "https://api.moonshot.cn", statusPath: "/api/bee/kimi-api/status",
-		secret: func(key string) tee.Secret { return tee.Secret{Header: "authorization", Scheme: "Bearer", Token: key} },
-		listing: func(req *http.Request, key string) {
-			req.Header.Set("Authorization", "Bearer "+key)
-		},
-		page: func(origin, _ string) string { return origin + "/v1/models" },
-		read: readDataListing,
-		register: func(r *beewire.CredentialRegistration, k *beewire.OfficialAPIKey) {
-			r.VendorAPI = &beewire.VendorAPIKey{Vendor: beewire.KimiVendor, Region: beewire.VendorRegionCN, Mode: beewire.VendorModePAYG, KeyFingerprint: k.KeyFingerprint}
-		},
-	}
+	zhipuCoding = zhipuKey("zhipu_coding", "Zhipu Coding Plan", "BEE-CONFIG-ZHIPU-CODING", "/api/bee/zhipu-coding/status", beewire.VendorModeCoding).withQuota(zhipuQuota, keyUsageInterval)
+	// kimiCoding and kimiAPI are Kimi keys (Hive ADR 0063): a Kimi Code
+	// membership's, and a pay-as-you-go one of the mainland open platform. The
+	// two belong to separate sites, each refusing the other's key, and name
+	// the models differently: k3.1-pro and kimi-k3.1-pro.
+	kimiCoding = vendorKey("kimi_coding", "Kimi Code", "BEE-CONFIG-KIMI-CODING", "/api/bee/kimi-coding/status", "api.kimi.com", "/coding/v1/models", beewire.KimiVendor, beewire.VendorModeCoding).withQuota(kimiCodingQuota, kimiQuotaInterval)
+	kimiAPI    = vendorKey("kimi_api", "Kimi API", "BEE-CONFIG-KIMI-API", "/api/bee/kimi-api/status", "api.moonshot.cn", "/v1/models", beewire.KimiVendor, beewire.VendorModePAYG)
 )
 
-// zhipuKey is a Zhipu key of either mode. Zhipu takes both as a bearer token
-// on every endpoint, and lists the same models for both, a Coding Plan's
-// included.
+// zhipuKey is a Zhipu key of either mode. Zhipu lists the same models for
+// both, a Coding Plan's included.
 func zhipuKey(name, label, code, statusPath, mode string) officialAPIPlatform {
+	return vendorKey(name, label, code, statusPath, "open.bigmodel.cn", "/api/paas/v4/models", beewire.ZhipuVendor, mode)
+}
+
+func (p officialAPIPlatform) withQuota(read func(context.Context, *http.Client, string, string) (*keyUsage, error), every time.Duration) officialAPIPlatform {
+	p.quota, p.quotaEvery = read, every
+	return p
+}
+
+// vendorKey is a compatible vendor's key, which the vendor takes as a bearer
+// token on every endpoint and lists models for at listing.
+func vendorKey(name, label, code, statusPath, host, listing, vendor, mode string) officialAPIPlatform {
 	return officialAPIPlatform{
 		name: name, label: label, code: code,
-		target: "open.bigmodel.cn:443", origin: "https://open.bigmodel.cn", statusPath: statusPath,
+		target: host + ":443", origin: "https://" + host, statusPath: statusPath,
 		secret: func(key string) tee.Secret { return tee.Secret{Header: "authorization", Scheme: "Bearer", Token: key} },
 		listing: func(req *http.Request, key string) {
 			req.Header.Set("Authorization", "Bearer "+key)
 		},
-		page: func(origin, _ string) string { return origin + "/api/paas/v4/models" },
+		page: func(origin, _ string) string { return origin + listing },
 		read: readDataListing,
 		register: func(r *beewire.CredentialRegistration, k *beewire.OfficialAPIKey) {
-			r.VendorAPI = &beewire.VendorAPIKey{Vendor: beewire.ZhipuVendor, Region: beewire.VendorRegionCN, Mode: mode, KeyFingerprint: k.KeyFingerprint}
+			r.VendorAPI = &beewire.VendorAPIKey{Vendor: vendor, Region: beewire.VendorRegionCN, Mode: mode, KeyFingerprint: k.KeyFingerprint}
 		},
 	}
 }
@@ -238,8 +242,8 @@ type officialAPISource struct {
 	listedUntil  time.Time
 	listFailure  string
 	listFailures int
-	// quota is a Coding Plan key's last quota, for its reports to a Hive
-	// that takes it.
+	// quota is a plan key's last quota, for its reports to a Hive that takes
+	// it.
 	quota keyQuotaReading
 }
 
@@ -523,6 +527,10 @@ func (cfg *egressConfig) synchronizeZhipuCoding(ctx context.Context, state local
 	return cfg.ZhipuCoding.synchronize(ctx, state, lease, out, force, cfg.InboxKeyID)
 }
 
+func (cfg *egressConfig) synchronizeKimiCoding(ctx context.Context, state localState, lease string, out io.Writer, force bool) error {
+	return cfg.KimiCoding.synchronize(ctx, state, lease, out, force, cfg.InboxKeyID)
+}
+
 func (cfg *egressConfig) synchronizeKimiAPI(ctx context.Context, state localState, lease string, out io.Writer, force bool) error {
 	return cfg.KimiAPI.synchronize(ctx, state, lease, out, force, cfg.InboxKeyID)
 }
@@ -602,7 +610,7 @@ func (s *officialAPISource) sync(ctx context.Context, state localState, lease st
 	registration := beewire.CredentialRegistration{Lease: lease, Envelope: envelope}
 	p.register(&registration, &beewire.OfficialAPIKey{KeyFingerprint: print, Project: s.Project})
 	// A Hive that holds several OpenAI API keys for a Provider says how many;
-	// one that shows a Coding Plan key's quota says it takes one.
+	// one that uses a plan key's quota says it takes one.
 	var registered struct {
 		MaxKeys  int  `json:"max_keys"`
 		KeyQuota bool `json:"key_quota"`
@@ -617,14 +625,14 @@ func (s *officialAPISource) sync(ctx context.Context, state localState, lease st
 	if report.Models == nil {
 		report.Models = []string{}
 	}
-	if registered.KeyQuota && p == &zhipuCoding {
-		report.Quota = s.quota.last(print, func(ctx context.Context) (*keyUsage, error) {
+	if registered.KeyQuota && p.quota != nil {
+		report.Quota = s.quota.last(p, print, func(ctx context.Context) (*keyUsage, error) {
 			origin := p.origin
 			if s.LocalURL != "" {
 				origin = s.LocalURL
 			}
 			client := &http.Client{Transport: s.transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-			return zhipuQuota(ctx, client, origin, key)
+			return p.quota(ctx, client, origin, key)
 		})
 	}
 	if err = callState(ctx, httpClient(), state, p.statusPath, "POST", report, nil); err != nil {

@@ -51,6 +51,7 @@ type egressConfig struct {
 	VertexAPI    *officialAPISource `json:"vertex_api,omitempty"`
 	ZhipuAPI     *officialAPISource `json:"zhipu_api,omitempty"`
 	ZhipuCoding  *officialAPISource `json:"zhipu_coding,omitempty"`
+	KimiCoding   *officialAPISource `json:"kimi_coding,omitempty"`
 	KimiAPI      *officialAPISource `json:"kimi_api,omitempty"`
 	Reseller     *resellerSource    `json:"reseller,omitempty"`
 	Capabilities *capabilitySource  `json:"capabilities,omitempty"`
@@ -248,7 +249,7 @@ func (cfg *egressConfig) configures(field string) bool {
 // several OpenAI API keys on its own.
 func (cfg *egressConfig) officialAPIs() []*officialAPISource {
 	sources := cfg.openaiAPIKeys()
-	for _, source := range []*officialAPISource{cfg.ClaudeAPI, cfg.GeminiAPI, cfg.VertexAPI, cfg.ZhipuAPI, cfg.ZhipuCoding, cfg.KimiAPI} {
+	for _, source := range []*officialAPISource{cfg.ClaudeAPI, cfg.GeminiAPI, cfg.VertexAPI, cfg.ZhipuAPI, cfg.ZhipuCoding, cfg.KimiCoding, cfg.KimiAPI} {
 		if source != nil {
 			sources = append(sources, source)
 		}
@@ -454,10 +455,13 @@ func (cfg *egressConfig) validate() error {
 	if cfg.ZhipuCoding != nil {
 		cfg.ZhipuCoding.platform = &zhipuCoding
 	}
+	if cfg.KimiCoding != nil {
+		cfg.KimiCoding.platform = &kimiCoding
+	}
 	if cfg.KimiAPI != nil {
 		cfg.KimiAPI.platform = &kimiAPI
 	}
-	for _, source := range []*officialAPISource{cfg.OpenAIAPI, cfg.ClaudeAPI, cfg.GeminiAPI, cfg.VertexAPI, cfg.ZhipuAPI, cfg.ZhipuCoding, cfg.KimiAPI} {
+	for _, source := range []*officialAPISource{cfg.OpenAIAPI, cfg.ClaudeAPI, cfg.GeminiAPI, cfg.VertexAPI, cfg.ZhipuAPI, cfg.ZhipuCoding, cfg.KimiCoding, cfg.KimiAPI} {
 		if source == nil {
 			continue
 		}
@@ -570,7 +574,7 @@ func (cfg *egressConfig) loopbackTargets() bool {
 }
 
 func (cfg *egressConfig) dynamicAuthorization() bool {
-	return cfg.liveSources || cfg.synchronizeOverride != nil || cfg.Codex != nil || cfg.Claude != nil || cfg.Antigravity != nil || cfg.Reseller != nil || cfg.OpenAIAPI != nil || cfg.ClaudeAPI != nil || cfg.GeminiAPI != nil || cfg.VertexAPI != nil || cfg.ZhipuAPI != nil || cfg.ZhipuCoding != nil || cfg.KimiAPI != nil
+	return cfg.liveSources || cfg.synchronizeOverride != nil || cfg.Codex != nil || cfg.Claude != nil || cfg.Antigravity != nil || cfg.Reseller != nil || cfg.OpenAIAPI != nil || cfg.ClaudeAPI != nil || cfg.GeminiAPI != nil || cfg.VertexAPI != nil || cfg.ZhipuAPI != nil || cfg.ZhipuCoding != nil || cfg.KimiCoding != nil || cfg.KimiAPI != nil
 }
 
 func (cfg *egressConfig) accountMessage(out io.Writer, state, message string) {

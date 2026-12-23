@@ -94,6 +94,16 @@ func (m *managementMenu) keyCause(r string, view apiKeyView, run localRun) keyCa
 			why = fmt.Sprintf(m.text("The provider is rate limiting this key until %s.", "服务商正在对这个 Key 限流，预计 %s 恢复。"), at)
 		}
 		return keyCause{why, m.text("Nothing to do; it takes work again after the cooldown.", "无需操作，冷却结束后自动恢复接单。")}
+	case beewire.ReasonQuotaExhausted:
+		why := m.text("A quota window of this key's plan is spent.", "这个 Key 的套餐有一个额度窗口已经用完。")
+		if supply.BlockedUntil != nil {
+			why = fmt.Sprintf(m.text("A quota window of this key's plan is spent until %s.", "这个 Key 的套餐有一个额度窗口已经用完，%s 重置。"), clockOrDate(*supply.BlockedUntil))
+		}
+		return keyCause{why, m.text("Nothing to do; it takes work again once the quota resets.", "无需操作，额度重置后自动恢复接单。")}
+	case beewire.ReasonQuotaUnknown:
+		return keyCause{m.text("Hive has no recent reading of this key's plan quota, and sends it no work without one.", "Hive 没有这个 Key 最近的套餐额度读数，没有读数就不派单。"), m.text("Keep Bee running; it reads the quota every minute. If it stays so, check that this machine reaches the provider.", "保持 Bee 运行，它每分钟读一次额度。一直如此时，检查本机能否访问服务商。")}
+	case beewire.ReasonPlanNotConfigured:
+		return keyCause{m.text("The market has not set how many requests at once this key's plan may take.", "市场还没有为这个 Key 的套餐设置可以同时处理的请求数。"), m.text("Contact the market's administrator.", "请联系市场管理员。")}
 	case beewire.ReasonAPIKeyUnverified:
 		if run == runNone {
 			return keyCause{m.text("Hive does not know yet which models this key reaches; a running Bee reads them.", "Hive 还不知道这个 Key 能用哪些模型，需要 Bee 运行后读取。"), m.restartStep(run)}

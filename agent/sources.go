@@ -307,6 +307,9 @@ func (cfg *egressConfig) fileSources() []syncSource {
 	if cfg.ZhipuCoding != nil {
 		sources = append(sources, syncSource{name: "zhipu_coding", synchronize: cfg.synchronizeZhipuCoding, report: cfg.ZhipuCoding.message})
 	}
+	if cfg.KimiCoding != nil {
+		sources = append(sources, syncSource{name: "kimi_coding", synchronize: cfg.synchronizeKimiCoding, report: cfg.KimiCoding.message})
+	}
 	if cfg.KimiAPI != nil {
 		sources = append(sources, syncSource{name: "kimi_api", synchronize: cfg.synchronizeKimiAPI, report: cfg.KimiAPI.message})
 	}

@@ -44,7 +44,7 @@ func (h *officialHive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.registered = append(h.registered, input)
 		w.WriteHeader(http.StatusCreated)
 		json.NewEncoder(w).Encode(map[string]any{"status": "registered", "key_quota": h.keyQuota})
-	case "/api/bee/openai-api/status", "/api/bee/claude-api/status", "/api/bee/gemini-api/status", "/api/bee/vertex-api/status", "/api/bee/zhipu-api/status", "/api/bee/zhipu-coding/status", "/api/bee/kimi-api/status":
+	case "/api/bee/openai-api/status", "/api/bee/claude-api/status", "/api/bee/gemini-api/status", "/api/bee/vertex-api/status", "/api/bee/zhipu-api/status", "/api/bee/zhipu-coding/status", "/api/bee/kimi-api/status", "/api/bee/kimi-coding/status":
 		var input beewire.OfficialAPIStatus
 		json.NewDecoder(r.Body).Decode(&input)
 		h.reports[r.URL.Path] = append(h.reports[r.URL.Path], input)
@@ -486,7 +486,7 @@ func TestZhipuConfigNeedsItsTarget(t *testing.T) {
 // again. A new key, or a forced cycle, is asked at once. Every official key
 // shares this, Vertex AI's probes included.
 func TestOfficialAPIListingIsNotAskedOnEveryReseal(t *testing.T) {
-	for _, platform := range []*officialAPIPlatform{&openaiAPI, &claudeAPI, &geminiAPI, &vertexAPI, &zhipuAPI, &zhipuCoding, &kimiAPI} {
+	for _, platform := range []*officialAPIPlatform{&openaiAPI, &claudeAPI, &geminiAPI, &vertexAPI, &zhipuAPI, &zhipuCoding, &kimiCoding, &kimiAPI} {
 		t.Run(platform.name, func(t *testing.T) {
 			inbox, err := tee.GenerateInboxKey()
 			if err != nil {

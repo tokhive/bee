@@ -123,6 +123,11 @@ type bufferedProxyConn struct {
 
 func (c *bufferedProxyConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
 
+// ProxyConnectTimeout bounds how long Bee waits for a CONNECT reply from the
+// local egress proxy. Tests shorten it so they do not wait out the production
+// timeout.
+var ProxyConnectTimeout = 10 * time.Second
+
 // CONNECT carries the existing TEE TLS stream; Bee never terminates upstream TLS.
 func (cfg *egressConfig) dialEgress(ctx context.Context, target string) (net.Conn, error) {
 	dialer := net.Dialer{Timeout: 10 * time.Second}
@@ -152,7 +157,7 @@ func (cfg *egressConfig) dialEgress(ctx context.Context, target string) (net.Con
 	}()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
-	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	conn.SetDeadline(time.Now().Add(ProxyConnectTimeout))
 	req := &http.Request{Method: http.MethodConnect, URL: &url.URL{Opaque: target}, Host: target, Header: make(http.Header)}
 	if err := req.Write(conn); err != nil {
 		return nil, proxyError{"egress proxy handshake failed", err}

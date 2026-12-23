@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -206,7 +207,11 @@ func TestInstallHandoffNative(t *testing.T) {
 			t.Fatal("cancelled operation stopped Bee", err)
 		}
 		poll := []unix.PollFd{{Fd: int32(process.pidfd), Events: unix.POLLIN}}
-		if _, err := unix.Poll(poll, 100); err != nil {
+		_, err = unix.Poll(poll, 100)
+		for errors.Is(err, unix.EINTR) {
+			_, err = unix.Poll(poll, 100)
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 		if poll[0].Revents != 0 {
@@ -294,6 +299,39 @@ func (r *handoffInput) Read(p []byte) (int, error) {
 		}
 	}
 	return r.Reader.Read(p)
+}
+
+// Signals keep arriving while the handoff polls for Bee's exit; an interrupted
+// poll must be retried, not reported as a failed handoff after SIGTERM was sent.
+func TestInstallHandoffPollSurvivesSignals(t *testing.T) {
+	pidfd, err := unix.PidfdOpen(os.Getpid(), 0)
+	if err != nil {
+		t.Skipf("pidfd_open: %v", err)
+	}
+	defer unix.Close(pidfd)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	thread := unix.Gettid()
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				// The Go runtime ignores a SIGURG it did not ask for.
+				_ = unix.Tgkill(os.Getpid(), thread, unix.SIGURG)
+			}
+		}
+	}()
+	defer func() { close(stop); <-done }()
+	process := &handoffBee{pid: os.Getpid(), pidfd: pidfd}
+	for deadline := time.Now().Add(500 * time.Millisecond); time.Now().Before(deadline); {
+		if exited, err := process.exited(); err != nil || exited {
+			t.Fatalf("exited = %v, %v", exited, err)
+		}
+	}
 }
 
 func TestInstallHandoffUnusedLock(t *testing.T) {

@@ -193,9 +193,12 @@ func kimiCodingQuota(ctx context.Context, client *http.Client, origin, key strin
 	if answer.Usage != nil {
 		addLimit(604800, *answer.Usage)
 	}
-	// Every plan has a five-hour window and a longer one, a month or a week,
-	// and names them before they are used.
-	if _, ok := windows[18000]; unread == "" && (!ok || len(windows) < 2) {
+	// Every plan has a five-hour window and a longer limit: both months, or on
+	// a plan sold before, a week. They are named before they are used.
+	_, hours := windows[18000]
+	_, week := windows[604800]
+	months := answer.Usages["limit_month_total"] != nil && answer.Usages["limit_month_code"] != nil
+	if unread == "" && !(hours && (months || week)) {
 		unread = "a window of the plan is missing"
 	}
 	if unread != "" {

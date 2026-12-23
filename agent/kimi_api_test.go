@@ -151,10 +151,10 @@ func TestKimiCodingQuota(t *testing.T) {
 		{"both months spent", `{"usages":{"limit_5h":{"used_ratio":0,"reset_time":"2026-12-23T07:00:00Z"},"limit_month_total":{"used_ratio":1.02,"reset_time":"2027-01-20T00:00:00Z"},"limit_month_code":{"used_ratio":1,"reset_time":"2027-01-23T00:00:00Z"}}}`, me, "plus", "18000:0%@12-23T07:00 2592000:100%@01-23T00:00"},
 		// A window not used yet says 0, and its limit leaves out used, as seen
 		// on a real key.
-		{"unused", `{"limits":[{"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},"detail":{"limit":"100","remaining":"100","resetTime":"2026-12-23T12:29:31.975234Z"}}],"usages":{"limit_5h":{"used_ratio":0,"reset_time":"2026-12-23T12:29:31Z"},"limit_month_total":{"used_ratio":0.0091,"reset_time":"2027-01-23T00:00:00Z"}}}`, me, "plus", "18000:0%@12-23T12:29 2592000:1%@01-23T00:00"},
-		{"no reset named", `{"usages":{"limit_5h":{"used_ratio":0,"reset_time":""},"limit_month_code":{"used_ratio":0.1,"reset_time":"2027-01-23T00:00:00Z"}}}`, me, "plus", "18000:0%@- 2592000:10%@01-23T00:00"},
+		{"unused", `{"limits":[{"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},"detail":{"limit":"100","remaining":"100","resetTime":"2026-12-23T12:29:31.975234Z"}}],"usages":{"limit_5h":{"used_ratio":0,"reset_time":"2026-12-23T12:29:31Z"},"limit_month_total":{"used_ratio":0.0091,"reset_time":"2027-01-23T00:00:00Z"},"limit_month_code":{"used_ratio":0.0091,"reset_time":"2027-01-23T00:00:00Z"}}}`, me, "plus", "18000:0%@12-23T12:29 2592000:1%@01-23T00:00"},
+		{"no reset named", `{"usages":{"limit_5h":{"used_ratio":0,"reset_time":""},"limit_month_total":{"used_ratio":0.1,"reset_time":"2027-01-23T00:00:00Z"},"limit_month_code":{"used_ratio":0.1,"reset_time":"2027-01-23T00:00:00Z"}}}`, me, "plus", "18000:0%@- 2592000:10%@01-23T00:00"},
 		// A window not known stops nothing while it is not spent.
-		{"a new window", `{"usages":{"limit_5h":{"used_ratio":0.1,"reset_time":"2026-12-23T07:00:00Z"},"limit_month_code":{"used_ratio":0.1,"reset_time":"2027-01-23T00:00:00Z"},"limit_new":{"used_ratio":0.5},"limit_other":{"used_ratio":null},"limit_none":null}}`, me, "plus", "18000:10%@12-23T07:00 2592000:10%@01-23T00:00"},
+		{"a new window", `{"usages":{"limit_5h":{"used_ratio":0.1,"reset_time":"2026-12-23T07:00:00Z"},"limit_month_total":{"used_ratio":0.1,"reset_time":"2027-01-23T00:00:00Z"},"limit_month_code":{"used_ratio":0.1,"reset_time":"2027-01-23T00:00:00Z"},"limit_new":{"used_ratio":0.5},"limit_other":{"used_ratio":null},"limit_none":null}}`, me, "plus", "18000:10%@12-23T07:00 2592000:10%@01-23T00:00"},
 		// Plans sold before have a weekly window at the top level.
 		{"weekly plan", `{"usage":{"limit":"200","remaining":"50","resetTime":"2026-12-28T00:00:00Z"},"limits":[{"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},"detail":{"limit":"100","used":"100","resetTime":"2026-12-23T07:00:00Z"}}]}`, `{"user_level_name":"Moderato"}`, "moderato", "18000:100%@12-23T07:00 604800:75%@12-28T00:00"},
 	} {
@@ -171,15 +171,17 @@ func TestKimiCodingQuota(t *testing.T) {
 	// rest says.
 	for _, usages := range []string{
 		`{}`, `<html>`,
-		`{"usages":{"limit_5h":{"used_ratio":0.1},"limit_month_code":{"used_ratio":0.1},"limit_new":{"used_ratio":1}}}`,
+		`{"usages":{"limit_5h":{"used_ratio":0.1},"limit_month_total":{"used_ratio":0.1},"limit_month_code":{"used_ratio":0.1},"limit_new":{"used_ratio":1}}}`,
 		`{"usages":{"limit_5h":{"used_ratio":0.1},"limit_month_total":{"used_ratio":0.1},"limit_month_code":null}}`,
 		`{"usages":{"limit_5h":{"used_ratio":0.1},"limit_month_total":{"used_ratio":0.1},"limit_month_code":{"used_ratio":null}}}`,
 		`{"usages":{"limit_5h":{"used_ratio":0.1},"limit_month_total":{"used_ratio":0.1},"limit_month_code":{}}}`,
-		`{"usages":{"limit_5h":{"used_ratio":0.1},"limit_month_code":{"used_ratio":0.1}},"limits":[{"window":{"duration":1,"timeUnit":"TIME_UNIT_MONTH"},"detail":{"limit":"100","used":"100"}}]}`,
-		`{"usages":{"limit_5h":{"used_ratio":0.1},"limit_month_code":{"used_ratio":0.1}},"usage":{"limit":"100"}}`,
-		`{"usages":{"limit_month_code":{"used_ratio":0.1}}}`,
+		`{"usages":{"limit_5h":{"used_ratio":0.1},"limit_month_total":{"used_ratio":0.1},"limit_month_code":{"used_ratio":0.1}},"limits":[{"window":{"duration":1,"timeUnit":"TIME_UNIT_MONTH"},"detail":{"limit":"100","used":"100"}}]}`,
+		`{"usages":{"limit_5h":{"used_ratio":0.1},"limit_month_total":{"used_ratio":0.1},"limit_month_code":{"used_ratio":0.1}},"usage":{"limit":"100"}}`,
+		`{"usages":{"limit_month_total":{"used_ratio":0.1},"limit_month_code":{"used_ratio":0.1}}}`,
+		`{"usages":{"limit_5h":{"used_ratio":0.1},"limit_month_total":{"used_ratio":0.1}}}`,
+		`{"usages":{"limit_5h":{"used_ratio":0.1},"limit_month_code":{"used_ratio":0.1}}}`,
 		`{"usages":{"limit_5h":{"used_ratio":0.1}}}`,
-		`{"usages":{"limit_5h":{"used_ratio":1},"limit_month_code":{"used_ratio":0.1}},"limits":[{"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},"detail":{"limit":"100","used":100}}]}`,
+		`{"usages":{"limit_5h":{"used_ratio":1},"limit_month_total":{"used_ratio":0.1},"limit_month_code":{"used_ratio":0.1}},"limits":[{"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},"detail":{"limit":"100","used":100}}]}`,
 	} {
 		usage, err := kimiCodingQuota(context.Background(), http.DefaultClient, kimiMember(t, usages, me), "key")
 		if err != nil || windows(usage) != "18000:?@-" {

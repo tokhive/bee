@@ -3,6 +3,7 @@
 package bee
 
 import (
+	"context"
 	"errors"
 	"net"
 	"path/filepath"
@@ -10,6 +11,10 @@ import (
 
 func controlSocketPath(configPath string) string {
 	return filepath.Join(filepath.Dir(configPath), "control", "bee.sock")
+}
+
+func dialControl(context.Context, string) (net.Conn, error) {
+	return nil, errors.New("the local control interface is not supported on this platform")
 }
 
 // listenControl is not available on this platform.

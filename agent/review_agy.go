@@ -157,6 +157,11 @@ func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.
 			w.agyBroke(problem)
 			return reviewFailure(usage, message+": "+problem.Why)
 		}
+		if final.Status == "ERROR" {
+			if until, limited := agyQuotaReset(text, time.Now()); limited {
+				w.agyLimited(until)
+			}
+		}
 		if final.Status != "" && final.Status != "SUCCESS" {
 			message += ": " + strings.ToLower(final.Status)
 		}

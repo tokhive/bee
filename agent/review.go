@@ -97,6 +97,12 @@ type reviewWorker struct {
 	// claudePausedUntil keeps claude out of claims while its usage limit is
 	// near or reached (limited); agy is still offered meanwhile.
 	claudePausedUntil time.Time
+	// agyPausedUntil keeps agy out of claims after a review hits a quota error
+	// (agyLimited), while agyUsagePauses tracks per-bucket proactive pauses
+	// from `agy usage` so partial responses never clear another bucket's
+	// unexpired limit and enabling AI credits revokes all proactive pauses.
+	agyPausedUntil time.Time
+	agyUsagePauses map[string]agyBucketPause
 	// agyUnready is why agy is not ready for review tasks, as the last check
 	// or review found it, and agyChecked when (refreshAgy).
 	agyUnready agyProblem
@@ -188,6 +194,7 @@ func (w *reviewWorker) locate(ctx context.Context) {
 	w.claude, w.agy = claude, agy
 	if agyChanged {
 		w.agyUnready, w.agyChecked = agyProblem{}, time.Time{}
+		w.agyUsagePauses = nil
 		delete(w.blockedNoted, beewire.AgentReviewAgy)
 	}
 	w.mu.Unlock()
@@ -255,6 +262,9 @@ func (w *reviewWorker) executors() []string {
 		why := w.reviewBlocked(executor)
 		if why == "" && executor == beewire.AgentReviewClaude {
 			why = w.claudeLimited()
+		}
+		if why == "" && executor == beewire.AgentReviewAgy {
+			why = w.agyLimitedReason()
 		}
 		if why == "" && executor == beewire.AgentReviewAgy {
 			why = w.agyNotReady()
@@ -542,6 +552,122 @@ func (w *reviewWorker) claudeLimited() string {
 		return ""
 	}
 	return "claude is near or at its usage limit until " + until.UTC().Format(time.RFC3339)
+}
+
+// agyLimited stops offering agy until its quota window resets after a review
+// hits a quota error. It holds back only agy: claude runs on a separate
+// account and quota, so this Bee goes on taking claude tasks.
+func (w *reviewWorker) agyLimited(until time.Time) {
+	w.mu.Lock()
+	later := until.After(w.agyPausedUntil)
+	if later {
+		w.agyPausedUntil = until
+	}
+	w.mu.Unlock()
+	if later {
+		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
+	}
+}
+
+// applyAgyUsageObservation updates per-bucket proactive pauses from `agy
+// usage`. Enabling AI credits revokes every proactive pause; otherwise each
+// Gemini bucket with a non-nil remaining_fraction updates or clears only its
+// own pause so partial responses never clear another bucket's unexpired limit.
+// Each expired fallback pause whose bucket was missing from the response renews
+// at most once (tracked per bucket) before letting a real review probe runtime
+// quota.
+func (w *reviewWorker) applyAgyUsageObservation(buckets []agyBucketObservation, creditsEnabled bool, now time.Time) {
+	w.mu.Lock()
+	changed := w.applyAgyUsageObservationLocked(buckets, creditsEnabled, now)
+	w.mu.Unlock()
+	if changed {
+		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
+	}
+}
+
+func (w *reviewWorker) applyAgyUsageObservationLocked(buckets []agyBucketObservation, creditsEnabled bool, now time.Time) bool {
+	beforeUntil, beforePending := w.agyEffectivePauseStateLocked(now)
+	if creditsEnabled {
+		w.agyUsagePauses = nil
+	} else {
+		observed := make(map[string]bool, len(buckets))
+		for _, b := range buckets {
+			observed[b.key] = true
+			if b.exhausted {
+				if w.agyUsagePauses == nil {
+					w.agyUsagePauses = map[string]agyBucketPause{}
+				}
+				if b.fallback {
+					if prev, ok := w.agyUsagePauses[b.key]; ok && !prev.fallback && prev.until.After(now) {
+						continue
+					}
+				}
+				w.agyUsagePauses[b.key] = agyBucketPause{until: b.until, fallback: b.fallback}
+			} else {
+				delete(w.agyUsagePauses, b.key)
+			}
+		}
+		for key, p := range w.agyUsagePauses {
+			if !p.fallback && !p.until.After(now) {
+				delete(w.agyUsagePauses, key)
+				continue
+			}
+			if p.fallback && !p.until.After(now) && !observed[key] {
+				if !p.renewed {
+					w.agyUsagePauses[key] = agyBucketPause{until: now.Add(agyQuotaFallbackPause), fallback: true, renewed: true}
+				} else {
+					delete(w.agyUsagePauses, key)
+				}
+			}
+		}
+	}
+	afterUntil, afterPending := w.agyEffectivePauseStateLocked(now)
+	return !beforeUntil.Equal(afterUntil) || beforePending != afterPending
+}
+
+func (w *reviewWorker) agyUsagePauseSummaryLocked(now time.Time) (until time.Time, hasActive, fallbackExpired bool) {
+	for _, p := range w.agyUsagePauses {
+		if p.until.After(now) {
+			hasActive = true
+			if p.until.After(until) {
+				until = p.until
+			}
+		} else if p.fallback {
+			hasActive = true
+			fallbackExpired = true
+		}
+	}
+	return until, hasActive, fallbackExpired
+}
+
+func (w *reviewWorker) agyEffectivePauseStateLocked(now time.Time) (until time.Time, pendingRecheck bool) {
+	usageUntil, _, fallbackExpired := w.agyUsagePauseSummaryLocked(now)
+	until = w.agyPausedUntil
+	if usageUntil.After(until) {
+		until = usageUntil
+	}
+	return until, fallbackExpired
+}
+
+func (w *reviewWorker) agyEffectivePauseLocked() time.Time {
+	until, _ := w.agyEffectivePauseStateLocked(time.Now())
+	return until
+}
+
+// agyLimitedReason is why agy is not offered for its usage limit, empty when
+// the limit has not been reached or its window has reset.
+func (w *reviewWorker) agyLimitedReason() string {
+	now := time.Now()
+	w.mu.Lock()
+	until, pendingRecheck := w.agyEffectivePauseStateLocked(now)
+	w.mu.Unlock()
+	if now.Before(until) {
+		return "agy is at its usage limit until " + until.UTC().Format(time.RFC3339)
+	}
+	if pendingRecheck {
+		return "agy is waiting for a usage recheck before resuming"
+	}
+	return ""
 }
 
 // track keeps a running task's meter, for the control interface to show its

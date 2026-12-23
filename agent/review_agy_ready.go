@@ -34,6 +34,10 @@ import (
 // ready. Tests shorten it.
 var agyRecheckInterval = 5 * time.Minute
 
+// agyQuotaFallbackPause is how long Bee holds agy back after a quota error
+// that does not say when the window resets.
+var agyQuotaFallbackPause = 5 * time.Minute
+
 // agyUsageSince is the first agy release with `agy usage`, which Bee reads the
 // sign-in from. With an older agy the sign-in is not checked ahead; a review
 // that fails to sign in still stops agy tasks.
@@ -78,20 +82,83 @@ func agyNoSandbox(reason string) agyProblem {
 // agyReadiness checks that agy is signed in, then that its terminal sandbox
 // runs. agy reaches Google through proxy when it is set (reviewProxyEnv).
 func agyReadiness(ctx context.Context, agy, proxy string) agyProblem {
-	if problem := agySignIn(ctx, agy, proxy); problem.Why != "" {
-		return problem
-	}
-	return agySandbox(ctx, agy, proxy)
+	problem, _ := agyCheck(ctx, agy, proxy)
+	return problem
 }
 
-// agySignIn asks agy for the account's quota, which needs the sign-in and
-// no model call.
-func agySignIn(ctx context.Context, agy, proxy string) agyProblem {
+// agyCheck checks that agy is signed in and its terminal sandbox runs, and
+// also returns when agy's Gemini quota resets if `agy usage` reports an
+// exhausted Gemini bucket and AI credit overages are not enabled.
+func agyCheck(ctx context.Context, agy, proxy string) (agyProblem, time.Time) {
+	problem, until, _ := agyCheckState(ctx, agy, proxy)
+	return problem, until
+}
+
+// agyCheckState is agyCheck plus whether the returned pause deadline was
+// synthesized from agyQuotaFallbackPause because `agy usage` did not provide a
+// future reset_time.
+func agyCheckState(ctx context.Context, agy, proxy string) (agyProblem, time.Time, bool) {
+	res := agySignInCheck(ctx, agy, proxy)
+	if res.problem.Why != "" {
+		return res.problem, time.Time{}, false
+	}
+	return agySandbox(ctx, agy, proxy), res.pausedUntil, res.pauseFallback
+}
+
+type agyUsageAnswer struct {
+	Status  string `json:"status"`
+	Error   string `json:"error"`
+	Command *struct {
+		Data struct {
+			Groups []agyUsageGroup `json:"groups"`
+		} `json:"data"`
+	} `json:"command"`
+}
+
+type agyUsageGroup struct {
+	Name    string           `json:"name"`
+	Buckets []agyUsageBucket `json:"buckets"`
+}
+
+type agyUsageBucket struct {
+	ID                string   `json:"id"`
+	Window            string   `json:"window"`
+	RemainingFraction *float64 `json:"remaining_fraction"`
+	ResetTime         string   `json:"reset_time"`
+}
+
+type agyBucketPause struct {
+	until    time.Time
+	fallback bool
+	renewed  bool
+}
+
+type agyBucketObservation struct {
+	key       string
+	exhausted bool
+	until     time.Time
+	fallback  bool
+}
+
+type agySignInCheckResult struct {
+	problem        agyProblem
+	confirmedAuth  bool
+	buckets        []agyBucketObservation
+	creditsEnabled bool
+	pausedUntil    time.Time
+	pauseFallback  bool
+}
+
+// agySignInCheck asks agy for the account's quota, which needs the sign-in and
+// no model call. buckets holds every Gemini bucket with a non-nil
+// remaining_fraction; creditsEnabled is true when useG1Credits allows
+// spillover into paid credits.
+func agySignInCheck(ctx context.Context, agy, proxy string) agySignInCheckResult {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	version, ok := agyVersion(ctx, agy)
 	if !ok || !versionAtLeast(version, agyUsageSince) {
-		return agyProblem{}
+		return agySignInCheckResult{}
 	}
 	command := withoutTerminal(exec.CommandContext(ctx, agy, "usage", "--output-format", "json"))
 	command.Env = reviewProxyEnv(reviewEnv(beewire.AgentReviewAgy, os.Environ()), proxy)
@@ -99,21 +166,237 @@ func agySignIn(ctx context.Context, agy, proxy string) agyProblem {
 	var stderr strings.Builder
 	command.Stderr = &limitedWriter{w: &stderr, left: 1024}
 	out, err := command.Output()
-	var answer struct {
-		Status string `json:"status"`
-		Error  string `json:"error"`
-	}
+	var answer agyUsageAnswer
 	if json.Unmarshal(lastJSONLine(out), &answer) == nil && answer.Status != "" {
 		if answer.Status == "SUCCESS" {
-			return agyProblem{}
+			now := time.Now()
+			home, _ := os.UserHomeDir()
+			pausedUntil, pauseFallback := agyUsageQuotaPauseState(answer, home, now)
+			return agySignInCheckResult{
+				buckets:        agyUsageBucketObservations(answer, now),
+				creditsEnabled: agyUsesAICredits(home),
+				pausedUntil:    pausedUntil,
+				pauseFallback:  pauseFallback,
+			}
 		}
-		return agyNotSignedIn(answer.Error)
+		return agySignInCheckResult{
+			problem:       agyNotSignedIn(answer.Error),
+			confirmedAuth: agyIsAuthFailure(answer.Error),
+		}
 	}
 	detail := strings.TrimSpace(stderr.String())
 	if detail == "" && err != nil {
 		detail = err.Error()
 	}
-	return agyProblem{Why: "agy could not check its sign-in: " + detail, Fix: agySignInFix}
+	if agyIsAuthFailure(detail) {
+		return agySignInCheckResult{problem: agyNotSignedIn(detail), confirmedAuth: true}
+	}
+	return agySignInCheckResult{problem: agyProblem{Why: "agy could not check its sign-in: " + detail, Fix: agySignInFix}}
+}
+
+// agyIsAuthFailure reports whether an `agy usage` error explicitly indicates
+// missing or invalid authentication rather than a transient service error.
+func agyIsAuthFailure(detail string) bool {
+	lower := strings.ToLower(detail)
+	for _, marker := range []string{
+		"authentication failed",
+		"not logged in",
+		"not signed in",
+		"sign in required",
+		"please sign in",
+		"login required",
+		"invalid credentials",
+		"invalid_grant",
+		"unauthenticated",
+		"unauthorized",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func agyBucketKey(bucket agyUsageBucket) string {
+	if id := strings.ToLower(strings.TrimSpace(bucket.ID)); id != "" {
+		return id
+	}
+	if win := strings.ToLower(strings.TrimSpace(bucket.Window)); win != "" {
+		return "gemini-" + win
+	}
+	return "gemini"
+}
+
+func agyUsageBucketObservations(answer agyUsageAnswer, now time.Time) []agyBucketObservation {
+	if answer.Command == nil {
+		return nil
+	}
+	var out []agyBucketObservation
+	for _, group := range answer.Command.Data.Groups {
+		groupGemini := strings.Contains(strings.ToLower(group.Name), "gemini")
+		for _, bucket := range group.Buckets {
+			id := strings.ToLower(bucket.ID)
+			isGemini := strings.HasPrefix(id, "gemini-") || (id == "" && groupGemini)
+			if !isGemini || bucket.RemainingFraction == nil {
+				continue
+			}
+			obs := agyBucketObservation{
+				key:       agyBucketKey(bucket),
+				exhausted: *bucket.RemainingFraction <= 0,
+			}
+			if obs.exhausted {
+				parsed, err := time.Parse(time.RFC3339, bucket.ResetTime)
+				if err == nil && parsed.After(now) {
+					obs.until = parsed.UTC()
+				} else {
+					obs.until = now.Add(agyQuotaFallbackPause)
+					obs.fallback = true
+				}
+			}
+			out = append(out, obs)
+		}
+	}
+	return out
+}
+
+// agyUsageQuotaPause returns the latest future reset time among exhausted
+// Gemini quota buckets in `agy usage --output-format json`. Third-party
+// (Claude/GPT) buckets are ignored because agy only runs Gemini reviews.
+// Accounts with useG1Credits enabled in settings.json can spill over into
+// paid AI credits, so they are not pre-emptively paused here.
+func agyUsageQuotaPause(answer agyUsageAnswer, home string, now time.Time) time.Time {
+	until, _ := agyUsageQuotaPauseState(answer, home, now)
+	return until
+}
+
+// agyUsageQuotaPauseState is agyUsageQuotaPause plus whether the returned
+// deadline was synthesized from agyQuotaFallbackPause instead of an explicit
+// future reset_time from `agy usage`.
+func agyUsageQuotaPauseState(answer agyUsageAnswer, home string, now time.Time) (time.Time, bool) {
+	if answer.Command == nil || agyUsesAICredits(home) {
+		return time.Time{}, false
+	}
+	var until time.Time
+	exhaustedWithoutReset := false
+	for _, obs := range agyUsageBucketObservations(answer, now) {
+		if !obs.exhausted {
+			continue
+		}
+		if obs.fallback {
+			exhaustedWithoutReset = true
+			continue
+		}
+		if obs.until.After(until) {
+			until = obs.until
+		}
+	}
+	if fallback := now.Add(agyQuotaFallbackPause); exhaustedWithoutReset && fallback.After(until) {
+		return fallback, true
+	}
+	return until, false
+}
+
+func agyUsesAICredits(home string) bool {
+	if home == "" {
+		return false
+	}
+	var settings struct {
+		UseG1Credits bool `json:"useG1Credits"`
+	}
+	return readJSONFile(filepath.Join(home, ".gemini", "antigravity-cli", "settings.json"), &settings) && settings.UseG1Credits
+}
+
+// agyQuotaReset reports whether an agy review error indicates that the
+// account's quota is reached, and when Bee should pause agy tasks until.
+func agyQuotaReset(text string, now time.Time) (time.Time, bool) {
+	lower := strings.ToLower(text)
+	matched := false
+	for _, marker := range []string{"quota reached", "quota exceeded", "usage limit", "rate limit", "resource_exhausted", "5-hour limit", "weekly limit"} {
+		if strings.Contains(lower, marker) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return time.Time{}, false
+	}
+	if d, ok := parseAgyResetDuration(lower); ok {
+		return now.Add(d), true
+	}
+	return now.Add(agyQuotaFallbackPause), true
+}
+
+// parseAgyResetDuration parses durations such as "Resets in 1h58m52s.",
+// "Resets in 2d3h4m5s." or "refresh in 1 hour, 53 minutes." from agy output.
+func parseAgyResetDuration(lower string) (time.Duration, bool) {
+	rest := ""
+	for _, marker := range []string{"resets in ", "refresh in "} {
+		if _, after, found := strings.Cut(lower, marker); found {
+			rest = after
+			break
+		}
+	}
+	if rest == "" {
+		return 0, false
+	}
+	const maxReset = 30 * 24 * time.Hour
+	var total time.Duration
+	found := false
+	i := 0
+	for i < len(rest) {
+		for i < len(rest) && (rest[i] == ' ' || rest[i] == '\t' || rest[i] == ',') {
+			i++
+		}
+		if strings.HasPrefix(rest[i:], "and ") {
+			i += 4
+			continue
+		}
+		startNum := i
+		for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+			i++
+		}
+		if i == startNum {
+			break
+		}
+		n, err := strconv.Atoi(rest[startNum:i])
+		if err != nil {
+			break
+		}
+		for i < len(rest) && rest[i] == ' ' {
+			i++
+		}
+		startUnit := i
+		for i < len(rest) && rest[i] >= 'a' && rest[i] <= 'z' {
+			i++
+		}
+		if i == startUnit {
+			break
+		}
+		var unit time.Duration
+		switch rest[startUnit:i] {
+		case "d", "day", "days":
+			unit = 24 * time.Hour
+		case "h", "hr", "hrs", "hour", "hours":
+			unit = time.Hour
+		case "m", "min", "mins", "minute", "minutes":
+			unit = time.Minute
+		case "s", "sec", "secs", "second", "seconds":
+			unit = time.Second
+		default:
+			i = startNum
+			goto done
+		}
+		part := time.Duration(n) * unit
+		if n < 0 || part/unit != time.Duration(n) || total+part > maxReset {
+			total = maxReset
+			found = true
+			goto done
+		}
+		total += part
+		found = true
+	}
+done:
+	return total, found && total > 0
 }
 
 // agySandbox starts agy in print mode with the review's settings and no
@@ -252,42 +535,79 @@ func lastJSONLine(out []byte) []byte {
 	return lines[len(lines)-1]
 }
 
-// refreshAgy checks agy when it is due: before the first claim, and every
-// agyRecheckInterval while it is not ready. While something else keeps agy's
-// tasks away (reviewBlocked), a third-party setting above all, agy is not run
-// for a check whose answer would change nothing, as bee review status and
-// bee doctor do not run it (reviewReadinessOf). The check stays due.
+// refreshAgy checks agy when it is due: before the first claim, every
+// agyRecheckInterval while it is not ready, and every agyRecheckInterval while
+// a proactive usage pause is active so enabling AI credits revokes the pause.
+// While something else keeps agy's tasks away (reviewBlocked), a third-party
+// setting above all, agy is not run for a check whose answer would change
+// nothing, as bee review status and bee doctor do not run it
+// (reviewReadinessOf). The check stays due.
 func (w *reviewWorker) refreshAgy(ctx context.Context) {
 	agy := w.cli(beewire.AgentReviewAgy)
 	if agy == "" || w.reviewBlocked(beewire.AgentReviewAgy) != "" {
 		return
 	}
+	now := time.Now()
 	w.mu.Lock()
-	due := w.agyChecked.IsZero() || w.agyUnready.Why != "" && time.Since(w.agyChecked) >= agyRecheckInterval
+	_, hasProactivePause, fallbackExpired := w.agyUsagePauseSummaryLocked(now)
+	proactivelyPaused := !w.agyChecked.IsZero() && w.agyUnready.Why == "" && hasProactivePause
+	due := w.agyChecked.IsZero() ||
+		(w.agyUnready.Why != "" && now.Sub(w.agyChecked) >= agyRecheckInterval) ||
+		(proactivelyPaused && (fallbackExpired || now.Sub(w.agyChecked) >= agyRecheckInterval))
 	was := w.agyUnready
 	w.mu.Unlock()
 	if !due {
 		return
 	}
-	var problem agyProblem
+	if proactivelyPaused && w.checkAgy == nil {
+		res := agySignInCheck(ctx, agy, w.proxy)
+		if ctx.Err() != nil {
+			return
+		}
+		checkedAt := time.Now()
+		if res.problem.Why != "" {
+			if res.confirmedAuth {
+				w.agyBroke(res.problem)
+				return
+			}
+			w.mu.Lock()
+			w.agyChecked = checkedAt
+			w.mu.Unlock()
+			w.applyAgyUsageObservation(nil, false, checkedAt)
+			return
+		}
+		w.mu.Lock()
+		w.agyChecked = checkedAt
+		w.mu.Unlock()
+		w.applyAgyUsageObservation(res.buckets, res.creditsEnabled, checkedAt)
+		return
+	}
+	var res agySignInCheckResult
 	if w.checkAgy != nil {
-		problem = w.checkAgy(ctx)
+		res.problem = w.checkAgy(ctx)
 	} else {
-		problem = agyReadiness(ctx, agy, w.proxy)
+		res = agySignInCheck(ctx, agy, w.proxy)
+		if res.problem.Why == "" {
+			res.problem = agySandbox(ctx, agy, w.proxy)
+		}
 	}
 	if ctx.Err() != nil {
 		return
 	}
+	checkedAt := time.Now()
+	if res.problem.Why == "" {
+		w.applyAgyUsageObservation(res.buckets, res.creditsEnabled, checkedAt)
+	}
 	w.mu.Lock()
-	w.agyUnready, w.agyChecked = problem, time.Now()
-	if problem.Why == "" && was.Why != "" {
+	w.agyUnready, w.agyChecked = res.problem, checkedAt
+	if res.problem.Why == "" && was.Why != "" {
 		delete(w.blockedNoted, beewire.AgentReviewAgy)
 	}
 	w.mu.Unlock()
-	if problem.Why == "" && was.Why != "" {
+	if res.problem.Why == "" && was.Why != "" {
 		slog.Info("review tasks taken again for an executor", "module", "review", "executor", beewire.AgentReviewAgy)
 	}
-	if problem != was {
+	if res.problem != was {
 		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "executors"}})
 	}
 }

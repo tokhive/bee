@@ -358,3 +358,434 @@ func TestParseAgyVersion(t *testing.T) {
 		t.Fatal("parsed a version from no version")
 	}
 }
+
+func TestAgyFileAuthEnv(t *testing.T) {
+	home := t.TempDir()
+	agyDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(agyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	base := []string{"USER=ubuntu", "HOME=" + home, "PATH=/usr/bin"}
+
+	// No token file on disk: leave the environment untouched.
+	if got := agyFileAuthEnv(base, "linux"); slices.Contains(got, "SSH_CONNECTION=1") {
+		t.Fatalf("added SSH_CONNECTION without a token file: %v", got)
+	}
+	// An empty token file does not trigger it either.
+	touch(t, filepath.Join(agyDir, "antigravity-oauth-token-unified"))
+	if got := agyFileAuthEnv(base, "linux"); slices.Contains(got, "SSH_CONNECTION=1") {
+		t.Fatalf("added SSH_CONNECTION for an empty token file: %v", got)
+	}
+
+	// Non-empty unified token file on headless Linux sets SSH_CONNECTION=1.
+	if err := os.WriteFile(filepath.Join(agyDir, "antigravity-oauth-token-unified"), []byte("token-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := agyFileAuthEnv(base, "linux"); !slices.Contains(got, "SSH_CONNECTION=1") {
+		t.Fatalf("missing SSH_CONNECTION=1 on headless linux: %v", got)
+	}
+	// Replaces an empty SSH_CONNECTION= rather than keeping a duplicate.
+	withEmpty := append(slices.Clone(base), "SSH_CONNECTION=")
+	got := agyFileAuthEnv(withEmpty, "linux")
+	if slices.Contains(got, "SSH_CONNECTION=") || !slices.Contains(got, "SSH_CONNECTION=1") {
+		t.Fatalf("did not replace empty SSH_CONNECTION: %v", got)
+	}
+	// Non-Linux platforms are untouched.
+	if got := agyFileAuthEnv(base, "darwin"); slices.Contains(got, "SSH_CONNECTION=1") {
+		t.Fatalf("added SSH_CONNECTION on darwin: %v", got)
+	}
+	// Existing SSH or desktop session variables are untouched.
+	for _, keep := range []string{"SSH_CONNECTION=10.0.0.1 1234 10.0.0.2 22", "SSH_CLIENT=10.0.0.1 1234 22", "SSH_TTY=/dev/pts/0", "DISPLAY=:0", "WAYLAND_DISPLAY=wayland-0"} {
+		env := append(slices.Clone(base), keep)
+		if got := agyFileAuthEnv(env, "linux"); slices.Contains(got, "SSH_CONNECTION=1") {
+			t.Fatalf("added SSH_CONNECTION when %s was set: %v", keep, got)
+		}
+	}
+}
+
+func TestAgyQuotaResetParsing(t *testing.T) {
+	now := time.Date(2026, 12, 23, 6, 1, 9, 0, time.UTC)
+	cases := []struct {
+		text    string
+		wantOK  bool
+		wantDur time.Duration
+	}{
+		{
+			text:    "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h58m52s.",
+			wantOK:  true,
+			wantDur: time.Hour + 58*time.Minute + 52*time.Second,
+		},
+		{
+			text:    "Individual quota reached. Resets in 2d3h4m5s.",
+			wantOK:  true,
+			wantDur: 2*24*time.Hour + 3*time.Hour + 4*time.Minute + 5*time.Second,
+		},
+		{
+			text:    "You have hit your 5-hour limit, it will refresh in 1 hour, 53 minutes.",
+			wantOK:  true,
+			wantDur: time.Hour + 53*time.Minute,
+		},
+		{
+			text:    "Individual quota reached.",
+			wantOK:  true,
+			wantDur: agyQuotaFallbackPause,
+		},
+		{
+			text:   "authentication failed or timed out",
+			wantOK: false,
+		},
+		{
+			text:   "internal server error",
+			wantOK: false,
+		},
+	}
+	for _, tc := range cases {
+		until, ok := agyQuotaReset(tc.text, now)
+		if ok != tc.wantOK {
+			t.Fatalf("%q: ok=%v, want %v", tc.text, ok, tc.wantOK)
+		}
+		if ok && until.Sub(now) != tc.wantDur {
+			t.Fatalf("%q: duration=%v, want %v", tc.text, until.Sub(now), tc.wantDur)
+		}
+	}
+}
+
+func TestAgyUsageQuotaPause(t *testing.T) {
+	now := time.Date(2026, 12, 23, 6, 5, 0, 0, time.UTC)
+	parse := func(raw string) agyUsageAnswer {
+		t.Helper()
+		var answer agyUsageAnswer
+		if err := json.Unmarshal([]byte(raw), &answer); err != nil {
+			t.Fatal(err)
+		}
+		return answer
+	}
+	home := t.TempDir()
+
+	// Exhausted gemini-5h pauses until its reset_time.
+	exhausted := parse(`{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","remaining_fraction":0.48,"reset_time":"2026-12-29T02:14:09Z"},{"id":"gemini-5h","remaining_fraction":0,"reset_time":"2026-12-23T08:00:01Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-5h","remaining_fraction":1}]}]}}}`)
+	want := time.Date(2026, 12, 23, 8, 0, 1, 0, time.UTC)
+	if got := agyUsageQuotaPause(exhausted, home, now); !got.Equal(want) {
+		t.Fatalf("exhausted gemini-5h = %v, want %v", got, want)
+	}
+
+	// Exhausted third-party bucket does not pause agy (which runs Gemini only).
+	thirdPartyOnly := parse(`{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","remaining_fraction":0.5,"reset_time":"2026-12-23T08:00:01Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-5h","remaining_fraction":0,"reset_time":"2026-12-23T09:00:00Z"}]}]}}}`)
+	if got := agyUsageQuotaPause(thirdPartyOnly, home, now); !got.IsZero() {
+		t.Fatalf("3p exhaustion paused agy: %v", got)
+	}
+
+	// Both gemini-5h and gemini-weekly exhausted: wait for the later reset.
+	both := parse(`{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","remaining_fraction":0,"reset_time":"2026-12-29T02:14:09Z"},{"id":"gemini-5h","remaining_fraction":0,"reset_time":"2026-12-23T08:00:01Z"}]}]}}}`)
+	wantWeekly := time.Date(2026, 12, 29, 2, 14, 9, 0, time.UTC)
+	if got := agyUsageQuotaPause(both, home, now); !got.Equal(wantWeekly) {
+		t.Fatalf("both exhausted = %v, want %v", got, wantWeekly)
+	}
+
+	// useG1Credits enabled skips pre-emptive pausing from `agy usage`.
+	agyDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(agyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agyDir, "settings.json"), []byte(`{"useG1Credits":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := agyUsageQuotaPause(exhausted, home, now); !got.IsZero() {
+		t.Fatalf("useG1Credits enabled still paused agy: %v", got)
+	}
+}
+
+// A review that hits agy's quota pauses only agy until the reported reset
+// time; claude keeps taking tasks, and agy resumes once the window resets.
+func TestAgyReviewQuotaErrorPausesOnlyAgy(t *testing.T) {
+	cleanAgyEnvironment(t)
+	agy, dir := fakeAgyCLI(t)
+	failed := `{"event":"result","result":{"conversation_id":"` + fakeAgyConversation + `","status":"ERROR","error":"Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h58m52s.","num_turns":0}}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "review"), []byte(failed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w := &reviewWorker{agy: agy, claude: "/opt/claude-is-never-run"}
+	result := reviewAgy(t, w)
+	if result.Outcome != beewire.AgentReviewFailed || !strings.Contains(result.Error, "Individual quota reached") {
+		t.Fatalf("result: %+v", result)
+	}
+	if executors := w.executors(); !slices.Equal(executors, []string{beewire.AgentReviewClaude}) {
+		t.Fatalf("executors while agy paused = %v, want [claude]", executors)
+	}
+	if why := w.agyLimitedReason(); !strings.Contains(why, "usage limit until") {
+		t.Fatalf("agyLimitedReason = %q", why)
+	}
+	snap := w.snapshot()
+	if snap.PausedUntil != nil {
+		t.Fatalf("claude top-level PausedUntil set by agy pause: %v", snap.PausedUntil)
+	}
+	var agySnap *controlReviewExecutor
+	for i := range snap.Executors {
+		if snap.Executors[i].Executor == beewire.AgentReviewAgy {
+			agySnap = &snap.Executors[i]
+		}
+	}
+	if agySnap == nil || agySnap.PausedUntil == nil || time.Until(*agySnap.PausedUntil) < time.Hour+50*time.Minute {
+		t.Fatalf("agy snapshot PausedUntil = %+v", agySnap)
+	}
+	if agySnap.State != reviewExecutorNotReady || !strings.Contains(agySnap.Reason, "usage limit until") {
+		t.Fatalf("paused agy snapshot state/reason = %+v", agySnap)
+	}
+	w.mu.Lock()
+	w.agyPausedUntil = time.Now().Add(-time.Second)
+	w.mu.Unlock()
+	if executors := w.executors(); !slices.Equal(executors, []string{beewire.AgentReviewAgy, beewire.AgentReviewClaude}) {
+		t.Fatalf("executors after reset = %v", executors)
+	}
+}
+
+// refreshAgy reads an exhausted Gemini bucket from `agy usage` and pauses
+// agy until reset_time before claiming any review tasks.
+func TestRefreshAgyPausesWhenUsageReportsExhaustedGeminiQuota(t *testing.T) {
+	cleanAgyEnvironment(t)
+	dir := t.TempDir()
+	agy := filepath.Join(dir, "agy")
+	resetAt := time.Now().UTC().Add(90 * time.Minute).Truncate(time.Second)
+	usageJSON := `{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","remaining_fraction":0,"reset_time":"` + resetAt.Format(time.RFC3339) + `"}]}]}}}`
+	body := `#!/bin/sh
+case "$1" in
+--version) echo 1.6.3; exit 0;;
+usage) echo '` + usageJSON + `'; exit 0;;
+conversations) exit 0;;
+esac
+cat > /dev/null
+echo '{"event":"init","conversation_id":"` + fakeAgyConversation + `"}'
+exit 0
+`
+	if err := os.WriteFile(agy, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w := &reviewWorker{agy: agy, claude: "/opt/claude-is-never-run"}
+	w.refreshAgy(context.Background())
+	if executors := w.executors(); !slices.Equal(executors, []string{beewire.AgentReviewClaude}) {
+		t.Fatalf("executors while agy usage exhausted = %v, want [claude]", executors)
+	}
+	if why := w.agyLimitedReason(); !strings.Contains(why, resetAt.Format(time.RFC3339)) {
+		t.Fatalf("agyLimitedReason = %q, want reset at %s", why, resetAt.Format(time.RFC3339))
+	}
+
+	// Enabling AI credits revokes the proactive usage pause on the next due refresh.
+	home := filepath.Join(dir, "home")
+	settingsDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(settingsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(settingsDir, "settings.json"), []byte(`{"useG1Credits":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	w.mu.Lock()
+	w.agyChecked = time.Now().Add(-agyRecheckInterval - time.Second)
+	w.mu.Unlock()
+	w.refreshAgy(context.Background())
+	if why := w.agyLimitedReason(); why != "" {
+		t.Fatalf("proactive usage pause was not cleared after useG1Credits enabled: %q", why)
+	}
+	if executors := w.executors(); !slices.Equal(executors, []string{beewire.AgentReviewAgy, beewire.AgentReviewClaude}) {
+		t.Fatalf("executors after clearing proactive pause = %v", executors)
+	}
+}
+
+func TestRefreshAgyFallbackExpirySignOutAndNullFraction(t *testing.T) {
+	cleanAgyEnvironment(t)
+	dir := t.TempDir()
+	modeFile := filepath.Join(dir, "mode")
+	agy := filepath.Join(dir, "agy")
+	script := `#!/bin/sh
+case "$1" in
+--version) echo 1.6.3; exit 0;;
+usage)
+  mode=$(cat "` + modeFile + `")
+  case "$mode" in
+  exhausted-no-reset)
+    echo '{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","remaining_fraction":0,"reset_time":""}]}]}}}'
+    ;;
+  partial-recovery)
+    echo '{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","remaining_fraction":0.8,"reset_time":"2099-01-01T00:00:00Z"},{"id":"gemini-weekly","reset_time":"2099-01-02T00:00:00Z"}]}]}}}'
+    ;;
+  empty-success)
+    echo '{"status":"SUCCESS","response":"ok"}'
+    ;;
+  signed-out)
+    echo '{"status":"ERROR","error":"You are not logged into Antigravity."}'
+    ;;
+  esac
+  exit 0
+  ;;
+conversations) exit 0;;
+esac
+cat > /dev/null
+echo '{"event":"init","conversation_id":"` + fakeAgyConversation + `"}'
+exit 0
+`
+	if err := os.WriteFile(agy, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(modeFile, []byte("exhausted-no-reset"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Exhausted bucket with missing reset_time sets a fallback pause that remains ineligible
+	// even after its deadline until refreshAgy rechecks usage.
+	w := &reviewWorker{agy: agy, claude: "/opt/claude-is-never-run"}
+	w.refreshAgy(context.Background())
+	if why := w.agyLimitedReason(); why == "" {
+		t.Fatal("expected fallback pause after exhausted bucket without reset_time")
+	}
+	w.mu.Lock()
+	w.agyUsagePauses["gemini-5h"] = agyBucketPause{until: time.Now().Add(-time.Second), fallback: true}
+	w.agyChecked = time.Now()
+	w.mu.Unlock()
+	if executors := w.executors(); slices.Contains(executors, beewire.AgentReviewAgy) {
+		t.Fatalf("agy offered across expired fallback before recheck: %v", executors)
+	}
+	w.refreshAgy(context.Background())
+	if why := w.agyLimitedReason(); !strings.Contains(why, "usage limit until") {
+		t.Fatalf("expired fallback pause was not extended while quota remained exhausted: %q", why)
+	}
+
+	// Partial recovery (5h positive, weekly null) does NOT clear an unexpired weekly pause.
+	if err := os.WriteFile(modeFile, []byte("partial-recovery"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	weeklyReset := time.Now().Add(24 * time.Hour).Truncate(time.Second)
+	w.mu.Lock()
+	w.agyUsagePauses = map[string]agyBucketPause{
+		"gemini-5h":     {until: time.Now().Add(time.Hour)},
+		"gemini-weekly": {until: weeklyReset},
+	}
+	w.agyChecked = time.Now().Add(-agyRecheckInterval - time.Second)
+	w.mu.Unlock()
+	w.refreshAgy(context.Background())
+	if why := w.agyLimitedReason(); !strings.Contains(why, weeklyReset.UTC().Format(time.RFC3339)) {
+		t.Fatalf("partial recovery cleared weekly pause: %q", why)
+	}
+
+	// Bounded per-bucket fallback renewals: even when another healthy bucket is reported,
+	// an unobserved expired fallback renews once then releases for runtime probe.
+	if err := os.WriteFile(modeFile, []byte("partial-recovery"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.mu.Lock()
+	w.agyUsagePauses = map[string]agyBucketPause{"gemini-weekly": {until: time.Now().Add(-time.Second), fallback: true}}
+	w.agyChecked = time.Now()
+	w.mu.Unlock()
+	w.refreshAgy(context.Background())
+	if why := w.agyLimitedReason(); !strings.Contains(why, "usage limit until") {
+		t.Fatalf("first unobserved fallback recheck should renew once, got %q", why)
+	}
+	w.mu.Lock()
+	p := w.agyUsagePauses["gemini-weekly"]
+	p.until = time.Now().Add(-time.Second)
+	w.agyUsagePauses["gemini-weekly"] = p
+	w.agyChecked = time.Now()
+	w.mu.Unlock()
+	w.refreshAgy(context.Background())
+	if why := w.agyLimitedReason(); why != "" {
+		t.Fatalf("second unobserved fallback recheck should release for runtime probe, got %q", why)
+	}
+
+	// Confirmed sign-out during proactive pause marks agy unready via agyBroke.
+	if err := os.WriteFile(modeFile, []byte("signed-out"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.mu.Lock()
+	w.agyUsagePauses = map[string]agyBucketPause{"gemini-5h": {until: time.Now().Add(time.Hour)}}
+	w.agyChecked = time.Now().Add(-agyRecheckInterval - time.Second)
+	w.mu.Unlock()
+	w.refreshAgy(context.Background())
+	if why := w.agyNotReady(); !strings.Contains(why, "You are not logged into Antigravity") {
+		t.Fatalf("sign-out during proactive pause did not mark agy unready: %q", why)
+	}
+}
+
+func TestReviewReadinessLiveReadyWorkerKeepsExplicitQuotaDistinctFromFallback(t *testing.T) {
+	cleanAgyEnvironment(t)
+	dir, err := os.MkdirTemp("", "bee-rdy-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	modeFile := filepath.Join(dir, "mode")
+	agy := filepath.Join(dir, "agy")
+	explicitReset := time.Now().UTC().Add(45 * time.Minute).Truncate(time.Second)
+	script := `#!/bin/sh
+case "$1" in
+--version) echo 1.6.3; exit 0;;
+usage)
+  mode=$(cat "` + modeFile + `")
+  case "$mode" in
+  explicit)
+    echo '{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","remaining_fraction":0,"reset_time":"` + explicitReset.Format(time.RFC3339) + `"}]}]}}}'
+    ;;
+  fallback)
+    echo '{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","remaining_fraction":0,"reset_time":""}]}]}}}'
+    ;;
+  esac
+  exit 0
+  ;;
+conversations) exit 0;;
+esac
+cat > /dev/null
+echo '{"event":"init","conversation_id":"` + fakeAgyConversation + `"}'
+exit 0
+`
+	if err := os.WriteFile(agy, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BEE_AGY_BIN", agy)
+	t.Setenv("BEE_CLAUDE_BIN", filepath.Join(dir, "missing-claude"))
+
+	cfgPath := filepath.Join(dir, "bee.json")
+	ln, err := listenControl(controlSocketPath(cfgPath))
+	if err != nil {
+		t.Fatalf("listenControl: %v", err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(controlReview{
+			Executors: []controlReviewExecutor{{Executor: beewire.AgentReviewAgy, State: reviewExecutorReady}},
+		})
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	findAgy := func(list []reviewReadiness) reviewReadiness {
+		t.Helper()
+		for _, r := range list {
+			if r.Executor == beewire.AgentReviewAgy {
+				return r
+			}
+		}
+		t.Fatalf("agy readiness missing: %+v", list)
+		return reviewReadiness{}
+	}
+
+	// Explicit reset time from local `agy usage` is surfaced as a local quota warning
+	// rather than being erased or claiming the live worker is already paused.
+	if err := os.WriteFile(modeFile, []byte("explicit"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := findAgy(reviewReadinessOf(context.Background(), "", cfgPath))
+	if !got.PausedUntil.IsZero() {
+		t.Fatalf("live ready worker should not report PausedUntil: %v", got.PausedUntil)
+	}
+	if !got.QuotaExhaustedUntil.Equal(explicitReset) {
+		t.Fatalf("QuotaExhaustedUntil = %v, want %v", got.QuotaExhaustedUntil, explicitReset)
+	}
+
+	// Synthetic fallback deadline is suppressed while the live worker is ready.
+	if err := os.WriteFile(modeFile, []byte("fallback"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got = findAgy(reviewReadinessOf(context.Background(), "", cfgPath))
+	if !got.PausedUntil.IsZero() || !got.QuotaExhaustedUntil.IsZero() {
+		t.Fatalf("synthetic fallback should be suppressed when live worker is ready: %+v", got)
+	}
+}

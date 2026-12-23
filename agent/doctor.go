@@ -171,7 +171,7 @@ func diagnose(ctx context.Context, configPath, egressPath string) doctorReport {
 		checkPlatform(ctx, &report, state, platform, egress != nil)
 	}
 
-	checkReview(ctx, &report)
+	checkReview(ctx, configPath, &report)
 
 	report.OK = true
 	for _, c := range report.Checks {
@@ -426,8 +426,8 @@ func printReport(out io.Writer, report doctorReport) {
 // checkReview reports whether this machine can take Agent mode PR review
 // tasks with each CLI. Review tasks are optional, so a refusal is a warning,
 // not a failure.
-func checkReview(ctx context.Context, report *doctorReport) {
-	for _, r := range reviewReadinessOf(ctx, "") {
+func checkReview(ctx context.Context, configPath string, report *doctorReport) {
+	for _, r := range reviewReadinessOf(ctx, "", configPath) {
 		name := "review (" + r.Executor + ")"
 		switch {
 		case !r.Installed:
@@ -435,6 +435,12 @@ func checkReview(ctx context.Context, report *doctorReport) {
 			report.add(check{Name: name, Status: "warn", Detail: "review tasks refused: " + r.Blocked, Fix: "remove the third-party setting; a third-party API cannot vouch for the model a review uses"})
 		case r.NotReady.Why != "":
 			report.add(check{Name: name, Status: "warn", Detail: "review tasks not taken: " + r.NotReady.Why, Fix: r.NotReady.Fix})
+		case time.Now().Before(r.PausedUntil):
+			report.add(check{Name: name, Status: "warn", Detail: "review tasks paused until " + r.PausedUntil.UTC().Format(time.RFC3339) + " (near or at usage limit)"})
+		case r.PendingRecheck:
+			report.add(check{Name: name, Status: "warn", Detail: "review tasks paused (waiting for a usage recheck before resuming)"})
+		case time.Now().Before(r.QuotaExhaustedUntil):
+			report.add(check{Name: name, Status: "warn", Detail: "local usage reports quota exhausted until " + r.QuotaExhaustedUntil.UTC().Format(time.RFC3339) + " (worker has not paused yet)"})
 		case len(r.Warnings) > 0:
 			report.add(check{Name: name, Status: "pass", Detail: "ready; reviews ignore " + strings.Join(r.Warnings, "; ") + " and check that claude answers from Anthropic"})
 		default:

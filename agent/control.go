@@ -279,6 +279,10 @@ type controlServer struct {
 	statsCache *statsCache
 	// keepalive is how often an idle event stream sends a comment.
 	keepalive time.Duration
+	// reviewSwitchMu serializes PUT /v1/review requests from before the Hive
+	// call through local worker application so concurrent toggles cannot apply
+	// out of order.
+	reviewSwitchMu sync.Mutex
 }
 
 type controlOverview struct {

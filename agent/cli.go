@@ -245,6 +245,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		ctx = withRunStatus(ctx, status)
 		if egress != nil {
 			egress.review = newReviewWorker(ctx, reviewProxyOf(egress), status)
+			egress.review.setClaudeCooldown(cooldownStoreIn(egress.stateDir))
 		}
 		runCtx, stopDrain := withDrainControlFor(ctx, status, egress, drainBudget)
 		defer stopDrain()

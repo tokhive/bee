@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +39,11 @@ var agyRecheckInterval = 5 * time.Minute
 // agyQuotaFallbackPause is how long Bee holds agy back after a quota error
 // that does not say when the window resets.
 var agyQuotaFallbackPause = 5 * time.Minute
+
+// agyQuotaRefreshInterval is how often Bee re-reads `agy usage` while agy is
+// ready, so Hive sees fresh quota windows and catches quota exhaustion from
+// outside Bee. Tests shorten it.
+var agyQuotaRefreshInterval = 5 * time.Minute
 
 // agyUsageSince is the first agy release with `agy usage`, which Bee reads the
 // sign-in from. With an older agy the sign-in is not checked ahead; a review
@@ -82,37 +89,94 @@ func agyNoSandbox(reason string) agyProblem {
 // agyReadiness checks that agy is signed in, then that its terminal sandbox
 // runs. agy reaches Google through proxy when it is set (reviewProxyEnv).
 func agyReadiness(ctx context.Context, agy, proxy string) agyProblem {
-	problem, _ := agyCheck(ctx, agy, proxy)
-	return problem
+	return agyCheck(ctx, agy, proxy).problem
+}
+
+// agySignInResult is the outcome of `agy usage --output-format json`.
+// confirmed is true when agy returned a decodable SUCCESS or explicit
+// authentication failure; timeouts, undecodable output, and transient backend
+// errors leave confirmed false so periodic quota probes do not revoke a ready
+// executor on a transient error. buckets holds every Gemini bucket with a
+// non-nil remaining_fraction so partial responses never clear another bucket's
+// active pause.
+type agySignInResult struct {
+	problem           agyProblem
+	confirmed         bool
+	confirmedAuthLoss bool
+	buckets           []agyBucketObservation
+	creditsEnabled    bool
+	pausedUntil       time.Time
+	pauseFallback     bool
+	windows           []beewire.QuotaWindow
 }
 
 // agyCheck checks that agy is signed in and its terminal sandbox runs, and
-// also returns when agy's Gemini quota resets if `agy usage` reports an
-// exhausted Gemini bucket and AI credit overages are not enabled.
-func agyCheck(ctx context.Context, agy, proxy string) (agyProblem, time.Time) {
-	problem, until, _ := agyCheckState(ctx, agy, proxy)
-	return problem, until
+// also returns when agy's Gemini quota resets (if exhausted and AI credits are
+// not enabled), whether that deadline was synthesized as a fallback, plus the
+// observed Gemini quota windows and per-bucket states.
+func agyCheck(ctx context.Context, agy, proxy string) agySignInResult {
+	res := agySignIn(ctx, agy, proxy)
+	if res.problem.Why != "" {
+		return agySignInResult{
+			problem:           res.problem,
+			confirmed:         res.confirmed,
+			confirmedAuthLoss: res.confirmedAuthLoss,
+		}
+	}
+	res.problem = agySandbox(ctx, agy, proxy)
+	return res
 }
 
-// agyCheckState is agyCheck plus whether the returned pause deadline was
-// synthesized from agyQuotaFallbackPause because `agy usage` did not provide a
-// future reset_time.
-func agyCheckState(ctx context.Context, agy, proxy string) (agyProblem, time.Time, bool) {
-	res := agySignInCheck(ctx, agy, proxy)
-	if res.problem.Why != "" {
-		return res.problem, time.Time{}, false
-	}
-	return agySandbox(ctx, agy, proxy), res.pausedUntil, res.pauseFallback
+type agyUsageEnvelope struct {
+	Status  string          `json:"status"`
+	Error   string          `json:"error"`
+	Command json.RawMessage `json:"command"`
+}
+
+type agyUsageCommand struct {
+	Data struct {
+		Groups []agyUsageGroup `json:"groups"`
+	} `json:"data"`
 }
 
 type agyUsageAnswer struct {
-	Status  string `json:"status"`
-	Error   string `json:"error"`
-	Command *struct {
+	Status  string           `json:"status"`
+	Error   string           `json:"error"`
+	Command *agyUsageCommand `json:"command"`
+}
+
+// decodeAgyUsageCommand decodes `agy usage`'s optional command payload
+// defensively: an unexpected field type in one bucket skips only that bucket
+// instead of invalidating sign-in recognition or sibling Gemini buckets.
+func decodeAgyUsageCommand(raw json.RawMessage) *agyUsageCommand {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil
+	}
+	var shape struct {
 		Data struct {
-			Groups []agyUsageGroup `json:"groups"`
+			Groups []struct {
+				Name    string            `json:"name"`
+				Buckets []json.RawMessage `json:"buckets"`
+			} `json:"groups"`
 		} `json:"data"`
-	} `json:"command"`
+	}
+	if json.Unmarshal(raw, &shape) != nil {
+		return nil
+	}
+	cmd := &agyUsageCommand{}
+	for _, g := range shape.Data.Groups {
+		group := agyUsageGroup{Name: g.Name}
+		for _, rawBucket := range g.Buckets {
+			var b agyUsageBucket
+			if json.Unmarshal(rawBucket, &b) != nil {
+				continue
+			}
+			group.Buckets = append(group.Buckets, b)
+		}
+		cmd.Data.Groups = append(cmd.Data.Groups, group)
+	}
+	return cmd
 }
 
 type agyUsageGroup struct {
@@ -134,31 +198,36 @@ type agyBucketPause struct {
 }
 
 type agyBucketObservation struct {
-	key       string
-	exhausted bool
-	until     time.Time
-	fallback  bool
+	key             string
+	windowKey       quotaWindowKey
+	hasWindowKey    bool
+	exhausted       bool
+	until           time.Time
+	fallback        bool
+	hasFutureReset  bool
+	explicitExpired bool
 }
 
-type agySignInCheckResult struct {
-	problem        agyProblem
-	confirmedAuth  bool
-	buckets        []agyBucketObservation
-	creditsEnabled bool
-	pausedUntil    time.Time
-	pauseFallback  bool
+func agyObsRank(obs agyBucketObservation) int {
+	switch {
+	case obs.hasFutureReset:
+		return 2
+	case !obs.explicitExpired:
+		return 1
+	default:
+		return 0
+	}
 }
 
-// agySignInCheck asks agy for the account's quota, which needs the sign-in and
-// no model call. buckets holds every Gemini bucket with a non-nil
-// remaining_fraction; creditsEnabled is true when useG1Credits allows
-// spillover into paid credits.
-func agySignInCheck(ctx context.Context, agy, proxy string) agySignInCheckResult {
+// agySignIn asks agy for the account's quota, which needs the sign-in and
+// no model call. When the sign-in succeeds, it also reports per-bucket Gemini
+// quota observations and the Gemini quota windows for status reporting.
+func agySignIn(ctx context.Context, agy, proxy string) agySignInResult {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	version, ok := agyVersion(ctx, agy)
 	if !ok || !versionAtLeast(version, agyUsageSince) {
-		return agySignInCheckResult{}
+		return agySignInResult{}
 	}
 	command := withoutTerminal(exec.CommandContext(ctx, agy, "usage", "--output-format", "json"))
 	command.Env = reviewProxyEnv(reviewEnv(beewire.AgentReviewAgy, os.Environ()), proxy)
@@ -166,22 +235,31 @@ func agySignInCheck(ctx context.Context, agy, proxy string) agySignInCheckResult
 	var stderr strings.Builder
 	command.Stderr = &limitedWriter{w: &stderr, left: 1024}
 	out, err := command.Output()
-	var answer agyUsageAnswer
-	if json.Unmarshal(lastJSONLine(out), &answer) == nil && answer.Status != "" {
-		if answer.Status == "SUCCESS" {
+	var env agyUsageEnvelope
+	if json.Unmarshal(lastJSONLine(out), &env) == nil && env.Status != "" {
+		if env.Status == "SUCCESS" {
 			now := time.Now()
 			home, _ := os.UserHomeDir()
+			answer := agyUsageAnswer{
+				Status:  env.Status,
+				Error:   env.Error,
+				Command: decodeAgyUsageCommand(env.Command),
+			}
 			pausedUntil, pauseFallback := agyUsageQuotaPauseState(answer, home, now)
-			return agySignInCheckResult{
+			return agySignInResult{
+				confirmed:      true,
 				buckets:        agyUsageBucketObservations(answer, now),
 				creditsEnabled: agyUsesAICredits(home),
 				pausedUntil:    pausedUntil,
 				pauseFallback:  pauseFallback,
+				windows:        agyUsageQuotaWindows(answer, now),
 			}
 		}
-		return agySignInCheckResult{
-			problem:       agyNotSignedIn(answer.Error),
-			confirmedAuth: agyIsAuthFailure(answer.Error),
+		authFailure := agyIsAuthFailure(env.Error)
+		return agySignInResult{
+			problem:           agyNotSignedIn(env.Error),
+			confirmed:         authFailure,
+			confirmedAuthLoss: authFailure,
 		}
 	}
 	detail := strings.TrimSpace(stderr.String())
@@ -189,9 +267,9 @@ func agySignInCheck(ctx context.Context, agy, proxy string) agySignInCheckResult
 		detail = err.Error()
 	}
 	if agyIsAuthFailure(detail) {
-		return agySignInCheckResult{problem: agyNotSignedIn(detail), confirmedAuth: true}
+		return agySignInResult{problem: agyNotSignedIn(detail), confirmed: true, confirmedAuthLoss: true}
 	}
-	return agySignInCheckResult{problem: agyProblem{Why: "agy could not check its sign-in: " + detail, Fix: agySignInFix}}
+	return agySignInResult{problem: agyProblem{Why: "agy could not check its sign-in: " + detail, Fix: agySignInFix}}
 }
 
 // agyIsAuthFailure reports whether an `agy usage` error explicitly indicates
@@ -218,6 +296,16 @@ func agyIsAuthFailure(detail string) bool {
 }
 
 func agyBucketKey(bucket agyUsageBucket) string {
+	if winKey, ok := agyBucketWindowKey(bucket); ok {
+		dur := "weekly"
+		if winKey.seconds == 5*3600 {
+			dur = "5h"
+		}
+		if winKey.scope != "" {
+			return "gemini-" + winKey.scope + "-" + dur
+		}
+		return "gemini-" + dur
+	}
 	if id := strings.ToLower(strings.TrimSpace(bucket.ID)); id != "" {
 		return id
 	}
@@ -227,10 +315,25 @@ func agyBucketKey(bucket agyUsageBucket) string {
 	return "gemini"
 }
 
+func agyBucketWindowKey(bucket agyUsageBucket) (quotaWindowKey, bool) {
+	id := strings.ToLower(strings.TrimSpace(bucket.ID))
+	var seconds int
+	switch {
+	case strings.EqualFold(bucket.Window, "5h") || strings.HasSuffix(id, "-5h"):
+		seconds = 5 * 3600
+	case strings.EqualFold(bucket.Window, "weekly") || strings.HasSuffix(id, "-weekly"):
+		seconds = 7 * 24 * 3600
+	default:
+		return quotaWindowKey{}, false
+	}
+	return quotaWindowKey{seconds: seconds, scope: agyBucketScope(id)}, true
+}
+
 func agyUsageBucketObservations(answer agyUsageAnswer, now time.Time) []agyBucketObservation {
 	if answer.Command == nil {
 		return nil
 	}
+	indexByKey := map[string]int{}
 	var out []agyBucketObservation
 	for _, group := range answer.Command.Data.Groups {
 		groupGemini := strings.Contains(strings.ToLower(group.Name), "gemini")
@@ -240,23 +343,168 @@ func agyUsageBucketObservations(answer agyUsageAnswer, now time.Time) []agyBucke
 			if !isGemini || bucket.RemainingFraction == nil {
 				continue
 			}
+			parsed, parseErr := time.Parse(time.RFC3339, bucket.ResetTime)
+			hasFutureReset := parseErr == nil && parsed.After(now)
+			winKey, hasWinKey := agyBucketWindowKey(bucket)
 			obs := agyBucketObservation{
-				key:       agyBucketKey(bucket),
-				exhausted: *bucket.RemainingFraction <= 0,
+				key:             agyBucketKey(bucket),
+				windowKey:       winKey,
+				hasWindowKey:    hasWinKey,
+				exhausted:       *bucket.RemainingFraction <= 0,
+				hasFutureReset:  hasFutureReset,
+				explicitExpired: parseErr == nil && !parsed.After(now),
 			}
 			if obs.exhausted {
-				parsed, err := time.Parse(time.RFC3339, bucket.ResetTime)
-				if err == nil && parsed.After(now) {
+				if hasFutureReset {
 					obs.until = parsed.UTC()
 				} else {
 					obs.until = now.Add(agyQuotaFallbackPause)
 					obs.fallback = true
 				}
 			}
-			out = append(out, obs)
+			idx, exists := indexByKey[obs.key]
+			if !exists {
+				indexByKey[obs.key] = len(out)
+				out = append(out, obs)
+				continue
+			}
+			prev := out[idx]
+			prevRank, obsRank := agyObsRank(prev), agyObsRank(obs)
+			switch {
+			case obsRank > prevRank:
+				// Prefer valid future-reset observations over fallback/missing-reset
+				// or explicitly expired duplicates so pause state matches reported windows.
+				out[idx] = obs
+			case obsRank < prevRank:
+				// Keep the higher-ranked observation.
+			case !prev.exhausted && obs.exhausted:
+				out[idx] = obs
+			case prev.exhausted && !obs.exhausted:
+				// Exhaustion takes precedence over availability for equal-rank duplicates.
+			case prev.exhausted && obs.exhausted && obs.until.After(prev.until):
+				out[idx] = obs
+			}
 		}
 	}
 	return out
+}
+
+// agyBucketScope extracts the model-specific qualifier from a Gemini bucket ID
+// (e.g. "gemini-flash-5h" -> "flash") while leaving canonical general buckets
+// ("gemini-5h", "gemini-weekly") unscoped so distinct buckets of the same
+// duration do not overwrite each other.
+func agyBucketScope(id string) string {
+	id = strings.ToLower(strings.TrimSpace(id))
+	if !strings.HasPrefix(id, "gemini-") {
+		return ""
+	}
+	rest := strings.TrimPrefix(id, "gemini-")
+	for _, suffix := range []string{"-5h", "-weekly"} {
+		if strings.HasSuffix(rest, suffix) {
+			rest = strings.TrimSuffix(rest, suffix)
+			break
+		}
+	}
+	rest = strings.Trim(rest, "-")
+	if rest == "" || rest == "5h" || rest == "weekly" {
+		return ""
+	}
+	if len(rest) > 64 {
+		rest = rest[:64]
+	}
+	return rest
+}
+
+type agyWindowCandidate struct {
+	win       beewire.QuotaWindow
+	remaining *float64
+}
+
+func moreLimitingAgyWindow(candidate, existing agyWindowCandidate) bool {
+	switch {
+	case candidate.remaining != nil && existing.remaining == nil:
+		return true
+	case candidate.remaining == nil && existing.remaining != nil:
+		return false
+	case candidate.remaining != nil && existing.remaining != nil && *candidate.remaining != *existing.remaining:
+		return *candidate.remaining < *existing.remaining
+	default:
+		return candidate.win.ResetAt.After(existing.win.ResetAt)
+	}
+}
+
+// agyUsageQuotaWindows extracts the Gemini 5-hour and weekly quota windows
+// from `agy usage --output-format json` in beewire's standard QuotaWindow
+// format so Hive can display them alongside supply account quotas. Windows
+// without a valid future RFC3339 reset_time are omitted before deduplication
+// so an expired rollover bucket cannot shadow a fresh bucket with the same
+// key. Model-specific Gemini buckets retain a distinct Scope, and duplicate
+// (Seconds, Scope) entries compare raw remaining fractions before rounding so
+// an exhausted bucket always wins over a near-zero non-exhausted one.
+func agyUsageQuotaWindows(answer agyUsageAnswer, now time.Time) []beewire.QuotaWindow {
+	if answer.Command == nil {
+		return nil
+	}
+	byKey := map[quotaWindowKey]agyWindowCandidate{}
+	for _, group := range answer.Command.Data.Groups {
+		groupGemini := strings.Contains(strings.ToLower(group.Name), "gemini")
+		for _, bucket := range group.Buckets {
+			id := strings.ToLower(bucket.ID)
+			isGemini := strings.HasPrefix(id, "gemini-") || (id == "" && groupGemini)
+			if !isGemini {
+				continue
+			}
+			var seconds int
+			switch {
+			case strings.EqualFold(bucket.Window, "5h") || strings.HasSuffix(id, "-5h"):
+				seconds = 5 * 3600
+			case strings.EqualFold(bucket.Window, "weekly") || strings.HasSuffix(id, "-weekly"):
+				seconds = 7 * 24 * 3600
+			default:
+				continue
+			}
+			if bucket.ResetTime == "" {
+				continue
+			}
+			parsed, err := time.Parse(time.RFC3339, bucket.ResetTime)
+			if err != nil || !parsed.After(now) {
+				continue
+			}
+			var usedPtr *int
+			var remPtr *float64
+			if bucket.RemainingFraction != nil {
+				rem := max(0.0, *bucket.RemainingFraction)
+				remPtr = &rem
+				used := int(math.Round((1 - *bucket.RemainingFraction) * 100))
+				used = max(0, min(100, used))
+				usedPtr = &used
+			}
+			cand := agyWindowCandidate{
+				win: beewire.QuotaWindow{
+					Scope:       agyBucketScope(id),
+					Seconds:     seconds,
+					UsedPercent: usedPtr,
+					ResetAt:     parsed.UTC(),
+				},
+				remaining: remPtr,
+			}
+			key := quotaWindowKeyOf(cand.win)
+			if prev, exists := byKey[key]; !exists || moreLimitingAgyWindow(cand, prev) {
+				byKey[key] = cand
+			}
+		}
+	}
+	windows := make([]beewire.QuotaWindow, 0, len(byKey))
+	for _, cand := range byKey {
+		windows = append(windows, cand.win)
+	}
+	slices.SortFunc(windows, func(a, b beewire.QuotaWindow) int {
+		if a.Seconds != b.Seconds {
+			return a.Seconds - b.Seconds
+		}
+		return strings.Compare(a.Scope, b.Scope)
+	})
+	return windows
 }
 
 // agyUsageQuotaPause returns the latest future reset time among exhausted
@@ -535,13 +783,10 @@ func lastJSONLine(out []byte) []byte {
 	return lines[len(lines)-1]
 }
 
-// refreshAgy checks agy when it is due: before the first claim, every
-// agyRecheckInterval while it is not ready, and every agyRecheckInterval while
-// a proactive usage pause is active so enabling AI credits revokes the pause.
-// While something else keeps agy's tasks away (reviewBlocked), a third-party
-// setting above all, agy is not run for a check whose answer would change
-// nothing, as bee review status and bee doctor do not run it
-// (reviewReadinessOf). The check stays due.
+// refreshAgy checks agy when it is due: before the first claim, and every
+// agyRecheckInterval while it is not ready. Periodic quota refreshes and
+// proactive-pause rechecks run asynchronously in runTelemetry
+// (refreshAgyQuota) so they never block claims or overlap with refreshAgy.
 func (w *reviewWorker) refreshAgy(ctx context.Context) {
 	agy := w.cli(beewire.AgentReviewAgy)
 	if agy == "" || w.reviewBlocked(beewire.AgentReviewAgy) != "" {
@@ -549,66 +794,131 @@ func (w *reviewWorker) refreshAgy(ctx context.Context) {
 	}
 	now := time.Now()
 	w.mu.Lock()
-	_, hasProactivePause, fallbackExpired := w.agyUsagePauseSummaryLocked(now)
-	proactivelyPaused := !w.agyChecked.IsZero() && w.agyUnready.Why == "" && hasProactivePause
-	due := w.agyChecked.IsZero() ||
-		(w.agyUnready.Why != "" && now.Sub(w.agyChecked) >= agyRecheckInterval) ||
-		(proactivelyPaused && (fallbackExpired || now.Sub(w.agyChecked) >= agyRecheckInterval))
+	due := w.agyChecked.IsZero() || (w.agyUnready.Why != "" && now.Sub(w.agyChecked) >= agyRecheckInterval)
 	was := w.agyUnready
+	gen := w.agyGen
 	w.mu.Unlock()
 	if !due {
 		return
 	}
-	if proactivelyPaused && w.checkAgy == nil {
-		res := agySignInCheck(ctx, agy, w.proxy)
-		if ctx.Err() != nil {
-			return
-		}
-		checkedAt := time.Now()
-		if res.problem.Why != "" {
-			if res.confirmedAuth {
-				w.agyBroke(res.problem)
-				return
-			}
-			w.mu.Lock()
-			w.agyChecked = checkedAt
-			w.mu.Unlock()
-			w.applyAgyUsageObservation(nil, false, checkedAt)
-			return
-		}
-		w.mu.Lock()
-		w.agyChecked = checkedAt
-		w.mu.Unlock()
-		w.applyAgyUsageObservation(res.buckets, res.creditsEnabled, checkedAt)
-		return
-	}
-	var res agySignInCheckResult
+	var res agySignInResult
 	if w.checkAgy != nil {
 		res.problem = w.checkAgy(ctx)
 	} else {
-		res = agySignInCheck(ctx, agy, w.proxy)
-		if res.problem.Why == "" {
-			res.problem = agySandbox(ctx, agy, w.proxy)
-		}
+		res = agyCheck(ctx, agy, w.proxy)
 	}
 	if ctx.Err() != nil {
 		return
 	}
 	checkedAt := time.Now()
-	if res.problem.Why == "" {
-		w.applyAgyUsageObservation(res.buckets, res.creditsEnabled, checkedAt)
-	}
 	w.mu.Lock()
+	if w.agyGen != gen {
+		w.mu.Unlock()
+		return
+	}
 	w.agyUnready, w.agyChecked = res.problem, checkedAt
+	w.agyGen++
+	pauseChanged := false
+	if res.problem.Why == "" {
+		w.agyQuotaChecked = checkedAt
+		if res.confirmed || len(res.windows) > 0 {
+			w.mergeAgyWindowsLocked(res.windows, res.buckets, checkedAt)
+		}
+		if res.confirmed {
+			pauseChanged = w.applyAgyUsageObservationLocked(res.buckets, res.creditsEnabled, checkedAt)
+		}
+	} else if res.confirmedAuthLoss {
+		w.agyExecGen++
+		pauseChanged = w.clearAgyQuotaStateLocked()
+	}
 	if res.problem.Why == "" && was.Why != "" {
 		delete(w.blockedNoted, beewire.AgentReviewAgy)
 	}
 	w.mu.Unlock()
+	if pauseChanged {
+		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
+		w.wakeTelemetry()
+	}
 	if res.problem.Why == "" && was.Why != "" {
 		slog.Info("review tasks taken again for an executor", "module", "review", "executor", beewire.AgentReviewAgy)
 	}
 	if res.problem != was {
 		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "executors"}})
+		w.wakeTelemetry()
+	}
+}
+
+// refreshAgyQuota re-reads `agy usage` periodically in the telemetry worker
+// while agy is ready, keeping its reported quota windows current and updating
+// per-bucket proactive pauses (including expired fallback pauses). Inconclusive
+// probes retain readiness and bound fallback renewals so a real review can
+// eventually probe runtime quota. A generation counter prevents a stale probe
+// from overwriting a newer executable or readiness check. It skips the sandbox
+// probe.
+func (w *reviewWorker) refreshAgyQuota(ctx context.Context) {
+	agy := w.cli(beewire.AgentReviewAgy)
+	if agy == "" || w.reviewBlocked(beewire.AgentReviewAgy) != "" || w.checkAgy != nil {
+		return
+	}
+	now := time.Now()
+	w.mu.Lock()
+	_, _, fallbackExpired := w.agyUsagePauseSummaryLocked(now)
+	due := !w.agyChecked.IsZero() && w.agyUnready.Why == "" &&
+		(fallbackExpired || now.Sub(w.agyQuotaChecked) >= agyQuotaRefreshInterval)
+	gen := w.agyGen
+	w.mu.Unlock()
+	if !due {
+		return
+	}
+	res := agySignIn(ctx, agy, w.proxy)
+	if ctx.Err() != nil {
+		return
+	}
+	checkedAt := time.Now()
+	w.mu.Lock()
+	if w.agyGen != gen || w.agyUnready.Why != "" {
+		w.mu.Unlock()
+		return
+	}
+	w.agyQuotaChecked = checkedAt
+	if res.problem.Why != "" {
+		if res.confirmedAuthLoss {
+			w.agyUnready, w.agyChecked = res.problem, checkedAt
+			w.agyGen++
+			w.agyExecGen++
+			pauseChanged := w.clearAgyQuotaStateLocked()
+			w.mu.Unlock()
+			if pauseChanged {
+				w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
+			}
+			w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "executors"}})
+			w.wakeTelemetry()
+			return
+		}
+		pauseChanged := w.applyAgyUsageObservationLocked(nil, false, checkedAt)
+		w.mu.Unlock()
+		slog.Debug("agy usage probe inconclusive; keeping executor ready", "module", "review", "reason", res.problem.Why)
+		if pauseChanged {
+			w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
+			w.wakeTelemetry()
+		}
+		return
+	}
+	if !res.confirmed {
+		pauseChanged := w.applyAgyUsageObservationLocked(nil, false, checkedAt)
+		w.mu.Unlock()
+		if pauseChanged {
+			w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
+			w.wakeTelemetry()
+		}
+		return
+	}
+	w.mergeAgyWindowsLocked(res.windows, res.buckets, checkedAt)
+	pauseChanged := w.applyAgyUsageObservationLocked(res.buckets, res.creditsEnabled, checkedAt)
+	w.mu.Unlock()
+	if pauseChanged {
+		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
+		w.wakeTelemetry()
 	}
 }
 
@@ -620,11 +930,48 @@ func (w *reviewWorker) agyNotReady() string {
 	return w.agyUnready.String()
 }
 
+func (w *reviewWorker) clearAgyQuotaStateLocked() bool {
+	hadPause := !w.agyPausedUntil.IsZero() || len(w.agyUsagePauses) > 0
+	w.agyWindows = nil
+	w.agyUsagePauses = nil
+	w.agyPausedUntil = time.Time{}
+	return hadPause
+}
+
 // agyBroke records that a review showed agy not ready: it is not offered
 // again until a check finds it ready.
 func (w *reviewWorker) agyBroke(problem agyProblem) {
+	w.agyBrokeAuth(problem, false)
+}
+
+// agyBrokeAuth is agyBroke with an explicit confirmedAuthLoss flag: only
+// confirmed authentication loss clears account-specific quota windows and
+// pauses, while inconclusive auth errors and sandbox failures retain them.
+func (w *reviewWorker) agyBrokeAuth(problem agyProblem, confirmedAuthLoss bool) {
+	w.agyBrokeAuthWithGen(problem, confirmedAuthLoss, 0, false)
+}
+
+func (w *reviewWorker) agyBrokeAuthFor(problem agyProblem, confirmedAuthLoss bool, agyGen uint64) {
+	w.agyBrokeAuthWithGen(problem, confirmedAuthLoss, agyGen, true)
+}
+
+func (w *reviewWorker) agyBrokeAuthWithGen(problem agyProblem, confirmedAuthLoss bool, execGen uint64, checkGen bool) {
 	w.mu.Lock()
+	if checkGen && w.agyExecGen != execGen {
+		w.mu.Unlock()
+		return
+	}
 	w.agyUnready, w.agyChecked = problem, time.Now()
+	w.agyGen++
+	pauseChanged := false
+	if confirmedAuthLoss {
+		w.agyExecGen++
+		pauseChanged = w.clearAgyQuotaStateLocked()
+	}
 	w.mu.Unlock()
+	if pauseChanged {
+		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
+	}
 	w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "executors"}})
+	w.wakeTelemetry()
 }

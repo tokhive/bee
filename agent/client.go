@@ -208,6 +208,7 @@ func connect(ctx context.Context, state localState, egress *egressConfig, out io
 	if egress != nil {
 		if egress.review == nil {
 			egress.review = newReviewWorker(ctx, reviewProxyOf(egress), runStatusFrom(ctx))
+			egress.review.setClaudeCooldown(cooldownStoreIn(egress.stateDir))
 		}
 		egress.review.start(ctx, state)
 	}

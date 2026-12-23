@@ -231,11 +231,20 @@ func TestControlReviewRefusesBadInputAndAnUnpairedBee(t *testing.T) {
 
 func TestReviewWorkerClaimsOnlyWhileTheSwitchIsOn(t *testing.T) {
 	var claims atomic.Int32
+	var remoteEnabled atomic.Bool
 	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/bee/agent-review/claim" {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/bee/agent-review":
+			if remoteEnabled.Load() {
+				_, _ = w.Write([]byte(`{"enabled":true}`))
+			} else {
+				_, _ = w.Write([]byte(`{"enabled":false}`))
+			}
+			return
+		case "/api/bee/agent-review/claim":
 			claims.Add(1)
 		}
-		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{}`))
 	}))
 	defer hive.Close()
@@ -256,9 +265,23 @@ func TestReviewWorkerClaimsOnlyWhileTheSwitchIsOn(t *testing.T) {
 	if claims.Load() != 1 {
 		t.Fatal("claimed after the switch went off")
 	}
+	// A stale announcement while locally disabled forces an immediate switch
+	// check and only enables claiming once Hive confirms enabled=true.
 	w.announced()
+	if w.switchOn(context.Background()) {
+		t.Fatal("stale announcement turned claiming on while Hive still reported disabled")
+	}
+	w.claim(context.Background())
+	if claims.Load() != 1 {
+		t.Fatalf("claimed on stale announcement while Hive disabled: %d", claims.Load())
+	}
+	remoteEnabled.Store(true)
+	w.announced()
+	if !w.switchOn(context.Background()) {
+		t.Fatal("announcement did not re-check and confirm enabled=true from Hive")
+	}
 	w.claim(context.Background())
 	if claims.Load() != 2 {
-		t.Fatalf("an announcement did not turn claiming on: %d", claims.Load())
+		t.Fatalf("an announcement did not turn claiming on after Hive confirmation: %d", claims.Load())
 	}
 }

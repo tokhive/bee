@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // controlSocketPath is where a Bee using the device configuration at
@@ -19,6 +20,10 @@ func controlSocketPath(configPath string) string {
 
 func dialControl(ctx context.Context, path string) (net.Conn, error) {
 	return (&net.Dialer{}).DialContext(ctx, "unix", path)
+}
+
+func isControlListenerAbsent(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED)
 }
 
 // listenControl opens the control socket inside a directory only the owner can

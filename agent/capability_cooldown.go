@@ -53,6 +53,13 @@ func (s cooldownStore) read() map[string]entry {
 	return stored
 }
 
+func cooldownEntryKey(platform, fingerprint string) string {
+	if fingerprint == "" {
+		return platform
+	}
+	return platform + "\x00" + fingerprint
+}
+
 // load returns a stored cooldown for this account, or the zero time.
 //
 // The ceiling is beewire's: it rejects a rate_limited report reaching further
@@ -60,7 +67,13 @@ func (s cooldownStore) read() map[string]entry {
 // or a hand-edited value — would otherwise park the account behind reports
 // Hive discards. Clamping keeps a bad file merely unhelpful.
 func (s cooldownStore) load(platform, fingerprint string, now time.Time) time.Time {
-	stored, ok := s.read()[platform]
+	all := s.read()
+	stored, ok := all[cooldownEntryKey(platform, fingerprint)]
+	if !ok {
+		if legacy, lok := all[platform]; lok && legacy.Fingerprint == fingerprint {
+			stored, ok = legacy, true
+		}
+	}
 	if !ok || stored.Fingerprint != fingerprint || !stored.RetryAt.After(now) {
 		return time.Time{}
 	}
@@ -70,19 +83,34 @@ func (s cooldownStore) load(platform, fingerprint string, now time.Time) time.Ti
 	return stored.RetryAt
 }
 
-// save records a cooldown, or forgets one when at is zero.
+// save records a cooldown, or forgets one when at is zero. Entries are keyed
+// by (platform, fingerprint) so distinct accounts on the same platform (for
+// example, supply and headless review on separate stores) never overwrite each
+// other's active Retry-After.
 func (s cooldownStore) save(platform, fingerprint string, at time.Time) {
 	if s.path == "" {
 		return
 	}
 	stored := s.read()
+	key := cooldownEntryKey(platform, fingerprint)
 	if at.IsZero() {
-		if _, ok := stored[platform]; !ok {
+		changed := false
+		if _, ok := stored[key]; ok {
+			delete(stored, key)
+			changed = true
+		}
+		if legacy, ok := stored[platform]; ok && legacy.Fingerprint == fingerprint {
+			delete(stored, platform)
+			changed = true
+		}
+		if !changed {
 			return
 		}
-		delete(stored, platform)
 	} else {
-		stored[platform] = entry{Fingerprint: fingerprint, RetryAt: at}
+		stored[key] = entry{Fingerprint: fingerprint, RetryAt: at}
+		if legacy, ok := stored[platform]; ok && legacy.Fingerprint == fingerprint {
+			delete(stored, platform)
+		}
 	}
 	raw, err := json.Marshal(stored)
 	if err != nil {

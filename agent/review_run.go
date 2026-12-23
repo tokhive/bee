@@ -93,8 +93,8 @@ func (w *reviewWorker) prepareAndRun(ctx context.Context, run *reviewRun, task b
 			return w.runClaude(ctx, run, task, repo, claude)
 		}
 	case beewire.AgentReviewAgy:
-		if agy := w.cli(beewire.AgentReviewAgy); agy != "" {
-			return w.runAgy(ctx, run, task, repo, agy)
+		if agy, agyGen := w.agyExec(); agy != "" {
+			return w.runAgy(ctx, run, task, repo, agy, agyGen)
 		}
 	}
 	return reviewFailure(nil, "this Bee cannot run the "+task.Executor+" executor")
@@ -355,6 +355,7 @@ func (w *reviewWorker) runClaude(ctx context.Context, run *reviewRun, task beewi
 	if err != nil {
 		return reviewFailure(nil, err.Error())
 	}
+	claudeGen := w.captureClaudeLaunchGen(run.ctx)
 	if err := command.Start(); err != nil {
 		return reviewFailure(nil, "could not start claude: "+err.Error())
 	}
@@ -390,8 +391,9 @@ func (w *reviewWorker) runClaude(ctx context.Context, run *reviewRun, task beewi
 				run.halt(beewire.AgentReviewCapReached)
 			}
 		case "rate_limit_event":
+			w.observeClaudeRateLimitFor(event.RateLimit, claudeGen)
 			if info := event.RateLimit; info.pausesClaude() {
-				w.limited(time.Unix(info.ResetsAt, 0))
+				w.limitedFor(time.Unix(info.ResetsAt, 0), claudeGen)
 			}
 		case "result":
 			result := reviewResultEvent{}
@@ -509,9 +511,10 @@ type reviewMessageUsage struct {
 }
 
 type reviewRateLimit struct {
-	Status        string `json:"status"`
-	ResetsAt      int64  `json:"resetsAt"`
-	RateLimitType string `json:"rateLimitType"`
+	Status        string   `json:"status"`
+	ResetsAt      int64    `json:"resetsAt"`
+	RateLimitType string   `json:"rateLimitType"`
+	Utilization   *float64 `json:"utilization,omitempty"`
 }
 
 // pausesClaude reports whether claude stops taking review tasks until

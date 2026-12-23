@@ -116,6 +116,9 @@ type controlReviewExecutor struct {
 	// expired and the worker is withholding claims until a usage recheck runs.
 	PausedUntil    *time.Time `json:"paused_until,omitempty"`
 	PendingRecheck bool       `json:"pending_recheck,omitempty"`
+	// Windows are the executor's latest observed quota windows.
+	Windows    []beewire.QuotaWindow `json:"windows,omitempty"`
+	ObservedAt *time.Time            `json:"observed_at,omitempty"`
 	// Warnings are third-party settings reviews ignore.
 	Warnings []string `json:"warnings,omitempty"`
 }
@@ -143,13 +146,25 @@ func (w *reviewWorker) snapshot() controlReview {
 				e.Warnings = append(e.Warnings, setting.Where)
 			}
 		}
+		blocked := w.reviewBlocked(executor)
 		w.mu.Lock()
 		now := time.Now()
 		if executor == beewire.AgentReviewClaude {
 			e.Version = w.version
-			if now.Before(w.claudePausedUntil) {
-				until := w.claudePausedUntil
-				e.PausedUntil = &until
+			if path == "" || blocked != "" {
+				if !w.claudeNeedsRevalidate || !w.claudeWindowsHidden {
+					w.claudeNeedsRevalidate = true
+					w.claudeWindowsHidden = true
+					w.claudeIdentityChecked = time.Time{}
+					w.claudeCredRetryAt = time.Time{}
+				}
+			} else {
+				if until, _ := w.claudeEffectivePauseLocked(now); now.Before(until) {
+					e.PausedUntil = &until
+				}
+				if !w.claudeWindowsHidden {
+					e.Windows, e.ObservedAt = w.claudeQuotaSnapshotLocked(now)
+				}
 			}
 		} else {
 			e.Version = w.agyRelease
@@ -158,10 +173,11 @@ func (w *reviewWorker) snapshot() controlReview {
 				e.PausedUntil = &until
 			}
 			e.PendingRecheck = pending
+			e.Windows, e.ObservedAt = w.agyQuotaSnapshotLocked(now)
 		}
 		agyUnready, agyChecked := w.agyUnready, w.agyChecked
 		w.mu.Unlock()
-		switch blocked := w.reviewBlocked(executor); {
+		switch {
 		case path == "":
 			e.State = reviewExecutorMissing
 			e.Fix = reviewInstallFix(executor)
@@ -194,8 +210,8 @@ func (w *reviewWorker) snapshot() controlReview {
 		}
 		review.Running = append(review.Running, task)
 	}
-	if time.Now().Before(w.claudePausedUntil) {
-		until := w.claudePausedUntil
+	now := time.Now()
+	if until, _ := w.claudeEffectivePauseLocked(now); now.Before(until) {
 		review.PausedUntil = &until
 	}
 	w.mu.Unlock()
@@ -210,15 +226,46 @@ func reviewInstallFix(executor string) string {
 	return "install Claude Code and sign in with your Claude subscription, or choose where claude is"
 }
 
-// heard records the switch as Hive just answered it.
-func (w *reviewWorker) heard(enabled bool) {
+// heard records the switch as Hive just answered a GET, returning false when
+// a newer PUT, GET, re-pairing, or post-announcement disabled race superseded
+// it meanwhile.
+func (w *reviewWorker) heard(enabled bool, expectedRev, seq, expectedAnnounce uint64, device localState) bool {
 	w.mu.Lock()
+	if w.switchRev != expectedRev || (w.state.Hive != "" && (w.state.Hive != device.Hive || w.state.Credential != device.Credential)) {
+		w.mu.Unlock()
+		return false
+	}
+	if seq < w.switchAppliedSeq {
+		same := enabled == w.enabled
+		w.mu.Unlock()
+		return same
+	}
+	if !enabled && w.switchAnnounceSeq != expectedAnnounce {
+		// An announcement arrived while this GET sampled disabled. Apply the
+		// disabled state, cancel telemetry, and leave switchChecked zero so
+		// the queued wake re-checks Hive before claiming.
+		w.switchAppliedSeq = seq
+		w.enabled = false
+		w.switchChecked = time.Time{}
+		w.cancelTelemetryLocked()
+		w.mu.Unlock()
+		w.wake()
+		return false
+	}
+	w.switchAppliedSeq = seq
 	changed := w.enabled != enabled
 	w.enabled, w.switchChecked = enabled, time.Now()
+	if !enabled {
+		w.cancelTelemetryLocked()
+	}
 	w.mu.Unlock()
 	if changed {
 		w.wake()
+		if enabled {
+			w.wakeTelemetry()
+		}
 	}
+	return true
 }
 
 // review answers GET /v1/review: the switch from Hive and the rest from the
@@ -239,16 +286,21 @@ func (c *controlServer) review(w http.ResponseWriter, r *http.Request) {
 		writeControlJSON(w, http.StatusOK, review)
 		return
 	}
+	var startRev, seq, startAnnounce uint64
+	if worker != nil {
+		startRev, seq, startAnnounce = worker.beginSwitchGet()
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	var current beewire.AgentReviewSwitch
 	if err := callState(ctx, c.client, state, "/api/bee/agent-review", http.MethodGet, nil, &current); err != nil {
 		review.Problem = &controlProblem{Code: "hive_unavailable", Message: err.Error()}
 	} else {
-		review.Enabled = &current.Enabled
-		if worker != nil {
-			worker.heard(current.Enabled)
+		if worker != nil && !worker.heard(current.Enabled, startRev, seq, startAnnounce, state) {
+			writeControlError(w, http.StatusConflict, "review_state_changed", "review switch or device pairing changed while checking Hive; retry")
+			return
 		}
+		review.Enabled = &current.Enabled
 	}
 	writeControlJSON(w, http.StatusOK, review)
 }
@@ -257,7 +309,8 @@ func (c *controlServer) review(w http.ResponseWriter, r *http.Request) {
 // Bee of the account, and this Bee follows it at once.
 func (c *controlServer) setReview(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Enabled *bool `json:"enabled"`
+		Enabled              *bool  `json:"enabled"`
+		ExpectedDeviceDigest string `json:"expected_device_digest,omitempty"`
 	}
 	decoder := json.NewDecoder(io.LimitReader(r.Body, 1024))
 	decoder.DisallowUnknownFields()
@@ -265,8 +318,14 @@ func (c *controlServer) setReview(w http.ResponseWriter, r *http.Request) {
 		writeControlError(w, http.StatusBadRequest, "invalid_request", `body must be {"enabled": true} or {"enabled": false}`)
 		return
 	}
+	c.reviewSwitchMu.Lock()
+	defer c.reviewSwitchMu.Unlock()
 	state, ok := c.paired(w)
 	if !ok {
+		return
+	}
+	if input.ExpectedDeviceDigest != "" && input.ExpectedDeviceDigest != reviewDeviceDigest(state) {
+		writeControlError(w, http.StatusConflict, "device_mismatch", "local Bee is running a different device pairing")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
@@ -278,7 +337,10 @@ func (c *controlServer) setReview(w http.ResponseWriter, r *http.Request) {
 	}
 	review := controlReview{Executors: []controlReviewExecutor{}, Running: []controlReviewTask{}, Concurrency: beewire.AgentReviewConcurrency}
 	if worker := c.reviewWorker(); worker != nil {
-		worker.setEnabled(result.Enabled)
+		if !worker.setEnabledFor(result.Enabled, state) {
+			writeControlError(w, http.StatusConflict, "device_changed", "this Bee's device pairing changed while updating review tasks; refresh and retry")
+			return
+		}
 		review = worker.snapshot()
 	}
 	review.Enabled = &result.Enabled

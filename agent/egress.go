@@ -59,7 +59,8 @@ type egressConfig struct {
 	residential  *residential
 	// review runs Agent mode review tasks. A Bee that serves the control
 	// interface makes it before it serves it; connect makes it otherwise.
-	review *reviewWorker
+	review   *reviewWorker
+	stateDir string
 	// synchronizeOverride replaces the platform workers in connection tests.
 	synchronizeOverride     func(context.Context, localState, string, io.Writer) (<-chan error, func())
 	accountGeneration       int64
@@ -206,6 +207,7 @@ func (cfg *egressConfig) useStateDirectory(directory string) {
 	if cfg == nil || directory == "" {
 		return
 	}
+	cfg.stateDir = directory
 	cooldown := cooldownStoreIn(directory)
 	if cfg.Claude != nil {
 		cfg.Claude.capabilities.cooldown = cooldown
@@ -213,6 +215,9 @@ func (cfg *egressConfig) useStateDirectory(directory string) {
 	if cfg.Antigravity != nil {
 		cfg.Antigravity.directory = directory
 		cfg.Antigravity.capabilities.cooldown = cooldown
+	}
+	if cfg.review != nil {
+		cfg.review.setClaudeCooldown(cooldown)
 	}
 }
 

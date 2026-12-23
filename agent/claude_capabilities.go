@@ -119,11 +119,24 @@ func (s *claudeCapabilitySource) observe(ctx context.Context, credential claudeC
 		s.fingerprint, s.retryAt, s.cached, s.cachedAt = fingerprint, time.Time{}, beewire.Capabilities{}, time.Time{}
 		s.metadataModels, s.metadataPlan, s.metadataAt, s.metadataVersion, s.restored = nil, "", time.Time{}, "", false
 	}
+	if token := credential.secret.Token; token != "" && fingerprint != "" {
+		claudeUsageShared.recordTokenFingerprint(s.cooldown.path, claudeDigest(token), fingerprint)
+	}
+	unlockUsage, err := claudeUsageShared.lockAccount(ctx, s.cooldown.path, fingerprint)
+	if err != nil {
+		return fail(err.Error()), nil
+	}
+	defer unlockUsage()
+	now = wallNow()
+	unknown.ObservedAt = now
 	// A cooldown this account was already serving is adopted once, so a
 	// restart does not hand the endpoint a query it asked not to receive.
 	if !s.restored {
 		s.restored = true
 		s.retryAt = s.cooldown.load("claude", fingerprint, now)
+	}
+	if sharedRetry := claudeUsageShared.cooldownUntil(s.cooldown, fingerprint, now); sharedRetry.After(s.retryAt) {
+		s.retryAt = sharedRetry
 	}
 	limited := func() beewire.Capabilities {
 		result := unknown
@@ -135,9 +148,11 @@ func (s *claudeCapabilitySource) observe(ctx context.Context, credential claudeC
 		return limited(), nil
 	}
 	version := claudeVersion(ctx)
+	now = wallNow()
+	unknown.ObservedAt = now
 	if s.reusable(now) && s.metadataPlan == credential.plan && s.metadataVersion == version {
 		result := s.cached
-		result.Sequence, result.ObservedAt = sequence, now
+		result.Sequence, result.ObservedAt = sequence, s.cachedAt
 		result.Models = append([]string(nil), s.cached.Models...)
 		result.Windows = append([]beewire.QuotaWindow(nil), s.cached.Windows...)
 		if result.ValidFor("claude", now) {
@@ -160,36 +175,46 @@ func (s *claudeCapabilitySource) observe(ctx context.Context, credential claudeC
 		HasMore *bool `json:"has_more"`
 	}
 	var usage map[string]json.RawMessage
-	queries := []struct {
-		path   string
-		target any
-	}{{"/api/oauth/usage", &usage}}
 	metadataFresh := s.metadataAt.IsZero() || s.metadataPlan != credential.plan || s.metadataVersion != version || !now.Before(s.metadataAt.Add(capabilityMetadataTTL))
-	if metadataFresh {
-		queries = append([]struct {
-			path   string
-			target any
-		}{{"/v1/models?limit=1000", &models}}, queries...)
+	runQuery := func(path string, target any) (beewire.Capabilities, error, bool) {
+		retry, err := queryClaudeCapability(ctx, credential, path, target, transport)
+		if err == nil {
+			return beewire.Capabilities{}, nil, true
+		}
+		if retry.After(time.Now()) {
+			s.retryAt = retry
+			claudeUsageShared.recordCooldown(s.cooldown, fingerprint, retry)
+			return limited(), nil, false
+		}
+		if errors.Is(err, errClaudeProfileRejected) {
+			return fail(err.Error()), err, false
+		}
+		var failed *claudeQueryFailure
+		if errors.As(err, &failed) {
+			return fail(failed.detail), nil, false
+		}
+		return fail(err.Error()), nil, false
 	}
-	for _, query := range queries {
-		retry, err := queryClaudeCapability(ctx, credential, query.path, query.target, transport)
-		if err != nil {
-			if retry.After(time.Now()) {
-				s.retryAt = retry
-				s.cooldown.save("claude", fingerprint, retry)
-				return limited(), nil
-			}
-			if errors.Is(err, errClaudeProfileRejected) {
-				return fail(err.Error()), err
-			}
-			var failed *claudeQueryFailure
-			if errors.As(err, &failed) {
-				return fail(failed.detail), nil
-			}
-			return fail(err.Error()), nil
+	if metadataFresh {
+		if res, err, ok := runQuery("/v1/models?limit=1000", &models); !ok {
+			return res, err
 		}
 	}
-	s.cooldown.save("claude", fingerprint, time.Time{})
+	// Check shared usage freshness using a fresh wall-clock reading after
+	// acquiring the account lock, checking the CLI version, and fetching any
+	// required metadata, so a window that reset in the meantime is never
+	// reused as fresh.
+	usageNow := wallNow()
+	reqStart := usageNow
+	sharedWindows, sharedUnrec, sharedObsAt, _, sharedOK := claudeUsageShared.freshObservation(s.cooldown.path, fingerprint, credential.plan, capabilityTTL, usageNow, true)
+	if !sharedOK {
+		reqStart = wallNow()
+		if res, err, ok := runQuery("/api/oauth/usage", &usage); !ok {
+			return res, err
+		}
+		usageNow = wallNow()
+		claudeUsageShared.clearExpiredCooldown(s.cooldown, fingerprint, usageNow)
+	}
 	// Older Claude model responses omit has_more; a short page is complete,
 	// while a full page remains fail-closed because pagination is ambiguous.
 	if metadataFresh {
@@ -214,24 +239,39 @@ func (s *claudeCapabilitySource) observe(ctx context.Context, credential claudeC
 		result.Models = append([]string(nil), s.metadataModels...)
 		result.Plan = s.metadataPlan
 	}
-	windows, unrecognised, reason := parseClaudeQuota(usage, credential.plan, now)
-	if reason != "" {
-		return fail("/api/oauth/usage quota windows not understood: " + reason), nil
+	var windows []beewire.QuotaWindow
+	var unrecognised []string
+	if sharedOK {
+		windows = sharedWindows
+		unrecognised = sharedUnrec
+		result.ObservedAt = sharedObsAt
+	} else {
+		var reason string
+		windows, unrecognised, reason = parseClaudeQuota(usage, credential.plan, usageNow)
+		if reason != "" {
+			return fail("/api/oauth/usage quota windows not understood: " + reason), nil
+		}
+		result.ObservedAt = usageNow
+		claudeUsageShared.recordObservation(s.cooldown.path, fingerprint, credential.plan, windows, unrecognised, reqStart, usageNow)
 	}
 	s.unrecognised = unrecognised
 	result.Windows = windows
 	result.MetadataObservedAt = s.metadataAt
 	if metadataFresh {
-		result.MetadataObservedAt = now
+		result.MetadataObservedAt = usageNow
 	}
-	if !result.ValidFor("claude", time.Now()) {
+	if !result.ValidFor("claude", wallNow()) {
 		return fail("capability snapshot failed validation"), nil
 	}
 	if metadataFresh {
 		s.metadataModels = append([]string(nil), result.Models...)
-		s.metadataPlan, s.metadataAt, s.metadataVersion = credential.plan, now, version
+		s.metadataPlan, s.metadataAt, s.metadataVersion = credential.plan, usageNow, version
 	}
-	s.cached, s.cachedAt = result, now
+	cachedAt := usageNow
+	if sharedOK {
+		cachedAt = sharedObsAt
+	}
+	s.cached, s.cachedAt = result, cachedAt
 	return result, nil
 }
 
@@ -326,6 +366,9 @@ func parseClaudeQuota(usage map[string]json.RawMessage, plan string, now time.Ti
 		}
 		if reset == nil || reset.IsZero() || !modelScoped && !reset.After(now) {
 			return nil, nil, field.name + " has no future reset time"
+		}
+		if reset.After(now.Add(time.Duration(field.seconds)*time.Second + time.Minute)) {
+			return nil, nil, field.name + " reset time exceeds window duration"
 		}
 		used := int(math.Floor(*value.Used))
 		windows = append(windows, beewire.QuotaWindow{Scope: field.scope, Seconds: field.seconds, UsedPercent: &used, ResetAt: *reset})

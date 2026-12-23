@@ -136,9 +136,9 @@ func runDesktop(ctx context.Context, configPath, egressPath string, drainBudget 
 		if egress, err = readEgressKeysLater(egressPath); err != nil {
 			return err
 		}
-		egress.useStateDirectory(filepath.Dir(configPath))
 		notify(console, slog.LevelInfo, "connect", "using egress configuration", "path", egressPath)
 	}
+	egress.useStateDirectory(filepath.Dir(configPath))
 	if err := egress.useDesktopProxy(configPath); err != nil {
 		notify(console, slog.LevelWarn, "connect", "the saved network setting is not used", "error", err.Error())
 	}
@@ -166,6 +166,7 @@ func runDesktop(ctx context.Context, configPath, egressPath string, drainBudget 
 	}
 	ctx = withRunStatus(ctx, status)
 	egress.review = newReviewWorker(ctx, reviewProxyOf(egress), status)
+	egress.review.setClaudeCooldown(cooldownStoreIn(egress.stateDir))
 	runCtx, stopDrain := withDrainControlFor(ctx, status, egress, drainBudget)
 	defer stopDrain()
 	defer serveControl(configPath, egress, status, runner, console)()

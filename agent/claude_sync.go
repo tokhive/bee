@@ -294,7 +294,11 @@ func (source *claudeSource) synchronize(ctx context.Context, state localState, l
 			return err
 		}
 		slog.Debug("claude capability report accepted", "module", "capabilities", "status", snapshot.Status, "models", len(snapshot.Models))
-		source.lastCapabilitySync = wallNow()
+		syncAt := wallNow()
+		if snapshot.Status == "ready" && !snapshot.ObservedAt.IsZero() && snapshot.ObservedAt.Before(syncAt) {
+			syncAt = snapshot.ObservedAt.Round(0)
+		}
+		source.lastCapabilitySync = syncAt
 		source.metadataReportedAt = snapshot.MetadataObservedAt
 		source.metadataGeneration, source.metadataLease = result.Account.Generation, lease
 		source.capabilityRevision = auth.CredentialRevision

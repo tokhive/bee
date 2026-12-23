@@ -67,8 +67,9 @@ type reviewWorker struct {
 	agy     string
 	version string
 	// agyRelease is the release of the agy found, as it says it.
-	agyRelease string
-	wakeup     chan struct{}
+	agyRelease    string
+	wakeup        chan struct{}
+	telemetryWake chan struct{}
 	// execute runs one task; tests replace it.
 	execute func(context.Context, beewire.AgentReviewTask) beewire.AgentReviewResult
 	// find looks a review CLI up (reviewCLI); nil keeps claude and agy as
@@ -86,10 +87,17 @@ type reviewWorker struct {
 	loop    context.Context
 	workers sync.WaitGroup
 	running map[string]*reviewActive
-	// enabled is the Provider's switch as this Bee last heard it, and
-	// switchChecked when it last read it from Hive.
-	enabled       bool
-	switchChecked time.Time
+	// enabled is the Provider's switch as this Bee last heard it,
+	// switchChecked when it last read it from Hive, switchRev a monotonic
+	// revision bumped on PUT/re-pair/announcement, and switchGetSeq /
+	// switchAppliedSeq a shared sequence preventing older GETs from
+	// overwriting newer GETs.
+	enabled           bool
+	switchChecked     time.Time
+	switchRev         uint64
+	switchAnnounceSeq uint64
+	switchGetSeq      uint64
+	switchAppliedSeq  uint64
 	// refused holds the executors a review caught answering from somewhere
 	// other than their vendor, with why, until the Bee restarts.
 	refused      map[string]string
@@ -104,11 +112,51 @@ type reviewWorker struct {
 	agyPausedUntil time.Time
 	agyUsagePauses map[string]agyBucketPause
 	// agyUnready is why agy is not ready for review tasks, as the last check
-	// or review found it, and agyChecked when (refreshAgy).
+	// or review found it, agyChecked when (refreshAgy), and agyGen a monotonic
+	// generation bumped whenever locate replaces agy or refreshAgy completes a
+	// readiness check so a stale telemetry probe cannot overwrite newer state.
 	agyUnready agyProblem
 	agyChecked time.Time
-	// checkAgy checks agy's readiness; tests replace it.
-	checkAgy func(context.Context) agyProblem
+	agyGen     uint64
+	// agyExecGen advances only on agy executable replacement or confirmed auth
+	// loss, so a concurrent sandbox or inconclusive auth failure does not
+	// discard another in-flight review's quota reset.
+	agyExecGen uint64
+	// agyWindows and claudeWindows hold the latest observed quota windows for
+	// each headless review CLI, reported to Hive for administrator visibility.
+	agyWindows            []observedQuotaWindow
+	agyQuotaChecked       time.Time
+	claudeWindows         []observedQuotaWindow
+	claudeWindowRev       uint64
+	claudeAccountKey      string
+	claudeTokenDigest     string
+	claudeAccountGen      uint64
+	claudeIdentityRev      uint64
+	claudeIdentityChecked  time.Time
+	claudeCredRetryAt      time.Time
+	claudeNeedsRevalidate  bool
+	claudeWindowsHidden    bool
+	claudeValidGens        map[uint64]bool
+	claudePrior            *claudePriorState
+	claudePendingHoldUntil time.Time
+	claudePendingHoldGens  map[uint64]bool
+	claudeQuotaChecked     time.Time
+	claudeQuotaRetryAt    time.Time
+	claudeCooldown        cooldownStore
+	// checkAgy and fetchClaudeQuota are replaced by tests.
+	checkAgy         func(context.Context) agyProblem
+	fetchClaudeQuota func(context.Context) ([]beewire.QuotaWindow, time.Time, bool)
+	// statusTarget, statusReportedAt, statusDigest, statusNextAttempt,
+	// statusFailures and telemetryCancel track periodic
+	// PUT /api/bee/agent-review/status updates to Hive, scoped to the active
+	// Hive/device connection.
+	statusTarget      string
+	statusReportedAt  time.Time
+	statusDigest      string
+	statusNextAttempt time.Time
+	statusFailures    int
+	telemetryCancel   context.CancelFunc
+	telemetryToken    uint64
 	// plainClaims is set once Hive refused a claim that named task kinds: a
 	// Hive from before them reads no field it does not know. Claims then
 	// name none, as an older Bee's do, and that Hive hands out reviews only.
@@ -132,7 +180,7 @@ type reviewActive struct {
 func newReviewWorker(ctx context.Context, proxy string, status *runStatus) *reviewWorker {
 	client := httpClient()
 	client.Timeout = 30 * time.Second
-	w := &reviewWorker{client: client, wakeup: make(chan struct{}, 1), running: map[string]*reviewActive{}, find: reviewCLI, proxy: proxy, status: status}
+	w := &reviewWorker{client: client, wakeup: make(chan struct{}, 1), telemetryWake: make(chan struct{}, 1), running: map[string]*reviewActive{}, find: reviewCLI, proxy: proxy, status: status}
 	w.execute = w.review
 	w.locate(ctx)
 	return w
@@ -144,10 +192,24 @@ func newReviewWorker(ctx context.Context, proxy string, status *runStatus) *revi
 func (w *reviewWorker) start(ctx context.Context, state localState) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	newLoop := w.loop == nil || w.loop.Err() != nil
+	deviceChanged := w.state.Hive != state.Hive || w.state.Credential != state.Credential
+	if newLoop || deviceChanged {
+		w.enabled = false
+		w.switchChecked = time.Time{}
+		w.switchRev++
+		w.cancelTelemetryLocked()
+		w.resetStatusCacheLocked()
+	}
 	w.state = state
-	if w.loop == nil || w.loop.Err() != nil {
+	if newLoop {
+		if w.telemetryWake == nil {
+			w.telemetryWake = make(chan struct{}, 1)
+		}
+		telemetryWake := w.telemetryWake
 		w.loop = ctx
 		w.workers.Go(func() { w.run(ctx) })
+		w.workers.Go(func() { w.runTelemetry(ctx, telemetryWake) })
 	}
 }
 
@@ -191,9 +253,21 @@ func (w *reviewWorker) locate(ctx context.Context) {
 	claude, agy := w.find("claude", "BEE_CLAUDE_BIN"), w.find("agy", "BEE_AGY_BIN")
 	w.mu.Lock()
 	claudeChanged, agyChanged := claude != w.claude, agy != w.agy
+	prevClaude := w.claude
 	w.claude, w.agy = claude, agy
+	if claudeChanged {
+		w.claudeNeedsRevalidate = true
+		if claude == "" || prevClaude != "" || len(w.claudeWindows) > 0 {
+			w.claudeWindowsHidden = true
+		}
+		w.claudeIdentityChecked = time.Time{}
+		w.claudeCredRetryAt = time.Time{}
+	}
 	if agyChanged {
 		w.agyUnready, w.agyChecked = agyProblem{}, time.Time{}
+		w.agyGen++
+		w.agyExecGen++
+		w.agyQuotaChecked, w.agyWindows = time.Time{}, nil
 		w.agyUsagePauses = nil
 		delete(w.blockedNoted, beewire.AgentReviewAgy)
 	}
@@ -231,6 +305,7 @@ func (w *reviewWorker) locate(ctx context.Context) {
 			slog.Info("review CLI found", "module", "review", "executor", executor, "path", path)
 		}
 		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "executors"}})
+		w.wakeTelemetry()
 	}
 }
 
@@ -318,6 +393,47 @@ func (w *reviewWorker) wake() {
 	}
 }
 
+// wakeTelemetry nudges the non-blocking telemetry worker to report state or
+// quota changes without delaying task claims.
+func (w *reviewWorker) wakeTelemetry() {
+	w.mu.Lock()
+	ch := w.telemetryWake
+	w.mu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (w *reviewWorker) isEnabled() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.enabled
+}
+
+func (w *reviewWorker) beginSwitchGet() (rev, seq, announceSeq uint64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.switchGetSeq++
+	return w.switchRev, w.switchGetSeq, w.switchAnnounceSeq
+}
+
+func (w *reviewWorker) setClaudeCooldown(store cooldownStore) {
+	w.mu.Lock()
+	w.claudeCooldown = store
+	w.mu.Unlock()
+}
+
+func (w *reviewWorker) cancelTelemetryLocked() {
+	if w.telemetryCancel != nil {
+		w.telemetryCancel()
+		w.telemetryCancel = nil
+	}
+}
+
 // active is how many tasks the worker is running now.
 func (w *reviewWorker) active() int {
 	w.mu.Lock()
@@ -354,10 +470,16 @@ func (w *reviewWorker) admit(task beewire.AgentReviewTask) bool {
 }
 
 // announced is Hive saying a task is waiting. Hive announces only to a
-// Provider whose switch is on.
+// Provider whose switch is on, but announcements travel on a separate control
+// stream without a switch revision; when locally disabled, force an immediate
+// switch re-check and wait for Hive confirmation before claiming or uploading
+// telemetry without discarding an in-flight GET that confirms enabled=true.
 func (w *reviewWorker) announced() {
 	w.mu.Lock()
-	w.enabled = true
+	w.switchAnnounceSeq++
+	if !w.enabled {
+		w.switchChecked = time.Time{}
+	}
 	w.mu.Unlock()
 	w.wake()
 }
@@ -365,40 +487,88 @@ func (w *reviewWorker) announced() {
 // setEnabled records the switch as the control interface just set it in
 // Hive, so it applies now rather than at the next read.
 func (w *reviewWorker) setEnabled(enabled bool) {
+	w.setEnabledWithDevice(enabled, localState{}, false)
+}
+
+// setEnabledFor applies a control-interface switch PUT only if the worker is
+// still paired with the same Hive/device that sent the PUT, returning false
+// when a re-pair superseded it.
+func (w *reviewWorker) setEnabledFor(enabled bool, device localState) bool {
+	return w.setEnabledWithDevice(enabled, device, true)
+}
+
+func (w *reviewWorker) setEnabledWithDevice(enabled bool, device localState, checkDevice bool) bool {
 	w.mu.Lock()
+	if checkDevice && w.state.Hive != "" && (w.state.Hive != device.Hive || w.state.Credential != device.Credential) {
+		w.mu.Unlock()
+		return false
+	}
 	changed := w.enabled != enabled
 	w.enabled, w.switchChecked = enabled, time.Now()
+	w.switchRev++
+	if !enabled {
+		w.cancelTelemetryLocked()
+	}
 	w.mu.Unlock()
 	if changed {
 		slog.Info("review tasks switched", "module", "review", "enabled", enabled)
 	}
 	w.wake()
+	if enabled {
+		w.wakeTelemetry()
+	}
+	return true
 }
 
 // switchOn is the switch as this Bee knows it, read from Hive when it is
-// due. A Bee without any review CLI does not ask.
+// due. Even a Bee without an installed review CLI checks periodically so an
+// enabled Provider's missing executors are reported to Hive.
 func (w *reviewWorker) switchOn(ctx context.Context) bool {
 	w.mu.Lock()
 	due := time.Since(w.switchChecked) >= reviewSwitchCheck
 	enabled := w.enabled
+	device := w.state
+	var startRev, seq, startAnnounce uint64
+	if due && device.Hive != "" && device.Credential != "" {
+		w.switchGetSeq++
+		startRev, seq, startAnnounce = w.switchRev, w.switchGetSeq, w.switchAnnounceSeq
+	}
 	w.mu.Unlock()
-	if !due || !w.installed() {
+	if !due || device.Hive == "" || device.Credential == "" {
 		return enabled
 	}
 	var current beewire.AgentReviewSwitch
-	err := callState(ctx, w.client, w.device(), "/api/bee/agent-review", http.MethodGet, nil, &current)
+	err := callState(ctx, w.client, device, "/api/bee/agent-review", http.MethodGet, nil, &current)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if err == nil {
-		w.enabled = current.Enabled
+	if w.switchRev != startRev || seq < w.switchAppliedSeq || w.state.Hive != device.Hive || w.state.Credential != device.Credential {
+		return w.enabled
 	}
-	w.switchChecked = time.Now()
+	if err == nil {
+		w.switchAppliedSeq = seq
+		w.enabled = current.Enabled
+		if !w.enabled {
+			w.cancelTelemetryLocked()
+			if w.switchAnnounceSeq != startAnnounce {
+				// An announcement arrived while this GET sampled disabled;
+				// leave switchChecked zero so the queued wake re-checks Hive.
+				w.switchChecked = time.Time{}
+				return w.enabled
+			}
+		}
+		w.switchChecked = time.Now()
+		return w.enabled
+	}
+	// Leave switchChecked untouched on transient GET errors so the next poll
+	// retries Hive instead of suppressing checks for the full switch interval.
 	return w.enabled
 }
 
 // run claims whenever Hive announces a task, and polls while the
 // Provider's switch is on. The switch is read from Hive now and then, since
-// it is kept there. The CLIs are looked for again at every poll.
+// it is kept there. The CLIs are looked for again at every poll. Periodic
+// quota refreshes and status reporting run in runTelemetry so slow probes or
+// telemetry HTTP timeouts never block task claims.
 func (w *reviewWorker) run(ctx context.Context) {
 	ticker := time.NewTicker(reviewPoll)
 	defer ticker.Stop()
@@ -406,6 +576,7 @@ func (w *reviewWorker) run(ctx context.Context) {
 		w.locate(ctx)
 		if !w.draining() && w.switchOn(ctx) {
 			w.refreshAgy(ctx)
+			w.wakeTelemetry()
 			w.claim(ctx)
 		}
 		select {
@@ -414,6 +585,57 @@ func (w *reviewWorker) run(ctx context.Context) {
 		case <-w.wakeup:
 		case <-ticker.C:
 		}
+	}
+}
+
+// runTelemetry runs periodic quota probes and Hive status reports in a single
+// non-overlapping worker tied to the connection context. Disabling reviews or
+// re-pairing cancels the active iteration immediately so no stale telemetry is
+// uploaded after the switch is turned off.
+func (w *reviewWorker) runTelemetry(ctx context.Context, wake <-chan struct{}) {
+	ticker := time.NewTicker(reviewPoll)
+	defer ticker.Stop()
+	for {
+		w.runTelemetryOnce(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-wake:
+		case <-ticker.C:
+		}
+	}
+}
+
+func (w *reviewWorker) runTelemetryOnce(ctx context.Context) {
+	if w.draining() || ctx.Err() != nil {
+		return
+	}
+	w.mu.Lock()
+	if !w.enabled || (w.loop != nil && w.loop != ctx) || ctx.Err() != nil {
+		w.mu.Unlock()
+		return
+	}
+	iterCtx, cancel := context.WithCancel(ctx)
+	w.telemetryToken++
+	token := w.telemetryToken
+	w.telemetryCancel = cancel
+	w.mu.Unlock()
+	defer func() {
+		cancel()
+		w.mu.Lock()
+		if w.telemetryToken == token {
+			w.telemetryCancel = nil
+		}
+		w.mu.Unlock()
+	}()
+	if !w.draining() && w.isEnabled() && iterCtx.Err() == nil {
+		w.refreshAgyQuota(iterCtx)
+	}
+	if !w.draining() && w.isEnabled() && iterCtx.Err() == nil {
+		w.refreshClaudeQuota(iterCtx)
+	}
+	if !w.draining() && w.isEnabled() && iterCtx.Err() == nil {
+		w.reportStatus(iterCtx)
 	}
 }
 
@@ -531,7 +753,45 @@ func (w *reviewWorker) progress(ctx context.Context, task beewire.AgentReviewTas
 // agy runs on a separate account and quota, so this Bee goes on taking agy
 // tasks.
 func (w *reviewWorker) limited(until time.Time) {
+	w.limitedWithGen(until, 0, false)
+}
+
+func (w *reviewWorker) limitedFor(until time.Time, accountGen uint64) {
+	w.limitedWithGen(until, accountGen, true)
+}
+
+func (w *reviewWorker) limitedWithGen(until time.Time, accountGen uint64, checkGen bool) {
 	w.mu.Lock()
+	if checkGen && !w.claudeGenActiveLocked(accountGen) {
+		if w.claudePrior != nil && w.claudePrior.matchesGen(accountGen) {
+			now := time.Now()
+			prevEff, _ := w.claudeEffectivePauseLocked(now)
+			if until.After(w.claudePrior.pausedUntil) {
+				w.claudePrior.pausedUntil = until
+			}
+			nextEff, _ := w.claudeEffectivePauseLocked(now)
+			w.mu.Unlock()
+			if nextEff.After(prevEff) {
+				w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
+				w.wakeTelemetry()
+			}
+			return
+		}
+		if w.claudePendingHoldGens[accountGen] {
+			laterHold := until.After(w.claudePendingHoldUntil)
+			if laterHold {
+				w.claudePendingHoldUntil = until
+			}
+			w.mu.Unlock()
+			if laterHold {
+				w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
+				w.wakeTelemetry()
+			}
+			return
+		}
+		w.mu.Unlock()
+		return
+	}
 	later := until.After(w.claudePausedUntil)
 	if later {
 		w.claudePausedUntil = until
@@ -539,26 +799,74 @@ func (w *reviewWorker) limited(until time.Time) {
 	w.mu.Unlock()
 	if later {
 		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
+		w.wakeTelemetry()
 	}
 }
 
+// claudeEffectivePauseLocked returns the active Claude pause deadline (either
+// a confirmed usage pause or a temporary admission hold for an unresolved
+// token rotation after a usage limit) and whether it is a temporary hold.
+func (w *reviewWorker) claudeEffectivePauseLocked(now time.Time) (until time.Time, holding bool) {
+	if now.Before(w.claudePausedUntil) {
+		until = w.claudePausedUntil
+	}
+	if w.claudePrior != nil && now.Before(w.claudePrior.pausedUntil) && w.claudePrior.pausedUntil.After(until) {
+		until = w.claudePrior.pausedUntil
+		holding = !now.Before(w.claudePausedUntil)
+	}
+	if now.Before(w.claudePendingHoldUntil) && w.claudePendingHoldUntil.After(until) {
+		until = w.claudePendingHoldUntil
+		holding = !now.Before(w.claudePausedUntil)
+	}
+	return until, holding
+}
+
 // claudeLimited is why claude is not offered for its usage limit, empty when
-// the limit has not been reached or its window has reset.
+// the limit has not been reached or its window has reset. While an unconfirmed
+// token rotation is awaiting profile resolution after a usage limit, an
+// admission hold prevents reopening claims for the same exhausted account
+// until identity is confirmed as a different account or the limit expires.
 func (w *reviewWorker) claudeLimited() string {
 	w.mu.Lock()
-	until := w.claudePausedUntil
+	now := time.Now()
+	until, holding := w.claudeEffectivePauseLocked(now)
 	w.mu.Unlock()
-	if !time.Now().Before(until) {
+	if !now.Before(until) {
 		return ""
 	}
+	if holding {
+		return "claude is holding claims while confirming account after a usage limit until " + until.UTC().Format(time.RFC3339)
+	}
 	return "claude is near or at its usage limit until " + until.UTC().Format(time.RFC3339)
+}
+
+// agyExec returns the current agy executable path together with the
+// executable/account generation active when it was selected so an in-flight
+// review from a replaced executable or signed-out account cannot overwrite a
+// newer one's state.
+func (w *reviewWorker) agyExec() (string, uint64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.agy, w.agyExecGen
 }
 
 // agyLimited stops offering agy until its quota window resets after a review
 // hits a quota error. It holds back only agy: claude runs on a separate
 // account and quota, so this Bee goes on taking claude tasks.
 func (w *reviewWorker) agyLimited(until time.Time) {
+	w.agyLimitedWithGen(until, 0, false)
+}
+
+func (w *reviewWorker) agyLimitedFor(until time.Time, execGen uint64) {
+	w.agyLimitedWithGen(until, execGen, true)
+}
+
+func (w *reviewWorker) agyLimitedWithGen(until time.Time, execGen uint64, checkGen bool) {
 	w.mu.Lock()
+	if checkGen && w.agyExecGen != execGen {
+		w.mu.Unlock()
+		return
+	}
 	later := until.After(w.agyPausedUntil)
 	if later {
 		w.agyPausedUntil = until
@@ -566,6 +874,7 @@ func (w *reviewWorker) agyLimited(until time.Time) {
 	w.mu.Unlock()
 	if later {
 		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
+		w.wakeTelemetry()
 	}
 }
 
@@ -582,6 +891,7 @@ func (w *reviewWorker) applyAgyUsageObservation(buckets []agyBucketObservation, 
 	w.mu.Unlock()
 	if changed {
 		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
+		w.wakeTelemetry()
 	}
 }
 

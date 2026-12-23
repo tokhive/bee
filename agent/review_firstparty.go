@@ -237,6 +237,12 @@ func (w *reviewWorker) refuse(executor, reason string) {
 		w.refused = map[string]string{}
 	}
 	w.refused[executor] = reason
+	if executor == beewire.AgentReviewClaude {
+		w.claudeNeedsRevalidate = true
+		w.claudeWindowsHidden = true
+		w.claudeIdentityChecked = time.Time{}
+		w.claudeCredRetryAt = time.Time{}
+	}
 	w.mu.Unlock()
 	w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "executors"}})
 }
@@ -253,6 +259,7 @@ type reviewReadiness struct {
 	Installed           bool
 	NotReady            agyProblem
 	PausedUntil         time.Time
+	QuotaExhausted      bool
 	QuotaExhaustedUntil time.Time
 	PendingRecheck      bool
 }
@@ -284,7 +291,8 @@ func reviewReadinessOf(ctx context.Context, proxy, configPath string) []reviewRe
 		}
 		var pauseFallback bool
 		if executor == beewire.AgentReviewAgy && r.Installed && r.Blocked == "" {
-			r.NotReady, r.PausedUntil, pauseFallback = agyCheckState(ctx, r.Path, proxy)
+			check := agyCheck(ctx, r.Path, proxy)
+			r.NotReady, r.PausedUntil, pauseFallback = check.problem, check.pausedUntil, check.pauseFallback
 		}
 		if state, ok := live[executor]; ok {
 			switch {
@@ -295,11 +303,17 @@ func reviewReadinessOf(ctx context.Context, proxy, configPath string) []reviewRe
 				r.PausedUntil = state.pausedUntil
 				r.PendingRecheck = state.pendingRecheck
 			case state.state == reviewExecutorReady:
-				// The running worker has not paused yet. Suppress a freshly
-				// synthesized offline fallback timer, but surface an explicit
-				// reset time as a local quota warning distinct from a live pause.
-				if !pauseFallback && !r.PausedUntil.IsZero() {
-					r.QuotaExhaustedUntil = r.PausedUntil
+				// The running worker has not paused yet. Do not invent a live
+				// pause deadline, but surface any local quota exhaustion
+				// warning (with its reset time when explicit, or unknown when
+				// only a fallback deadline was synthesized).
+				if !r.PausedUntil.IsZero() {
+					if pauseFallback || r.PausedUntil.After(time.Now()) {
+						r.QuotaExhausted = true
+					}
+					if !pauseFallback {
+						r.QuotaExhaustedUntil = r.PausedUntil
+					}
 				}
 				r.PausedUntil = time.Time{}
 				r.PendingRecheck = false

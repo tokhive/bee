@@ -441,6 +441,8 @@ func checkReview(ctx context.Context, configPath string, report *doctorReport) {
 			report.add(check{Name: name, Status: "warn", Detail: "review tasks paused (waiting for a usage recheck before resuming)"})
 		case time.Now().Before(r.QuotaExhaustedUntil):
 			report.add(check{Name: name, Status: "warn", Detail: "local usage reports quota exhausted until " + r.QuotaExhaustedUntil.UTC().Format(time.RFC3339) + " (worker has not paused yet)"})
+		case r.QuotaExhausted:
+			report.add(check{Name: name, Status: "warn", Detail: "local usage reports quota exhausted with unknown reset time (worker has not paused yet)"})
 		case len(r.Warnings) > 0:
 			report.add(check{Name: name, Status: "pass", Detail: "ready; reviews ignore " + strings.Join(r.Warnings, "; ") + " and check that claude answers from Anthropic"})
 		default:

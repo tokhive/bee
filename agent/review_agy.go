@@ -54,7 +54,7 @@ func agyPrompt(task beewire.AgentReviewTask) ([]byte, error) {
 // goes beside the checkout, where a failed review reads whether the
 // terminal sandbox ran. The conversation agy saves holds the pull request's
 // code, so it is deleted once agy has ended.
-func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.AgentReviewTask, repo, agy string) beewire.AgentReviewResult {
+func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.AgentReviewTask, repo, agy string, agyGen uint64) beewire.AgentReviewResult {
 	meter := run.meter
 	input, err := agyPrompt(task)
 	if err != nil {
@@ -125,7 +125,7 @@ func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.
 		message := "agy ended without a result"
 		if reason := agySandboxUnavailable(logFile); reason != "" {
 			problem := agyNoSandbox(reason)
-			w.agyBroke(problem)
+			w.agyBrokeAuthFor(problem, false, agyGen)
 			return reviewFailure(usage, message+": "+problem.Why)
 		}
 		if waitErr != nil {
@@ -144,22 +144,23 @@ func (w *reviewWorker) runAgy(ctx context.Context, run *reviewRun, task beewire.
 	if final.Status != "SUCCESS" || !ok {
 		message := "agy did not finish the review"
 		text := strings.TrimSpace(final.Error)
+		authFailure := agyIsAuthFailure(text)
 		switch reason := agySandboxUnavailable(logFile); {
-		case final.Status == "ERROR" && strings.Contains(strings.ToLower(text), "authenticat"):
+		case final.Status == "ERROR" && (authFailure || strings.Contains(strings.ToLower(text), "authenticat")):
 			// The sign-in failed: the next review would fail the same way.
 			problem := agyNotSignedIn(text)
-			w.agyBroke(problem)
+			w.agyBrokeAuthFor(problem, authFailure, agyGen)
 			return reviewFailure(usage, message+": "+problem.Why)
 		case reason != "":
 			// Without its sandbox agy asks before each command, nobody can
 			// answer, and the turn ends at the first one.
 			problem := agyNoSandbox(reason)
-			w.agyBroke(problem)
+			w.agyBrokeAuthFor(problem, false, agyGen)
 			return reviewFailure(usage, message+": "+problem.Why)
 		}
 		if final.Status == "ERROR" {
 			if until, limited := agyQuotaReset(text, time.Now()); limited {
-				w.agyLimited(until)
+				w.agyLimitedFor(until, agyGen)
 			}
 		}
 		if final.Status != "" && final.Status != "SUCCESS" {

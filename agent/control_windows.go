@@ -4,7 +4,10 @@ package bee
 
 import (
 	"context"
+	"errors"
 	"net"
+	"os"
+	"syscall"
 
 	"github.com/tokhive/bee/localpipe"
 )
@@ -17,6 +20,10 @@ func controlSocketPath(configPath string) string {
 
 func dialControl(ctx context.Context, path string) (net.Conn, error) {
 	return localpipe.Dial(ctx, path)
+}
+
+func isControlListenerAbsent(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ERROR_FILE_NOT_FOUND)
 }
 
 // listenControl serves the pipe to the user running Bee only. The caller

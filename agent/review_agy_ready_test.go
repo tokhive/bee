@@ -580,9 +580,9 @@ exit 0
 	}
 	t.Setenv("HOME", home)
 	w.mu.Lock()
-	w.agyChecked = time.Now().Add(-agyRecheckInterval - time.Second)
+	w.agyQuotaChecked = time.Now().Add(-agyQuotaRefreshInterval - time.Second)
 	w.mu.Unlock()
-	w.refreshAgy(context.Background())
+	w.refreshAgyQuota(context.Background())
 	if why := w.agyLimitedReason(); why != "" {
 		t.Fatalf("proactive usage pause was not cleared after useG1Credits enabled: %q", why)
 	}
@@ -644,7 +644,7 @@ exit 0
 	if executors := w.executors(); slices.Contains(executors, beewire.AgentReviewAgy) {
 		t.Fatalf("agy offered across expired fallback before recheck: %v", executors)
 	}
-	w.refreshAgy(context.Background())
+	w.refreshAgyQuota(context.Background())
 	if why := w.agyLimitedReason(); !strings.Contains(why, "usage limit until") {
 		t.Fatalf("expired fallback pause was not extended while quota remained exhausted: %q", why)
 	}
@@ -659,9 +659,9 @@ exit 0
 		"gemini-5h":     {until: time.Now().Add(time.Hour)},
 		"gemini-weekly": {until: weeklyReset},
 	}
-	w.agyChecked = time.Now().Add(-agyRecheckInterval - time.Second)
+	w.agyQuotaChecked = time.Now().Add(-agyQuotaRefreshInterval - time.Second)
 	w.mu.Unlock()
-	w.refreshAgy(context.Background())
+	w.refreshAgyQuota(context.Background())
 	if why := w.agyLimitedReason(); !strings.Contains(why, weeklyReset.UTC().Format(time.RFC3339)) {
 		t.Fatalf("partial recovery cleared weekly pause: %q", why)
 	}
@@ -673,9 +673,9 @@ exit 0
 	}
 	w.mu.Lock()
 	w.agyUsagePauses = map[string]agyBucketPause{"gemini-weekly": {until: time.Now().Add(-time.Second), fallback: true}}
-	w.agyChecked = time.Now()
+	w.agyQuotaChecked = time.Now()
 	w.mu.Unlock()
-	w.refreshAgy(context.Background())
+	w.refreshAgyQuota(context.Background())
 	if why := w.agyLimitedReason(); !strings.Contains(why, "usage limit until") {
 		t.Fatalf("first unobserved fallback recheck should renew once, got %q", why)
 	}
@@ -683,9 +683,9 @@ exit 0
 	p := w.agyUsagePauses["gemini-weekly"]
 	p.until = time.Now().Add(-time.Second)
 	w.agyUsagePauses["gemini-weekly"] = p
-	w.agyChecked = time.Now()
+	w.agyQuotaChecked = time.Now()
 	w.mu.Unlock()
-	w.refreshAgy(context.Background())
+	w.refreshAgyQuota(context.Background())
 	if why := w.agyLimitedReason(); why != "" {
 		t.Fatalf("second unobserved fallback recheck should release for runtime probe, got %q", why)
 	}
@@ -696,9 +696,9 @@ exit 0
 	}
 	w.mu.Lock()
 	w.agyUsagePauses = map[string]agyBucketPause{"gemini-5h": {until: time.Now().Add(time.Hour)}}
-	w.agyChecked = time.Now().Add(-agyRecheckInterval - time.Second)
+	w.agyQuotaChecked = time.Now().Add(-agyQuotaRefreshInterval - time.Second)
 	w.mu.Unlock()
-	w.refreshAgy(context.Background())
+	w.refreshAgyQuota(context.Background())
 	if why := w.agyNotReady(); !strings.Contains(why, "You are not logged into Antigravity") {
 		t.Fatalf("sign-out during proactive pause did not mark agy unready: %q", why)
 	}
@@ -776,16 +776,38 @@ exit 0
 	if !got.PausedUntil.IsZero() {
 		t.Fatalf("live ready worker should not report PausedUntil: %v", got.PausedUntil)
 	}
-	if !got.QuotaExhaustedUntil.Equal(explicitReset) {
-		t.Fatalf("QuotaExhaustedUntil = %v, want %v", got.QuotaExhaustedUntil, explicitReset)
+	if !got.QuotaExhausted || !got.QuotaExhaustedUntil.Equal(explicitReset) {
+		t.Fatalf("QuotaExhausted=%v QuotaExhaustedUntil=%v, want true / %v", got.QuotaExhausted, got.QuotaExhaustedUntil, explicitReset)
 	}
 
-	// Synthetic fallback deadline is suppressed while the live worker is ready.
+	// Synthetic fallback deadline is not invented as a live pause, but the local
+	// exhaustion warning (with unknown reset time) is preserved.
 	if err := os.WriteFile(modeFile, []byte("fallback"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got = findAgy(reviewReadinessOf(context.Background(), "", cfgPath))
-	if !got.PausedUntil.IsZero() || !got.QuotaExhaustedUntil.IsZero() {
-		t.Fatalf("synthetic fallback should be suppressed when live worker is ready: %+v", got)
+	if !got.PausedUntil.IsZero() || !got.QuotaExhausted || !got.QuotaExhaustedUntil.IsZero() {
+		t.Fatalf("fallback exhaustion when live worker is ready: %+v", got)
+	}
+
+	// Malformed optional quota metadata in `agy usage` must not break SUCCESS
+	// sign-in recognition or sibling Gemini bucket parsing.
+	if err := os.WriteFile(agy, []byte(`#!/bin/sh
+case "$1" in
+--version) echo 1.6.3; exit 0;;
+usage)
+  echo '{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Claude and GPT models","buckets":[{"id":"3p-5h","remaining_fraction":"bad"}]},{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.25,"reset_time":"2099-01-01T00:00:00Z"}]}]}}}'
+  exit 0;;
+esac
+exit 0
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	res := agySignIn(context.Background(), agy, "")
+	if res.problem.Why != "" || !res.confirmed {
+		t.Fatalf("malformed sibling bucket invalidated sign-in: %+v", res)
+	}
+	if len(res.windows) != 1 || res.windows[0].UsedPercent == nil || *res.windows[0].UsedPercent != 75 {
+		t.Fatalf("valid Gemini bucket lost beside malformed sibling: %+v", res.windows)
 	}
 }

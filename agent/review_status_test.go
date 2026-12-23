@@ -1,0 +1,1354 @@
+package bee
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/tokhive/bee/beewire"
+)
+
+func TestAgyUsageQuotaWindows(t *testing.T) {
+	raw := `{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.4836,"reset_time":"2026-12-29T02:14:09Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0,"reset_time":"2026-12-23T08:00:01Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.2,"reset_time":""},{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.1,"reset_time":"not-a-timestamp"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-5h","window":"5h","remaining_fraction":0,"reset_time":"2026-12-23T09:00:00Z"}]}]}}}`
+	var answer agyUsageAnswer
+	if err := json.Unmarshal([]byte(raw), &answer); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 23, 6, 5, 0, 0, time.UTC)
+	windows := agyUsageQuotaWindows(answer, now)
+	if len(windows) != 2 {
+		t.Fatalf("got %d windows, want 2 (omitting missing/malformed reset_time): %+v", len(windows), windows)
+	}
+	if windows[0].Seconds != 5*3600 || windows[0].UsedPercent == nil || *windows[0].UsedPercent != 100 || !windows[0].ResetAt.Equal(time.Date(2026, 12, 23, 8, 0, 1, 0, time.UTC)) {
+		t.Fatalf("5h window = %+v", windows[0])
+	}
+	if windows[1].Seconds != 7*24*3600 || windows[1].UsedPercent == nil || *windows[1].UsedPercent != 52 || !windows[1].ResetAt.Equal(time.Date(2026, 12, 29, 2, 14, 9, 0, time.UTC)) {
+		t.Fatalf("weekly window = %+v", windows[1])
+	}
+}
+
+func TestRefreshAgyQuotaInconclusiveProbeRetainsReadinessAndConfirmedFails(t *testing.T) {
+	cleanAgyEnvironment(t)
+	dir := t.TempDir()
+	modeFile := filepath.Join(dir, "mode")
+	agy := filepath.Join(dir, "agy")
+	script := `#!/bin/sh
+case "$1" in
+--version) echo 1.6.3; exit 0;;
+usage)
+  mode=$(cat "` + modeFile + `")
+  if [ "$mode" = "garbage" ]; then
+    echo "network timeout" >&2
+    exit 1
+  fi
+  echo '{"status":"ERROR","error":"You are not logged into Antigravity."}'
+  exit 0
+  ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(agy, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(modeFile, []byte("garbage"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := &reviewWorker{
+		agy:             agy,
+		agyChecked:      time.Now().Add(-time.Hour),
+		agyQuotaChecked: time.Now().Add(-time.Hour),
+	}
+	w.refreshAgyQuota(context.Background())
+	if why := w.agyNotReady(); why != "" {
+		t.Fatalf("inconclusive probe marked agy unready: %q", why)
+	}
+	w.mu.Lock()
+	checked := w.agyQuotaChecked
+	w.mu.Unlock()
+	if time.Since(checked) > 5*time.Second {
+		t.Fatalf("agyQuotaChecked not updated after inconclusive probe: %v", checked)
+	}
+
+	// Confirmed sign-in error from JSON response marks agy not_ready.
+	if err := os.WriteFile(modeFile, []byte("signout"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.mu.Lock()
+	w.agyQuotaChecked = time.Now().Add(-time.Hour)
+	w.mu.Unlock()
+	w.refreshAgyQuota(context.Background())
+	if why := w.agyNotReady(); !strings.Contains(why, "You are not logged into Antigravity") {
+		t.Fatalf("confirmed sign-in error did not mark agy unready: %q", why)
+	}
+}
+
+func TestRefreshAgyQuotaRevokesUsagePauseWhenCleared(t *testing.T) {
+	cleanAgyEnvironment(t)
+	dir := t.TempDir()
+	home := filepath.Join(dir, "home")
+	settingsDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(settingsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	resetAt := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Second)
+	usageJSON := `{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0,"reset_time":"` + resetAt.Format(time.RFC3339) + `"}]}]}}}`
+	agy := filepath.Join(dir, "agy")
+	script := `#!/bin/sh
+case "$1" in
+--version) echo 1.6.3; exit 0;;
+usage) echo '` + usageJSON + `'; exit 0;;
+esac
+exit 0
+`
+	if err := os.WriteFile(agy, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w := &reviewWorker{
+		agy:             agy,
+		agyChecked:      time.Now().Add(-time.Hour),
+		agyQuotaChecked: time.Now().Add(-time.Hour),
+	}
+	w.refreshAgyQuota(context.Background())
+	if why := w.agyLimitedReason(); !strings.Contains(why, resetAt.Format(time.RFC3339)) {
+		t.Fatalf("expected usage pause until %s, got %q", resetAt.Format(time.RFC3339), why)
+	}
+
+	// User enables useG1Credits; next conclusive usage probe clears the usage pause.
+	if err := os.WriteFile(filepath.Join(settingsDir, "settings.json"), []byte(`{"useG1Credits":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.mu.Lock()
+	w.agyQuotaChecked = time.Now().Add(-time.Hour)
+	w.mu.Unlock()
+	w.refreshAgyQuota(context.Background())
+	if why := w.agyLimitedReason(); why != "" {
+		t.Fatalf("usage pause was not revoked after useG1Credits enabled: %q", why)
+	}
+}
+
+func TestReviewWorkerReportsStatusAndSkipsDuplicates(t *testing.T) {
+	cleanAgyEnvironment(t)
+	var mu sync.Mutex
+	var reports []beewire.AgentReviewStatusReport
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && r.URL.Path == "/api/bee/agent-review/status" {
+			var report beewire.AgentReviewStatusReport
+			if err := json.NewDecoder(r.Body).Decode(&report); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			reports = append(reports, report)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer hive.Close()
+
+	used := 100
+	resetAt := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	longReason := "agy could not check its sign-in: " + strings.Repeat("错误", 400)
+	w := &reviewWorker{
+		state:      localState{Hive: hive.URL, Credential: "bee_test"},
+		client:     httpClient(),
+		agy:        "/opt/agy",
+		agyRelease: "1.6.3",
+		agyChecked: time.Now(),
+		agyUnready: agyProblem{Why: longReason, Fix: agySignInFix},
+		wakeup:     make(chan struct{}, 1),
+		running:    map[string]*reviewActive{},
+		enabled:    true,
+	}
+
+	ctx := context.Background()
+	w.reportStatus(ctx)
+	// Identical status within reviewStatusInterval is not re-sent.
+	w.reportStatus(ctx)
+	mu.Lock()
+	if len(reports) != 1 {
+		mu.Unlock()
+		t.Fatalf("reports after two identical calls = %d, want 1", len(reports))
+	}
+	first := reports[0]
+	mu.Unlock()
+	if !first.Valid() {
+		t.Fatalf("first report invalid after truncation: %+v", first)
+	}
+	var agyFirst *beewire.AgentReviewExecutorStatus
+	for i := range first.Executors {
+		if first.Executors[i].Executor == beewire.AgentReviewAgy {
+			agyFirst = &first.Executors[i]
+		}
+	}
+	if agyFirst == nil || agyFirst.State != beewire.AgentReviewStateNotReady || agyFirst.Version != "1.6.3" {
+		t.Fatalf("not_ready agy report = %+v", agyFirst)
+	}
+	if agyFirst.Reason != "agy readiness check failed" || strings.Contains(agyFirst.Reason, "错误") {
+		t.Fatalf("raw local diagnostic leaked into telemetry reason: %q", agyFirst.Reason)
+	}
+	if len(agyFirst.Reason) > 1000 || !utf8.ValidString(agyFirst.Reason) {
+		t.Fatalf("reason len=%d validUTF8=%v", len(agyFirst.Reason), utf8.ValidString(agyFirst.Reason))
+	}
+
+	// Becoming ready + paused with quota windows triggers an immediate update.
+	w.mu.Lock()
+	w.agyUnready = agyProblem{}
+	w.agyPausedUntil = resetAt
+	w.agyWindows = []observedQuotaWindow{{window: beewire.QuotaWindow{Seconds: 18000, UsedPercent: &used, ResetAt: resetAt}, observedAt: time.Now()}}
+	w.mu.Unlock()
+	w.reportStatus(ctx)
+	mu.Lock()
+	if len(reports) != 2 {
+		mu.Unlock()
+		t.Fatalf("reports after state change = %d, want 2", len(reports))
+	}
+	second := reports[1]
+	mu.Unlock()
+	var agySecond *beewire.AgentReviewExecutorStatus
+	for i := range second.Executors {
+		if second.Executors[i].Executor == beewire.AgentReviewAgy {
+			agySecond = &second.Executors[i]
+		}
+	}
+	if agySecond == nil || agySecond.State != beewire.AgentReviewStatePaused || agySecond.PausedUntil == nil || len(agySecond.Windows) != 1 || *agySecond.Windows[0].UsedPercent != 100 {
+		t.Fatalf("paused agy report = %+v", agySecond)
+	}
+}
+
+func TestReviewWorkerStatus404CooldownRePairAndTransientBackoff(t *testing.T) {
+	cleanAgyEnvironment(t)
+	oldCooldown := reviewStatusUnsupportedCooldown
+	oldRetryBase := reviewStatusRetryBase
+	reviewStatusUnsupportedCooldown = 40 * time.Millisecond
+	reviewStatusRetryBase = 50 * time.Millisecond
+	t.Cleanup(func() {
+		reviewStatusUnsupportedCooldown = oldCooldown
+		reviewStatusRetryBase = oldRetryBase
+	})
+
+	var statusCode atomic.Int32
+	statusCode.Store(http.StatusNotFound)
+	var hits atomic.Int32
+	hive1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		code := int(statusCode.Load())
+		w.WriteHeader(code)
+		if code >= 400 {
+			_, _ = w.Write([]byte(`{"error":{"code":"err","message":"fail"}}`))
+		} else {
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		}
+	}))
+	defer hive1.Close()
+
+	var hive2Hits atomic.Int32
+	hive2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hive2Hits.Add(1)
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}))
+	defer hive2.Close()
+
+	w := &reviewWorker{
+		state:   localState{Hive: hive1.URL, Credential: "bee_1"},
+		client:  httpClient(),
+		claude:  "/opt/claude",
+		version: "2.1.300",
+		wakeup:  make(chan struct{}, 1),
+		running: map[string]*reviewActive{},
+		enabled: true,
+	}
+
+	// 404 backs off during cooldown.
+	w.reportStatus(context.Background())
+	w.reportStatus(context.Background())
+	if hits.Load() != 1 {
+		t.Fatalf("hits after immediate retry on 404 = %d, want 1", hits.Load())
+	}
+
+	// After cooldown expires, Bee re-probes and picks up a Hive upgrade.
+	time.Sleep(50 * time.Millisecond)
+	statusCode.Store(http.StatusTooManyRequests)
+	w.reportStatus(context.Background())
+	if hits.Load() != 2 {
+		t.Fatalf("hits after 404 cooldown = %d, want 2", hits.Load())
+	}
+	// 429 backs off instead of retrying immediately on every wakeup.
+	w.reportStatus(context.Background())
+	if hits.Load() != 2 {
+		t.Fatalf("hits after immediate retry on 429 = %d, want 2", hits.Load())
+	}
+
+	// Switching to a new Hive/device clears backoff and reports immediately.
+	w.mu.Lock()
+	w.state = localState{Hive: hive2.URL, Credential: "bee_2"}
+	w.mu.Unlock()
+	w.reportStatus(context.Background())
+	if hive2Hits.Load() != 1 {
+		t.Fatalf("hive2 hits after re-pair = %d, want 1", hive2Hits.Load())
+	}
+}
+
+func TestReviewWorkerClaudePerWindowFreshnessAndInFlightRace(t *testing.T) {
+	cleanAgyEnvironment(t)
+	now := time.Now().UTC()
+	oldObs := now.Add(-10 * time.Minute)
+	usedOld := 40
+	usedExpired := 80
+	w := &reviewWorker{
+		claude:  "/opt/claude",
+		version: "2.1.300",
+		claudeWindows: []observedQuotaWindow{
+			{window: beewire.QuotaWindow{Seconds: 5 * 3600, UsedPercent: &usedExpired, ResetAt: now.Add(-time.Minute)}, observedAt: oldObs},
+			{window: beewire.QuotaWindow{Seconds: 7 * 24 * 3600, UsedPercent: &usedOld, ResetAt: now.Add(48 * time.Hour)}, observedAt: oldObs},
+		},
+		claudeQuotaChecked: now.Add(-time.Hour),
+	}
+
+	// Live 5h event drops expired window and keeps older 7d window's timestamp as shared ObservedAt.
+	util := 0.97
+	resets5h := now.Add(2 * time.Hour).Unix()
+	w.observeClaudeRateLimit(&reviewRateLimit{Status: "allowed_warning", RateLimitType: "five_hour", ResetsAt: resets5h, Utilization: &util})
+	report := w.statusReport()
+	var claudeStatus *beewire.AgentReviewExecutorStatus
+	for i := range report.Executors {
+		if report.Executors[i].Executor == beewire.AgentReviewClaude {
+			claudeStatus = &report.Executors[i]
+		}
+	}
+	if claudeStatus == nil || len(claudeStatus.Windows) != 2 {
+		t.Fatalf("claude status = %+v", claudeStatus)
+	}
+	if *claudeStatus.Windows[0].UsedPercent != 97 || claudeStatus.Windows[0].Seconds != 5*3600 {
+		t.Fatalf("5h window = %+v", claudeStatus.Windows[0])
+	}
+	if claudeStatus.ObservedAt == nil || !claudeStatus.ObservedAt.Equal(oldObs) {
+		t.Fatalf("ObservedAt = %v, want oldest retained window timestamp %v", claudeStatus.ObservedAt, oldObs)
+	}
+	if !slices.Equal(report.Kinds, reviewTaskKinds) {
+		t.Fatalf("kinds = %v", report.Kinds)
+	}
+
+	// In-flight OAuth fetch must not overwrite a live rate_limit_event received mid-request,
+	// while still updating untouched windows.
+	usedOAuth5h := 30
+	usedOAuth7d := 55
+	oauthReset5h := now.Add(3 * time.Hour)
+	oauthReset7d := now.Add(72 * time.Hour)
+	w.fetchClaudeQuota = func(ctx context.Context) ([]beewire.QuotaWindow, time.Time, bool) {
+		// Simulate a live rejection arriving while OAuth fetch is in flight.
+		w.observeClaudeRateLimit(&reviewRateLimit{Status: "rejected", RateLimitType: "five_hour", ResetsAt: now.Add(90 * time.Minute).Unix()})
+		return []beewire.QuotaWindow{
+			{Seconds: 5 * 3600, UsedPercent: &usedOAuth5h, ResetAt: oauthReset5h},
+			{Seconds: 7 * 24 * 3600, UsedPercent: &usedOAuth7d, ResetAt: oauthReset7d},
+		}, time.Time{}, true
+	}
+	w.refreshClaudeQuota(context.Background())
+
+	report = w.statusReport()
+	claudeStatus = nil
+	for i := range report.Executors {
+		if report.Executors[i].Executor == beewire.AgentReviewClaude {
+			claudeStatus = &report.Executors[i]
+		}
+	}
+	if claudeStatus == nil || len(claudeStatus.Windows) != 2 {
+		t.Fatalf("claude status after in-flight merge = %+v", claudeStatus)
+	}
+	if *claudeStatus.Windows[0].UsedPercent != 100 {
+		t.Fatalf("live 5h rejection overwritten by stale OAuth response: %+v", claudeStatus.Windows[0])
+	}
+	if *claudeStatus.Windows[1].UsedPercent != 55 {
+		t.Fatalf("untouched 7d window not refreshed by OAuth response: %+v", claudeStatus.Windows[1])
+	}
+}
+
+func TestReviewWorkerTelemetryDoesNotBlockClaims(t *testing.T) {
+	cleanAgyEnvironment(t)
+	claimed := make(chan struct{}, 1)
+	releaseOAuth := make(chan struct{})
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/bee/agent-review":
+			_, _ = w.Write([]byte(`{"enabled":true}`))
+		case "/api/bee/agent-review/claim":
+			select {
+			case claimed <- struct{}{}:
+			default:
+			}
+			_, _ = w.Write([]byte(`{}`))
+		case "/api/bee/agent-review/status":
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer hive.Close()
+
+	w := &reviewWorker{
+		client:        httpClient(),
+		claude:        "/opt/claude",
+		version:       "2.1.300",
+		wakeup:        make(chan struct{}, 1),
+		telemetryWake: make(chan struct{}, 1),
+		running:       map[string]*reviewActive{},
+		enabled:       true,
+		switchChecked: time.Now(),
+		fetchClaudeQuota: func(ctx context.Context) ([]beewire.QuotaWindow, time.Time, bool) {
+			select {
+			case <-releaseOAuth:
+			case <-ctx.Done():
+			}
+			return nil, time.Time{}, false
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	w.start(ctx, localState{Hive: hive.URL, Credential: "bee_test"})
+	defer func() {
+		close(releaseOAuth)
+		cancel()
+		w.waitForCleanup()
+	}()
+
+	select {
+	case <-claimed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("claim was blocked by slow telemetry fetch")
+	}
+}
+
+func TestRefreshAgyQuotaGenericErrorAndResponseOnlySuccess(t *testing.T) {
+	cleanAgyEnvironment(t)
+	dir := t.TempDir()
+	modeFile := filepath.Join(dir, "mode")
+	agy := filepath.Join(dir, "agy")
+	script := `#!/bin/sh
+case "$1" in
+--version) echo 1.6.3; exit 0;;
+usage)
+  mode=$(cat "` + modeFile + `")
+  if [ "$mode" = "generic" ]; then
+    echo '{"status":"ERROR","error":"temporary backend failure"}'
+    exit 0
+  fi
+  echo '{"status":"SUCCESS","response":"ok"}'
+  exit 0
+  ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(agy, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	used := 100
+	resetAt := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
+	w := &reviewWorker{
+		agy:             agy,
+		agyChecked:      time.Now().Add(-time.Hour),
+		agyQuotaChecked: time.Now().Add(-time.Hour),
+		agyUsagePauses:  map[string]agyBucketPause{"gemini-5h": {until: resetAt}},
+		agyWindows:      []observedQuotaWindow{{window: beewire.QuotaWindow{Seconds: 5 * 3600, UsedPercent: &used, ResetAt: resetAt}, observedAt: time.Now().Add(-time.Minute)}},
+	}
+
+	// Generic structured error without auth detail retains readiness.
+	if err := os.WriteFile(modeFile, []byte("generic"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.refreshAgyQuota(context.Background())
+	if why := w.agyNotReady(); why != "" {
+		t.Fatalf("generic structured error marked agy unready: %q", why)
+	}
+
+	// Response-only SUCCESS without command/buckets retains active usage pause and cached windows.
+	if err := os.WriteFile(modeFile, []byte("response-only"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.mu.Lock()
+	w.agyQuotaChecked = time.Now().Add(-time.Hour)
+	w.mu.Unlock()
+	w.refreshAgyQuota(context.Background())
+	if why := w.agyLimitedReason(); !strings.Contains(why, resetAt.Format(time.RFC3339)) {
+		t.Fatalf("response-only SUCCESS cleared usage pause: %q", why)
+	}
+	snap := w.snapshot()
+	var agySnap *controlReviewExecutor
+	for i := range snap.Executors {
+		if snap.Executors[i].Executor == beewire.AgentReviewAgy {
+			agySnap = &snap.Executors[i]
+		}
+	}
+	if agySnap == nil || len(agySnap.Windows) != 1 || agySnap.ObservedAt == nil {
+		t.Fatalf("response-only SUCCESS cleared cached agy windows: %+v", agySnap)
+	}
+
+	// Expired agy windows are dropped from snapshot and statusReport, omitting ObservedAt.
+	expiredAt := time.Now().UTC().Add(-time.Minute)
+	w.mu.Lock()
+	w.agyUsagePauses = map[string]agyBucketPause{"gemini-5h": {until: expiredAt}}
+	w.agyWindows = []observedQuotaWindow{{window: beewire.QuotaWindow{Seconds: 5 * 3600, UsedPercent: &used, ResetAt: expiredAt}, observedAt: time.Now().Add(-2 * time.Minute)}}
+	w.mu.Unlock()
+	report := w.statusReport()
+	for _, e := range report.Executors {
+		if e.Executor == beewire.AgentReviewAgy {
+			if len(e.Windows) != 0 || e.ObservedAt != nil {
+				t.Fatalf("expired agy window not filtered: %+v", e)
+			}
+		}
+	}
+}
+
+func TestReviewWorkerRePairDisableCancelAndUninstalledSwitchCheck(t *testing.T) {
+	cleanAgyEnvironment(t)
+
+	// Re-pairing resets enabled and switchChecked so the new device must confirm its own switch.
+	var statusHits atomic.Int32
+	var switchHits atomic.Int32
+	hiveNew := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/bee/agent-review":
+			switchHits.Add(1)
+			_, _ = w.Write([]byte(`{"enabled":false}`))
+		case "/api/bee/agent-review/status":
+			statusHits.Add(1)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer hiveNew.Close()
+
+	w := &reviewWorker{
+		state:         localState{Hive: "http://old.invalid", Credential: "old_cred"},
+		client:        httpClient(),
+		wakeup:        make(chan struct{}, 1),
+		telemetryWake: make(chan struct{}, 1),
+		running:       map[string]*reviewActive{},
+		enabled:       true,
+		switchChecked: time.Now(),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	w.start(ctx, localState{Hive: hiveNew.URL, Credential: "new_cred"})
+	defer func() {
+		cancel()
+		w.waitForCleanup()
+	}()
+	if w.isEnabled() {
+		t.Fatal("start with new device left previous provider's enabled=true")
+	}
+	// Even without any CLI installed, run()/switchOn still checks Hive for the new device.
+	if w.switchOn(ctx) {
+		t.Fatal("switchOn returned true when Hive answered enabled=false")
+	}
+	if switchHits.Load() < 1 {
+		t.Fatalf("switchOn hits without installed CLI = %d, want >= 1", switchHits.Load())
+	}
+	if statusHits.Load() != 0 {
+		t.Fatalf("status PUT sent for disabled re-paired device: %d", statusHits.Load())
+	}
+
+	// Disabling reviews during a slow probe cancels the telemetry iteration before reporting.
+	probeStarted := make(chan struct{})
+	probeCanceled := make(chan struct{})
+	var postDisablePuts atomic.Int32
+	hive2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/bee/agent-review/status" {
+			postDisablePuts.Add(1)
+		}
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}))
+	defer hive2.Close()
+
+	w2 := &reviewWorker{
+		state:         localState{Hive: hive2.URL, Credential: "bee_test"},
+		client:        httpClient(),
+		claude:        "/opt/claude",
+		version:       "2.1.300",
+		wakeup:        make(chan struct{}, 1),
+		telemetryWake: make(chan struct{}, 1),
+		running:       map[string]*reviewActive{},
+		enabled:       true,
+		switchChecked: time.Now(),
+		fetchClaudeQuota: func(pctx context.Context) ([]beewire.QuotaWindow, time.Time, bool) {
+			close(probeStarted)
+			<-pctx.Done()
+			close(probeCanceled)
+			return nil, time.Time{}, false
+		},
+	}
+	done := make(chan struct{})
+	go func() {
+		w2.runTelemetryOnce(context.Background())
+		close(done)
+	}()
+	<-probeStarted
+	w2.setEnabled(false)
+	select {
+	case <-probeCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("setEnabled(false) did not cancel in-flight telemetry probe")
+	}
+	<-done
+	if postDisablePuts.Load() != 0 {
+		t.Fatalf("status PUT sent after setEnabled(false): %d", postDisablePuts.Load())
+	}
+
+	// Overage percentages (>100%) remain valid on wire status reports.
+	over := 105
+	report := beewire.AgentReviewStatusReport{
+		Executors: []beewire.AgentReviewExecutorStatus{{
+			Executor: beewire.AgentReviewClaude,
+			State:    beewire.AgentReviewStatePaused,
+			Windows:  []beewire.QuotaWindow{{Seconds: 18000, UsedPercent: &over, ResetAt: time.Now().UTC().Add(time.Hour)}},
+		}},
+		Concurrency: 3,
+		ObservedAt:  time.Now().UTC(),
+	}
+	if !report.Valid() {
+		t.Fatalf("report with 105%% overage window rejected as invalid: %+v", report)
+	}
+}
+
+func TestClaudeAccountGenGuardCoordinatorCacheAndRefusalDiagnostic(t *testing.T) {
+	cleanAgyEnvironment(t)
+	now := time.Now().UTC()
+
+	// 1. Stale claude process generation cannot pollute windows or pause after account switch / sign-out.
+	w := &reviewWorker{
+		claude:            "/opt/claude",
+		version:           "2.1.300",
+		claudeAccountKey:  "acct-a",
+		claudeTokenDigest: "tok-a",
+	}
+	w.mu.Lock()
+	genA := w.claudeAccountGen
+	w.switchClaudeAccountLocked("acct-b", "tok-b")
+	w.mu.Unlock()
+
+	util := 0.99
+	w.observeClaudeRateLimitFor(&reviewRateLimit{Status: "rejected", RateLimitType: "five_hour", ResetsAt: now.Add(time.Hour).Unix(), Utilization: &util}, genA)
+	w.limitedFor(now.Add(time.Hour), genA)
+	if why := w.claudeLimited(); why != "" {
+		t.Fatalf("stale account-A process paused account B: %q", why)
+	}
+	w.mu.Lock()
+	winCount := len(w.claudeWindows)
+	genB := w.claudeAccountGen
+	w.mu.Unlock()
+	if winCount != 0 {
+		t.Fatalf("stale account-A rate limit event populated account B windows: %d", winCount)
+	}
+
+	// Current generation updates succeed; unchanged token on transient error keeps state.
+	w.observeClaudeRateLimitFor(&reviewRateLimit{Status: "rejected", RateLimitType: "five_hour", ResetsAt: now.Add(time.Hour).Unix()}, genB)
+	w.limitedFor(now.Add(time.Hour), genB)
+	if why := w.claudeLimited(); why == "" {
+		t.Fatal("current generation pause was not applied")
+	}
+	w.isolateUnconfirmedClaudeToken("tok-b")
+	if why := w.claudeLimited(); why == "" {
+		t.Fatal("unchanged token transient error cleared active pause")
+	}
+
+	// Switching to an unconfirmed token C clears B's windows (not attributed to C)
+	// while keeping a temporary admission hold until C's account is confirmed;
+	// confirming a DIFFERENT account C releases the hold immediately and preserves
+	// C's own pause and gen.
+	w.isolateUnconfirmedClaudeToken("tok-c")
+	w.mu.Lock()
+	winsWhileUnconfirmed := len(w.claudeWindows)
+	genC := w.claudeAccountGen
+	w.mu.Unlock()
+	if winsWhileUnconfirmed != 0 {
+		t.Fatalf("prior account windows attributed to unconfirmed tok-c: %d", winsWhileUnconfirmed)
+	}
+	if why := w.claudeLimited(); !strings.Contains(why, "holding claims while confirming account") {
+		t.Fatalf("expected temporary admission hold while tok-c unconfirmed, got %q", why)
+	}
+	w.mu.Lock()
+	holdReleased := w.switchClaudeAccountLocked("acct-c", "tok-c")
+	genCAfterConfirm := w.claudeAccountGen
+	w.mu.Unlock()
+	if !holdReleased || genCAfterConfirm != genC || w.claudeLimited() != "" {
+		t.Fatalf("confirming different account acct-c did not release hold: released=%v gen %d->%d limited=%q", holdReleased, genC, genCAfterConfirm, w.claudeLimited())
+	}
+	w.limitedFor(now.Add(time.Hour), genC)
+	if w.claudeLimited() == "" {
+		t.Fatal("acct-c own pause after confirmation was not applied")
+	}
+
+	w.clearClaudeAccount()
+	if why := w.claudeLimited(); why != "" {
+		t.Fatalf("clearClaudeAccount did not clear pause: %q", why)
+	}
+	w.limitedFor(now.Add(time.Hour), genC)
+	if why := w.claudeLimited(); why != "" {
+		t.Fatalf("pre-signout generation paused after clearClaudeAccount: %q", why)
+	}
+
+	// 2. Coordinator freshObservation: telemetry omits expired scoped windows,
+	// capabilities require all windows unexpired, and plan mismatches miss cache.
+	storePath := filepath.Join(t.TempDir(), "cooldown.json")
+	usedGeneral := 25
+	usedScoped := 60
+	obsAt := now.Add(-2 * time.Minute)
+	claudeUsageShared.recordObservation(storePath, "fp-1", "pro", []beewire.QuotaWindow{
+		{Seconds: 5 * 3600, UsedPercent: &usedGeneral, ResetAt: now.Add(2 * time.Hour)},
+		{Seconds: 7 * 24 * 3600, UsedPercent: &usedGeneral, ResetAt: now.Add(48 * time.Hour)},
+		{Scope: "opus", Seconds: 7 * 24 * 3600, UsedPercent: &usedScoped, ResetAt: now.Add(-time.Second)},
+	}, []string{"future_bucket"}, obsAt.Add(-time.Second), obsAt)
+	gotWins, gotUnrec, gotAt, gotStart, ok := claudeUsageShared.freshObservation(storePath, "fp-1", "pro", 5*time.Minute, now, false)
+	if !ok || len(gotWins) != 2 || !gotAt.Equal(obsAt) || !gotStart.Equal(obsAt.Add(-time.Second)) || !slices.Equal(gotUnrec, []string{"future_bucket"}) {
+		t.Fatalf("telemetry freshObservation = ok:%v wins:%+v unrec:%v at:%v start:%v", ok, gotWins, gotUnrec, gotAt, gotStart)
+	}
+	if _, _, _, _, ok := claudeUsageShared.freshObservation(storePath, "fp-1", "pro", 5*time.Minute, now, true); ok {
+		t.Fatal("capabilities freshObservation reused snapshot with expired scoped window")
+	}
+	if _, _, _, _, ok := claudeUsageShared.freshObservation(storePath, "fp-1", "ultra", 5*time.Minute, now, false); ok {
+		t.Fatal("freshObservation reused observation across plan mismatch")
+	}
+	claudeUsageShared.recordObservation(storePath, "fp-2", "pro", []beewire.QuotaWindow{
+		{Seconds: 5 * 3600, UsedPercent: &usedGeneral, ResetAt: now.Add(-time.Second)},
+		{Seconds: 7 * 24 * 3600, UsedPercent: &usedGeneral, ResetAt: now.Add(48 * time.Hour)},
+	}, nil, now.Add(-time.Minute), now.Add(-time.Minute))
+	if _, _, _, _, ok := claudeUsageShared.freshObservation(storePath, "fp-2", "pro", 5*time.Minute, now, false); ok {
+		t.Fatal("freshObservation reused cache despite expired required general window")
+	}
+
+	// 3. Shared cooldown hit sets claudeQuotaRetryAt without advancing claudeQuotaChecked.
+	retryDeadline := now.Add(30 * time.Second)
+	wCooldown := &reviewWorker{
+		claude:  "/opt/claude",
+		version: "2.1.300",
+		fetchClaudeQuota: func(context.Context) ([]beewire.QuotaWindow, time.Time, bool) {
+			return nil, retryDeadline, false
+		},
+	}
+	wCooldown.refreshClaudeQuota(context.Background())
+	wCooldown.mu.Lock()
+	checkedAfterCooldown := wCooldown.claudeQuotaChecked
+	retryAfterCooldown := wCooldown.claudeQuotaRetryAt
+	wCooldown.mu.Unlock()
+	if !checkedAfterCooldown.IsZero() || !retryAfterCooldown.Equal(retryDeadline) {
+		t.Fatalf("cooldown hit advanced claudeQuotaChecked=%v retryAt=%v", checkedAfterCooldown, retryAfterCooldown)
+	}
+
+	// 4. Per-token profile retry backoff blocks only the failing token and clears once resolved.
+	claudeUsageShared.recordProfileRetry(storePath, "tok-bad", now.Add(5*time.Minute))
+	if !claudeUsageShared.profileRetryBlocked(storePath, "tok-bad", now) {
+		t.Fatal("expected tok-bad profile retry to be blocked")
+	}
+	if claudeUsageShared.profileRetryBlocked(storePath, "tok-new", now) {
+		t.Fatal("unrelated new token should not be blocked by tok-bad backoff")
+	}
+	claudeUsageShared.recordTokenFingerprint(storePath, "tok-bad", "fp-bad")
+	if claudeUsageShared.profileRetryBlocked(storePath, "tok-bad", now) {
+		t.Fatal("recordTokenFingerprint did not clear profile retry backoff")
+	}
+
+	// 5. Distinct Gemini buckets with same duration keep distinct scopes, duplicate keys keep limiting bucket,
+	// and expired rollover buckets are filtered before deduplication.
+	refNow := time.Date(2026, 12, 23, 6, 5, 0, 0, time.UTC)
+	rawMulti := `{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0,"reset_time":"2026-12-23T08:00:01Z"},{"id":"gemini-flash-5h","window":"5h","remaining_fraction":0.8,"reset_time":"2026-12-23T08:00:01Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.9,"reset_time":"2026-12-23T08:00:01Z"},{"id":"gemini-flash-5h","window":"5h","remaining_fraction":0,"reset_time":"2026-12-23T05:00:00Z"}]}]}}}`
+	var multiAnswer agyUsageAnswer
+	if err := json.Unmarshal([]byte(rawMulti), &multiAnswer); err != nil {
+		t.Fatal(err)
+	}
+	multiWins := agyUsageQuotaWindows(multiAnswer, refNow)
+	if len(multiWins) != 2 || multiWins[0].Scope != "" || *multiWins[0].UsedPercent != 100 || multiWins[1].Scope != "flash" || *multiWins[1].UsedPercent != 20 {
+		t.Fatalf("distinct Gemini 5h buckets = %+v", multiWins)
+	}
+
+	// 6. setEnabledFor rejects a stale PUT from a previous paired device.
+	wDevice := &reviewWorker{
+		state:   localState{Hive: "https://new.example", Credential: "bee_new"},
+		enabled: false,
+	}
+	if wDevice.setEnabledFor(true, localState{Hive: "https://old.example", Credential: "bee_old"}) {
+		t.Fatal("setEnabledFor applied switch PUT from stale device")
+	}
+	if wDevice.isEnabled() {
+		t.Fatal("stale device PUT enabled new device")
+	}
+
+	// 7. Latched refusal diagnostic tells operators to restart Bee while static settings block does not.
+	w.refuse(beewire.AgentReviewClaude, "claude answered from relay")
+	rep := w.statusReport()
+	var claudeRep *beewire.AgentReviewExecutorStatus
+	for i := range rep.Executors {
+		if rep.Executors[i].Executor == beewire.AgentReviewClaude {
+			claudeRep = &rep.Executors[i]
+		}
+	}
+	if claudeRep == nil || claudeRep.State != beewire.AgentReviewStateBlocked || !strings.Contains(claudeRep.Fix, "restart Bee") {
+		t.Fatalf("refused claude telemetry diagnostic = %+v", claudeRep)
+	}
+	reason, fix := safeReviewTelemetryDiagnostic(beewire.AgentReviewAgy, beewire.AgentReviewStateBlocked, false, agyProblem{}, nil)
+	if reason == "" || strings.Contains(fix, "restart Bee") {
+		t.Fatalf("static blocked diagnostic = %q / %q", reason, fix)
+	}
+}
+
+func TestClaudeReconciliationIdentityRevDuplicateAgyBucketsAndWindowCap(t *testing.T) {
+	cleanAgyEnvironment(t)
+	now := time.Now().UTC()
+
+	// 1. OAuth token refresh for the SAME account reconciles prior running review generation and buffered pause.
+	w := &reviewWorker{
+		claude:            "/opt/claude",
+		version:           "2.1.300",
+		claudeAccountKey:  "acct-a",
+		claudeTokenDigest: "tok-a1",
+	}
+	w.mu.Lock()
+	genA1 := w.claudeAccountGen
+	w.isolateUnconfirmedClaudeTokenLocked("tok-a2")
+	genA2 := w.claudeAccountGen
+	w.mu.Unlock()
+
+	// Already-running review from genA1 hits a limit while tok-a2 is still unconfirmed.
+	// Admission is temporarily held without promoting the pause to claudePausedUntil or leaking old windows.
+	pauseAt := now.Add(90 * time.Minute)
+	w.limitedFor(pauseAt, genA1)
+	if why := w.claudeLimited(); !strings.Contains(why, "holding claims while confirming account") {
+		t.Fatalf("expected temporary admission hold during unconfirmed rotation, got %q", why)
+	}
+	// Telemetry confirms tok-a2 belongs to acct-a: buffered pause reconciles into claudePausedUntil and genA1 remains accepted.
+	w.mu.Lock()
+	pauseChanged := w.switchClaudeAccountLocked("acct-a", "tok-a2")
+	w.mu.Unlock()
+	if !pauseChanged || !strings.Contains(w.claudeLimited(), "near or at its usage limit") {
+		t.Fatalf("reconciling same-account refresh lost buffered pause: changed=%v limited=%q", pauseChanged, w.claudeLimited())
+	}
+	laterPause := now.Add(3 * time.Hour)
+	w.limitedFor(laterPause, genA1)
+	if why := w.claudeLimited(); !strings.Contains(why, laterPause.Format(time.RFC3339)) {
+		t.Fatalf("reconciled genA1 ignored on subsequent rejection: %q", why)
+	}
+	w.limitedFor(now.Add(4*time.Hour), genA2)
+	if why := w.claudeLimited(); !strings.Contains(why, now.Add(4*time.Hour).Format(time.RFC3339)) {
+		t.Fatalf("genA2 not active after reconciliation: %q", why)
+	}
+
+	// 2. Stale identity revision cannot undo a newer token installed concurrently.
+	w2 := &reviewWorker{claude: "/opt/claude", version: "2.1.300"}
+	w2.mu.Lock()
+	initialRev := w2.claudeIdentityRev
+	w2.isolateUnconfirmedClaudeTokenLocked("tok-b")
+	genB := w2.claudeAccountGen
+	w2.mu.Unlock()
+	w2.limitedFor(now.Add(time.Hour), genB)
+	w2.isolateUnconfirmedClaudeTokenIfRev("tok-a", initialRev, now.Add(time.Minute))
+	if w2.claudeLimited() == "" {
+		t.Fatal("stale profile failure revision cleared newer tok-b pause")
+	}
+	w2.clearClaudeAccountIfRev(initialRev, now.Add(time.Minute))
+	if w2.claudeLimited() == "" {
+		t.Fatal("stale missing-cred revision cleared newer tok-b pause")
+	}
+
+	// 3. credentialError oauth and token_missing count as confirmed credential absence.
+	if !isClaudeCredentialMissing(&credentialError{kind: "oauth"}) || !isClaudeCredentialMissing(&credentialError{kind: "token_missing"}) {
+		t.Fatal("expected oauth and token_missing credentialErrors to be treated as missing")
+	}
+	if isClaudeCredentialMissing(errClaudeFileUnavailable) {
+		t.Fatal("transient file unavailable error must not be treated as confirmed sign-out")
+	}
+
+	// 4. Duplicate Gemini bucket IDs coalesce with exhaustion taking precedence over availability,
+	// while a fresh available bucket beats an explicitly expired exhausted rollover duplicate in either order.
+	rawDup := `{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0,"reset_time":"2099-01-01T08:00:00Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.9,"reset_time":"2099-01-01T08:00:00Z"}]}]}}}`
+	var dupAnswer agyUsageAnswer
+	if err := json.Unmarshal([]byte(rawDup), &dupAnswer); err != nil {
+		t.Fatal(err)
+	}
+	obs := agyUsageBucketObservations(dupAnswer, now)
+	if len(obs) != 1 || !obs[0].exhausted {
+		t.Fatalf("duplicate gemini-5h bucket did not keep exhaustion over availability: %+v", obs)
+	}
+	rawRollover := `{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0,"reset_time":"2020-01-01T08:00:00Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.9,"reset_time":"2099-01-01T08:00:00Z"}]}]}}}`
+	var rolloverAnswer agyUsageAnswer
+	if err := json.Unmarshal([]byte(rawRollover), &rolloverAnswer); err != nil {
+		t.Fatal(err)
+	}
+	rollObs := agyUsageBucketObservations(rolloverAnswer, now)
+	if len(rollObs) != 1 || rollObs[0].exhausted {
+		t.Fatalf("expired exhausted rollover bucket shadowed fresh available bucket: %+v", rollObs)
+	}
+
+	// 5. Wire status report caps windows to 16 while prioritizing general and limiting windows.
+	usedLow := 10
+	usedHigh := 100
+	var many []observedQuotaWindow
+	many = append(many, observedQuotaWindow{
+		window:     beewire.QuotaWindow{Scope: "", Seconds: 5 * 3600, UsedPercent: &usedLow, ResetAt: now.Add(2 * time.Hour)},
+		observedAt: now,
+	})
+	for i := range 20 {
+		used := usedLow
+		if i == 19 {
+			used = usedHigh
+		}
+		many = append(many, observedQuotaWindow{
+			window:     beewire.QuotaWindow{Scope: "model-" + string(rune('a'+i)), Seconds: 5 * 3600, UsedPercent: &used, ResetAt: now.Add(2 * time.Hour)},
+			observedAt: now,
+		})
+	}
+	wCap := &reviewWorker{
+		agy:        "/opt/agy",
+		agyChecked: now,
+		agyWindows: many,
+	}
+	report := wCap.statusReport()
+	if !report.Valid() {
+		t.Fatalf("statusReport with >16 cached agy windows failed Valid(): %+v", report)
+	}
+	var agyRep *beewire.AgentReviewExecutorStatus
+	for i := range report.Executors {
+		if report.Executors[i].Executor == beewire.AgentReviewAgy {
+			agyRep = &report.Executors[i]
+		}
+	}
+	if agyRep == nil || len(agyRep.Windows) != 16 {
+		t.Fatalf("expected 16 bounded windows, got %+v", agyRep)
+	}
+	hasGeneral, hasLimiting := false, false
+	for _, win := range agyRep.Windows {
+		if win.Scope == "" {
+			hasGeneral = true
+		}
+		if win.Scope == "model-t" && win.UsedPercent != nil && *win.UsedPercent == 100 {
+			hasLimiting = true
+		}
+	}
+	if !hasGeneral || !hasLimiting {
+		t.Fatalf("bounded windows dropped general (%v) or limiting (%v) window: %+v", hasGeneral, hasLimiting, agyRep.Windows)
+	}
+
+	// 6. Only confirmed agy auth loss clears agyWindows, agyUsagePauses, and agyPausedUntil;
+	// inconclusive auth errors and sandbox failures retain active quota state.
+	wAuth := &reviewWorker{
+		agy:            "/opt/agy",
+		agyChecked:     now,
+		agyPausedUntil: now.Add(time.Hour),
+		agyUsagePauses: map[string]agyBucketPause{"gemini-weekly": {until: now.Add(24 * time.Hour)}},
+		agyWindows:     []observedQuotaWindow{{window: beewire.QuotaWindow{Seconds: 5 * 3600, UsedPercent: &usedHigh, ResetAt: now.Add(time.Hour)}, observedAt: now}},
+	}
+	wAuth.agyBrokeAuth(agyNotSignedIn("authentication service unavailable"), false)
+	if wAuth.agyLimitedReason() == "" || len(wAuth.agyWindows) != 1 {
+		t.Fatalf("inconclusive auth error cleared agy quota state: limited=%q windows=%+v", wAuth.agyLimitedReason(), wAuth.agyWindows)
+	}
+	wAuth.agyBrokeAuth(agyNotSignedIn("authentication failed"), true)
+	if wAuth.agyLimitedReason() != "" || len(wAuth.agyWindows) != 0 {
+		t.Fatalf("confirmed agy sign-out did not clear quota state: limited=%q windows=%+v", wAuth.agyLimitedReason(), wAuth.agyWindows)
+	}
+
+	// 10. clearExpiredCooldown for account B must not delete account A's persisted cooldown on disk.
+	diskStore := cooldownStoreIn(t.TempDir())
+	acctARetry := now.Add(10 * time.Minute)
+	claudeUsageShared.recordCooldown(diskStore, "acct-a-fp", acctARetry)
+	claudeUsageShared.clearExpiredCooldown(diskStore, "acct-b-fp", now)
+	if got := diskStore.load("claude", "acct-a-fp", now); !got.Equal(acctARetry) {
+		t.Fatalf("account B clearExpiredCooldown wiped account A disk cooldown: got %v, want %v", got, acctARetry)
+	}
+
+	// 7. lockAccount honors context cancellation while another holder owns the lock.
+	lockPath := filepath.Join(t.TempDir(), "lock.json")
+	unlock, err := claudeUsageShared.lockAccount(context.Background(), lockPath, "fp-lock")
+	if err != nil {
+		t.Fatalf("initial lockAccount failed: %v", err)
+	}
+	defer unlock()
+	cctx, ccancel := context.WithCancel(context.Background())
+	ccancel()
+	if _, err := claudeUsageShared.lockAccount(cctx, lockPath, "fp-lock"); err == nil {
+		t.Fatal("lockAccount ignored canceled context")
+	}
+
+	// 8. CLAUDE_CODE_OAUTH_TOKEN env override preserves live pause without a local credential store
+	// and isolates state when the env token changes.
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "env-token-alpha")
+	wEnv := &reviewWorker{claude: "/opt/claude", version: "2.1.300"}
+	genEnv1 := wEnv.captureClaudeLaunchGen(context.Background())
+	wEnv.limitedFor(now.Add(time.Hour), genEnv1)
+	wEnv.refreshClaudeQuota(context.Background())
+	if wEnv.claudeLimited() == "" {
+		t.Fatal("refreshClaudeQuota cleared pause for CLAUDE_CODE_OAUTH_TOKEN without local store")
+	}
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "env-token-beta")
+	wEnv.refreshClaudeQuota(context.Background())
+	if wEnv.claudeLimited() != "" {
+		t.Fatalf("changing CLAUDE_CODE_OAUTH_TOKEN did not isolate prior pause: %q", wEnv.claudeLimited())
+	}
+
+	// 9. announced() while disabled invalidates an in-flight disabled GET while allowing a positive GET to stand.
+	wAnn := &reviewWorker{state: localState{Hive: "https://hive.example", Credential: "bee_1"}}
+	revBefore, seqBefore, annBefore := wAnn.beginSwitchGet()
+	wAnn.announced()
+	if wAnn.heard(false, revBefore, seqBefore, annBefore, wAnn.state) {
+		t.Fatal("pre-announcement disabled GET was not invalidated by announced()")
+	}
+	if !wAnn.heard(true, revBefore, seqBefore, annBefore, wAnn.state) {
+		t.Fatal("positive GET should stand across task announcements")
+	}
+
+	// 11. snapshot() and statusReport() surface temporary admission hold as paused without leaking prior windows.
+	wHold := &reviewWorker{
+		claude:            "/opt/claude",
+		version:           "2.1.300",
+		claudeAccountKey:  "acct-a",
+		claudeTokenDigest: "tok-a1",
+		claudePausedUntil: now.Add(2 * time.Hour),
+		claudeWindows:     []observedQuotaWindow{{window: beewire.QuotaWindow{Seconds: 5 * 3600, UsedPercent: &usedHigh, ResetAt: now.Add(2 * time.Hour)}, observedAt: now}},
+	}
+	wHold.isolateUnconfirmedClaudeToken("tok-unconfirmed")
+	holdSnap := wHold.snapshot()
+	if holdSnap.PausedUntil == nil {
+		t.Fatal("top-level snapshot PausedUntil missing during temporary admission hold")
+	}
+	holdReport := wHold.statusReport()
+	var holdClaude *beewire.AgentReviewExecutorStatus
+	for i := range holdReport.Executors {
+		if holdReport.Executors[i].Executor == beewire.AgentReviewClaude {
+			holdClaude = &holdReport.Executors[i]
+		}
+	}
+	if holdClaude == nil || holdClaude.State != beewire.AgentReviewStatePaused || holdClaude.PausedUntil == nil || len(holdClaude.Windows) != 0 {
+		t.Fatalf("statusReport during temporary admission hold = %+v", holdClaude)
+	}
+	// Rotating back to original account A's token before resolution preserves A's pause and windows.
+	wHold.mu.Lock()
+	wHold.switchClaudeAccountLocked("acct-a", "tok-a1")
+	wHold.mu.Unlock()
+	if !strings.Contains(wHold.claudeLimited(), "near or at its usage limit") {
+		t.Fatalf("rotating back to acct-a lost confirmed pause: %q", wHold.claudeLimited())
+	}
+
+	// 12. Pause acquired before first profile lookup succeeds survives token rotation as admission hold without leaking windows.
+	wPre := &reviewWorker{
+		claude:            "/opt/claude",
+		version:           "2.1.300",
+		claudeTokenDigest: "tok-initial",
+		claudePausedUntil: now.Add(90 * time.Minute),
+		claudeWindows:     []observedQuotaWindow{{window: beewire.QuotaWindow{Seconds: 5 * 3600, UsedPercent: &usedHigh, ResetAt: now.Add(90 * time.Minute)}, observedAt: now}},
+	}
+	wPre.isolateUnconfirmedClaudeToken("tok-rotated")
+	if !strings.Contains(wPre.claudeLimited(), "holding claims while confirming account") {
+		t.Fatalf("pause before first profile lookup lost on token rotation: %q", wPre.claudeLimited())
+	}
+	wPre.mu.Lock()
+	leakedWins := len(wPre.claudeWindows)
+	wPre.mu.Unlock()
+	if leakedWins != 0 {
+		t.Fatalf("old windows leaked across unconfirmed token rotation: %d", leakedWins)
+	}
+
+	// 13. parseClaudeQuota rejects a five-hour reset beyond 5h01m so invalid windows never enter shared cache.
+	tooFar := now.Add(6 * time.Hour).Format(time.RFC3339)
+	sevenDay := now.Add(48 * time.Hour).Format(time.RFC3339)
+	rawTooFar := map[string]json.RawMessage{
+		"five_hour": json.RawMessage(`{"utilization":50,"resets_at":"` + tooFar + `"}`),
+		"seven_day": json.RawMessage(`{"utilization":20,"resets_at":"` + sevenDay + `"}`),
+	}
+	if _, _, reason := parseClaudeQuota(rawTooFar, "pro", now); !strings.Contains(reason, "exceeds window duration") {
+		t.Fatalf("parseClaudeQuota accepted reset beyond 5h01m: reason=%q", reason)
+	}
+
+	// 14. Live rejection on an unconfirmed token survives rotation directly into switchClaudeAccountLocked.
+	wUnconf := &reviewWorker{
+		claude:            "/opt/claude",
+		version:           "2.1.300",
+		claudeTokenDigest: "tok-unconf-1",
+		claudePausedUntil: now.Add(time.Hour),
+	}
+	wUnconf.mu.Lock()
+	wUnconf.switchClaudeAccountLocked("acct-x", "tok-unconf-2")
+	wUnconf.mu.Unlock()
+	if wUnconf.claudeLimited() == "" {
+		t.Fatal("live rejection on unconfirmed token lost when rotating directly into confirmed account")
+	}
+
+	// 15. Older overlapping GET with same value returns true without moving sequence backwards.
+	wSeq := &reviewWorker{state: localState{Hive: "https://hive.example", Credential: "bee_1"}}
+	r1, s1, a1 := wSeq.beginSwitchGet()
+	r2, s2, a2 := wSeq.beginSwitchGet()
+	if !wSeq.heard(true, r2, s2, a2, wSeq.state) {
+		t.Fatal("newer GET failed")
+	}
+	if !wSeq.heard(true, r1, s1, a1, wSeq.state) {
+		t.Fatal("older overlapping GET with identical value should succeed")
+	}
+	if wSeq.heard(false, r1, s1, a1, wSeq.state) {
+		t.Fatal("older overlapping GET with stale differing value should fail")
+	}
+
+	// 16. Repeated identical Claude live rate-limit events do not trigger duplicate status PUTs within reviewStatusInterval.
+	var putHits atomic.Int32
+	hiveDup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		putHits.Add(1)
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}))
+	defer hiveDup.Close()
+	wDigest := &reviewWorker{
+		state:   localState{Hive: hiveDup.URL, Credential: "bee_1"},
+		client:  httpClient(),
+		claude:  "/opt/claude",
+		version: "2.1.300",
+		enabled: true,
+	}
+	utilSame := 0.80
+	resetSame := now.Add(2 * time.Hour).Truncate(time.Second).Unix()
+	wDigest.observeClaudeRateLimit(&reviewRateLimit{Status: "allowed_warning", RateLimitType: "five_hour", ResetsAt: resetSame, Utilization: &utilSame})
+	wDigest.reportStatus(context.Background())
+	time.Sleep(5 * time.Millisecond)
+	wDigest.observeClaudeRateLimit(&reviewRateLimit{Status: "allowed_warning", RateLimitType: "five_hour", ResetsAt: resetSame, Utilization: &utilSame})
+	wDigest.reportStatus(context.Background())
+	if putHits.Load() != 1 {
+		t.Fatalf("repeated identical rate_limit_event caused %d status PUTs, want 1", putHits.Load())
+	}
+
+	// 17. announced() increments switchAnnounceSeq even when cached switch is enabled,
+	// so a stale disabled GET disables the worker, invalidates switchChecked, and returns false.
+	wEnabledAnn := &reviewWorker{state: localState{Hive: "https://hive.example", Credential: "bee_1"}, enabled: true, switchChecked: now}
+	re, se, ae := wEnabledAnn.beginSwitchGet()
+	wEnabledAnn.announced()
+	if wEnabledAnn.heard(false, re, se, ae, wEnabledAnn.state) {
+		t.Fatal("stale disabled GET was not rejected after announcement while enabled")
+	}
+	wEnabledAnn.mu.Lock()
+	enAfter := wEnabledAnn.enabled
+	chkAfter := wEnabledAnn.switchChecked
+	wEnabledAnn.mu.Unlock()
+	if enAfter || !chkAfter.IsZero() {
+		t.Fatalf("post-announcement disabled GET did not disable & invalidate switchChecked: enabled=%v checked=%v", enAfter, chkAfter)
+	}
+
+	// 18. Confirming B after A -> B1 (hit limit) -> B2 retains B1's hold while dropping A's prior pause.
+	wAB := &reviewWorker{
+		claude:            "/opt/claude",
+		version:           "2.1.300",
+		claudeAccountKey:  "acct-a",
+		claudeTokenDigest: "tok-a",
+		claudePausedUntil: now.Add(4 * time.Hour),
+	}
+	wAB.isolateUnconfirmedClaudeToken("tok-b1")
+	wAB.mu.Lock()
+	genB1 := wAB.claudeAccountGen
+	wAB.mu.Unlock()
+	wAB.limitedFor(now.Add(2*time.Hour), genB1)
+	wAB.isolateUnconfirmedClaudeToken("tok-b2")
+	wAB.mu.Lock()
+	wAB.switchClaudeAccountLocked("acct-b", "tok-b2")
+	wAB.mu.Unlock()
+	if !strings.Contains(wAB.claudeLimited(), "holding claims while confirming account") {
+		t.Fatalf("confirming B dropped B1's unresolved admission hold: %q", wAB.claudeLimited())
+	}
+
+	// 19. Late rejection from an in-flight unresolved-token run still sets a temporary admission hold after rotation.
+	wLate := &reviewWorker{
+		claude:            "/opt/claude",
+		version:           "2.1.300",
+		claudeTokenDigest: "tok-init",
+	}
+	wLate.mu.Lock()
+	genInit := wLate.claudeAccountGen
+	wLate.mu.Unlock()
+	wLate.isolateUnconfirmedClaudeToken("tok-refreshed")
+	wLate.limitedFor(now.Add(90*time.Minute), genInit)
+	if !strings.Contains(wLate.claudeLimited(), "holding claims while confirming account") {
+		t.Fatalf("late rejection from unresolved-token generation did not hold claims: %q", wLate.claudeLimited())
+	}
+
+	// 20. Valid future-reset available bucket beats exhausted no-reset fallback duplicate in either order.
+	rawFallbackDup := `{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0,"reset_time":""},{"id":"gemini-5h","window":"5h","remaining_fraction":0.5,"reset_time":"2099-01-01T08:00:00Z"}]}]}}}`
+	var fbDupAnswer agyUsageAnswer
+	if err := json.Unmarshal([]byte(rawFallbackDup), &fbDupAnswer); err != nil {
+		t.Fatal(err)
+	}
+	fbObs := agyUsageBucketObservations(fbDupAnswer, now)
+	if len(fbObs) != 1 || fbObs[0].exhausted {
+		t.Fatalf("no-reset fallback duplicate overrode valid future-reset available bucket: %+v", fbObs)
+	}
+
+	// 21. Confirming the SAME token A does NOT copy A's pause into claudePendingHoldUntil,
+	// so switching A -> B (profile fails) -> B (confirmed) releases A's pause completely.
+	wSameTok := &reviewWorker{
+		claude:            "/opt/claude",
+		version:           "2.1.300",
+		claudeTokenDigest: "tok-a",
+		claudePausedUntil: now.Add(4 * time.Hour),
+	}
+	wSameTok.mu.Lock()
+	wSameTok.switchClaudeAccountLocked("acct-a", "tok-a")
+	wSameTok.mu.Unlock()
+	wSameTok.isolateUnconfirmedClaudeToken("tok-b")
+	wSameTok.mu.Lock()
+	wSameTok.switchClaudeAccountLocked("acct-b", "tok-b")
+	wSameTok.mu.Unlock()
+	if why := wSameTok.claudeLimited(); why != "" {
+		t.Fatalf("account A pause leaked into confirmed account B via pendingHold: %q", why)
+	}
+
+	// 22. Observed agy bucket lacking a usable reset invalidates its stale cached percentage.
+	used20 := 20
+	wAgyInv := &reviewWorker{
+		agy:        "/opt/agy",
+		agyChecked: now,
+		agyWindows: []observedQuotaWindow{{
+			window:     beewire.QuotaWindow{Seconds: 7 * 24 * 3600, UsedPercent: &used20, ResetAt: now.Add(48 * time.Hour)},
+			observedAt: now.Add(-time.Minute),
+		}},
+	}
+	wAgyInv.mu.Lock()
+	wAgyInv.mergeAgyWindowsLocked(nil, []agyBucketObservation{{
+		key:          "gemini-weekly",
+		windowKey:    quotaWindowKey{seconds: 7 * 24 * 3600},
+		hasWindowKey: true,
+		exhausted:    true,
+		fallback:     true,
+		until:        now.Add(agyQuotaFallbackPause),
+	}}, now)
+	remainingWins := len(wAgyInv.agyWindows)
+	wAgyInv.mu.Unlock()
+	if remainingWins != 0 {
+		t.Fatalf("stale 20%% agy weekly window survived exhausted observation without reset: %d", remainingWins)
+	}
+
+	// 23. Missing or blocked Claude suppresses cached windows and requires revalidation before showing them again.
+	wBlocked := &reviewWorker{
+		claude:        "/opt/claude",
+		version:       "2.1.300",
+		claudeWindows: []observedQuotaWindow{{window: beewire.QuotaWindow{Seconds: 5 * 3600, UsedPercent: &usedHigh, ResetAt: now.Add(2 * time.Hour)}, observedAt: now}},
+	}
+	wBlocked.refuse(beewire.AgentReviewClaude, "third-party relay")
+	blockedSnap := wBlocked.snapshot()
+	for _, e := range blockedSnap.Executors {
+		if e.Executor == beewire.AgentReviewClaude && (len(e.Windows) != 0 || e.ObservedAt != nil) {
+			t.Fatalf("blocked claude still exposed cached windows: %+v", e)
+		}
+	}
+	wBlocked.mu.Lock()
+	delete(wBlocked.refused, beewire.AgentReviewClaude)
+	wBlocked.mu.Unlock()
+	unrevalSnap := wBlocked.snapshot()
+	for _, e := range unrevalSnap.Executors {
+		if e.Executor == beewire.AgentReviewClaude && (len(e.Windows) != 0 || e.ObservedAt != nil) {
+			t.Fatalf("unrevalidated claude exposed stale cached windows after unblocking: %+v", e)
+		}
+	}
+	// A fresh live CLI observation from an active run drops hidden stale windows and surfaces immediately.
+	wBlocked.observeClaudeRateLimitFor(&reviewRateLimit{Status: "rejected", RateLimitType: "five_hour", ResetsAt: now.Add(time.Hour).Unix()}, wBlocked.claudeAccountGen)
+	liveAfterSnap := wBlocked.snapshot()
+	var claudeLive *controlReviewExecutor
+	for i := range liveAfterSnap.Executors {
+		if liveAfterSnap.Executors[i].Executor == beewire.AgentReviewClaude {
+			claudeLive = &liveAfterSnap.Executors[i]
+		}
+	}
+	if claudeLive == nil || len(claudeLive.Windows) != 1 || *claudeLive.Windows[0].UsedPercent != 100 {
+		t.Fatalf("fresh live observation remained hidden after unblocking: %+v", claudeLive)
+	}
+
+	// 24. agyBucketKey distinguishes same-ID buckets with different durations (5h vs weekly).
+	rawSameID := `{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-flash","window":"5h","remaining_fraction":0,"reset_time":"2099-01-01T08:00:00Z"},{"id":"gemini-flash","window":"weekly","remaining_fraction":0,"reset_time":"2099-01-07T08:00:00Z"}]}]}}}`
+	var sameIDAnswer agyUsageAnswer
+	if err := json.Unmarshal([]byte(rawSameID), &sameIDAnswer); err != nil {
+		t.Fatal(err)
+	}
+	sameIDObs := agyUsageBucketObservations(sameIDAnswer, now)
+	if len(sameIDObs) != 2 || sameIDObs[0].key == sameIDObs[1].key {
+		t.Fatalf("same-ID 5h and weekly buckets collapsed into one key: %+v", sameIDObs)
+	}
+
+	// 25. Stale agyExecGen from replaced executable cannot mark replacement unready or clear its windows,
+	// while a sandbox failure on a concurrent review does not discard another in-flight review's quota reset.
+	wAgyGen := &reviewWorker{
+		agy:        "/opt/agy-v2",
+		agyChecked: now,
+		agyGen:     2,
+		agyExecGen: 2,
+		agyWindows: []observedQuotaWindow{{window: beewire.QuotaWindow{Seconds: 5 * 3600, UsedPercent: &used20, ResetAt: now.Add(2 * time.Hour)}, observedAt: now}},
+	}
+	wAgyGen.agyBrokeAuthFor(agyNotSignedIn("not signed in"), true, 1)
+	if wAgyGen.agyNotReady() != "" || len(wAgyGen.agyWindows) != 1 {
+		t.Fatalf("stale agy generation broke replacement executable: unready=%q windows=%+v", wAgyGen.agyNotReady(), wAgyGen.agyWindows)
+	}
+	wAgyGen.agyBrokeAuthFor(agyNoSandbox("userns"), false, 2)
+	wAgyGen.agyLimitedFor(now.Add(2*time.Hour), 2)
+	if wAgyGen.agyLimitedReason() == "" {
+		t.Fatal("concurrent sandbox failure discarded sibling review's quota reset")
+	}
+
+	// 26. Raw remaining fractions compare before rounding in agyUsageQuotaWindows (0.0 beats 0.004).
+	rawFrac := `{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.004,"reset_time":"2099-01-01T12:00:00Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0,"reset_time":"2099-01-01T09:00:00Z"}]}]}}}`
+	var fracAnswer agyUsageAnswer
+	if err := json.Unmarshal([]byte(rawFrac), &fracAnswer); err != nil {
+		t.Fatal(err)
+	}
+	fracWins := agyUsageQuotaWindows(fracAnswer, now)
+	wantFracReset := time.Date(2099, 1, 1, 9, 0, 0, 0, time.UTC)
+	if len(fracWins) != 1 || !fracWins[0].ResetAt.Equal(wantFracReset) {
+		t.Fatalf("raw 0.0 remaining did not beat 0.004 before rounding: %+v", fracWins)
+	}
+
+	// 27. Distinct Claude accounts persist separate disk cooldowns without clobbering each other.
+	multiCooldown := cooldownStoreIn(t.TempDir())
+	retryA := now.Add(12 * time.Minute)
+	retryB := now.Add(25 * time.Minute)
+	claudeUsageShared.recordCooldown(multiCooldown, "fp-supply-a", retryA)
+	claudeUsageShared.recordCooldown(multiCooldown, "fp-review-b", retryB)
+	if gotA := multiCooldown.load("claude", "fp-supply-a", now); !gotA.Equal(retryA) {
+		t.Fatalf("account B cooldown clobbered account A on disk: got %v, want %v", gotA, retryA)
+	}
+	if gotB := multiCooldown.load("claude", "fp-review-b", now); !gotB.Equal(retryB) {
+		t.Fatalf("account B cooldown missing on disk: got %v, want %v", gotB, retryB)
+	}
+
+	// 28. setLiveReviewSwitch falls back cleanly on device_mismatch, not_paired, and legacy invalid_request.
+	sockDir, err := os.MkdirTemp("", "bee-sw-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	cfgPath := filepath.Join(sockDir, "other.json")
+	ln, err := listenControl(controlSocketPath(cfgPath))
+	if err != nil {
+		t.Fatalf("listenControl: %v", err)
+	}
+	var respCode atomic.Int32
+	var respErrCode atomic.Value
+	respCode.Store(http.StatusConflict)
+	respErrCode.Store("device_mismatch")
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeControlError(w, int(respCode.Load()), respErrCode.Load().(string), "pre-PUT rejection")
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	for _, tc := range []struct {
+		status int
+		code   string
+	}{
+		{http.StatusConflict, "device_mismatch"},
+		{http.StatusConflict, "not_paired"},
+		{http.StatusBadRequest, "invalid_request"},
+	} {
+		respCode.Store(int32(tc.status))
+		respErrCode.Store(tc.code)
+		_, reached, swErr := setLiveReviewSwitch(context.Background(), cfgPath, localState{Hive: "https://hive.example", Credential: "bee_other"}, false)
+		if reached || swErr != nil {
+			t.Fatalf("%d/%s should fall back cleanly: reached=%v err=%v", tc.status, tc.code, reached, swErr)
+		}
+	}
+}

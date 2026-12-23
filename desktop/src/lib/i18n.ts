@@ -674,6 +674,7 @@ const zh = {
     balanceHead: "账户余额",
     tier: (plan: string) => `${plan} 套餐`,
     quotaOut: (when: string) => `${when} 重置`,
+    quotaSpent: "额度已用完",
     status: {
       ready: "可接单",
       syncing: "正在同步",
@@ -1427,6 +1428,7 @@ const en: Messages = {
     balanceHead: "Account balance",
     tier: (plan: string) => `${plan} plan`,
     quotaOut: (when: string) => `Resets ${when}`,
+    quotaSpent: "Quota used up",
     status: {
       ready: "Ready",
       syncing: "Syncing",

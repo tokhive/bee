@@ -52,11 +52,18 @@ func kimiGet(ctx context.Context, client *http.Client, origin, path, key string,
 	if res.StatusCode != http.StatusOK {
 		return fmt.Errorf("%s answered HTTP %d", path, res.StatusCode)
 	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(answer); err != nil {
-		return fmt.Errorf("%s not understood", path)
+	body, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if err != nil {
+		return errors.New(unanswered(path, err))
+	}
+	if json.Unmarshal(body, answer) != nil {
+		return fmt.Errorf("%s %w", path, errKimiNotUnderstood)
 	}
 	return nil
 }
+
+// errKimiNotUnderstood is an answer Kimi gave that Bee cannot read.
+var errKimiNotUnderstood = errors.New("not understood")
 
 // kimiBalance reads a pay-as-you-go account's available balance: its cash and
 // vouchers together, which is what Kimi lets a call spend.
@@ -113,10 +120,10 @@ func (l kimiLimit) ratio() (float64, bool) {
 // tier is the one field read of /me, which describes the person too; when it
 // cannot be read, the windows are returned without it.
 //
-// When a window is spent but not known, or known but not readable, the plan's
-// use is reported as unknown, which stops the key at once: Hive would take the
-// other windows, or the last reading, as leave to go on at the Provider's
-// expense.
+// When the answer cannot be read in full, or names a spent window Bee does not
+// know, the plan's use is reported as unknown, which stops the key at once:
+// Hive would take the other windows, or the last reading, as leave to go on at
+// the Provider's expense.
 func kimiCodingQuota(ctx context.Context, client *http.Client, origin, key string) (*keyUsage, error) {
 	var answer struct {
 		Usage  *kimiLimit `json:"usage"`
@@ -132,12 +139,14 @@ func kimiCodingQuota(ctx context.Context, client *http.Client, origin, key strin
 			ResetTime string          `json:"reset_time"`
 		} `json:"usages"`
 	}
-	if err := kimiGet(ctx, client, origin, kimiQuotaPath, key, &answer); err != nil {
+	// unread is why the plan's use cannot be told.
+	unread := ""
+	if err := kimiGet(ctx, client, origin, kimiQuotaPath, key, &answer); errors.Is(err, errKimiNotUnderstood) {
+		unread = "the answer is not in the form known"
+	} else if err != nil {
 		return nil, err
 	}
 	windows := map[int]kimiWindow{}
-	// unread is why the plan's use cannot be told.
-	unread := ""
 	// add keeps the fuller of two windows of one length, or the one that
 	// resets later: two spent ones stop the key alike, until both are over.
 	add := func(seconds int, ratio float64, resets string) {
@@ -162,13 +171,10 @@ func kimiCodingQuota(ctx context.Context, client *http.Client, origin, key strin
 			}
 			continue
 		}
-		// /usages leaves out a count that is zero, so a share left out is
-		// taken as zero too; one that is null or no number is unknown.
-		if window.UsedRatio != nil {
-			var err error
-			if ratio, err = strconv.ParseFloat(string(window.UsedRatio), 64); err != nil && seconds > 0 {
-				unread = name + " names no share used"
-			}
+		// A window not used yet says 0, so one that says nothing is unknown.
+		var err error
+		if ratio, err = strconv.ParseFloat(string(window.UsedRatio), 64); err != nil && seconds > 0 {
+			unread = name + " names no share used"
 		}
 		add(seconds, ratio, window.ResetTime)
 	}
@@ -187,13 +193,15 @@ func kimiCodingQuota(ctx context.Context, client *http.Client, origin, key strin
 	if answer.Usage != nil {
 		addLimit(604800, *answer.Usage)
 	}
+	// Every plan has a five-hour window and a longer one, a month or a week,
+	// and names them before they are used.
+	if _, ok := windows[18000]; unread == "" && (!ok || len(windows) < 2) {
+		unread = "a window of the plan is missing"
+	}
 	if unread != "" {
 		slog.Warn("Kimi membership's quota could not be understood", "module", "sync", "platform", "kimi_coding", "cause", unread)
-		// The five-hour window, which every plan has, stands for them all.
+		// The five-hour window stands for them all.
 		return &keyUsage{ObservedAt: time.Now().UTC(), Windows: []beewire.QuotaWindow{{Seconds: 18000}}}, nil
-	}
-	if len(windows) == 0 {
-		return nil, errors.New("the membership reported no quota window")
 	}
 	usage := &keyUsage{ObservedAt: time.Now().UTC()}
 	for seconds, window := range windows {

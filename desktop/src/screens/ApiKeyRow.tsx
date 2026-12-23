@@ -166,8 +166,9 @@ export function ApiKeyRow({ apiKey: key, status }: { apiKey: ApiKey; status: Key
   const stale = staleMinutes(usage?.observed_at);
   const tight = tightest(usage?.windows);
   const broke = usage?.balance !== undefined && Number(usage.balance) <= 0;
+  const resets = resetTime(status?.until, t);
   let quota: React.ReactNode;
-  if (isPlanKind(key.kind) && id === "exhausted" && status?.until) quota = <span className="text-[12.5px] text-warn">{k.quotaOut(resetTime(status.until, t))}</span>;
+  if (isPlanKind(key.kind) && id === "exhausted") quota = <span className="text-[12.5px] text-warn">{resets ? k.quotaOut(resets) : k.quotaSpent}</span>;
   else if (isPlanKind(key.kind) && stale !== null) quota = <span className="text-[12.5px] text-faint">{t.quota.updated(stale)}</span>;
   else if (isPlanKind(key.kind) && tight && id !== "noquota") quota = <WindowSummary window={tight} name={windowName(tight, t)} />;
   else if (isPlanKind(key.kind)) quota = <span className="text-[12.5px] text-faint">{k.noQuota}</span>;
@@ -270,7 +271,7 @@ export function ApiKeyRow({ apiKey: key, status }: { apiKey: ApiKey; status: Key
                 {id === "blocked" && status.reasons.length > 0 && <pre className="mt-1.5 mb-0 rounded-md bg-sunken p-2 font-mono text-[11.5px] whitespace-pre-wrap">{status.reasons.join("\n")}</pre>}
               </div>
             )}
-            {isPlanKind(key.kind) && usage?.windows?.length ? (
+            {isPlanKind(key.kind) && id !== "noquota" && usage?.windows?.length ? (
               <div>
                 <div className="mb-1.5 text-[11.5px] text-faint">
                   {t.quota.head}

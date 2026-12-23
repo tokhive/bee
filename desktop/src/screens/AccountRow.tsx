@@ -60,6 +60,7 @@ function QuotaSummary({ platform, account, syncing }: { platform?: PlatformState
 /** One window in a row's quota column: how much is used, and when it resets. */
 export function WindowSummary({ window, name }: { window: QuotaWindow; name: string }) {
   const { t } = useApp();
+  const resets = resetTime(window.reset_at, t);
   return (
     <div className="min-w-0">
       <div className="truncate text-xs text-fg2" title={t.card.quotaUsed(name, window.used_percent ?? 0)}>
@@ -68,7 +69,7 @@ export function WindowSummary({ window, name }: { window: QuotaWindow; name: str
       <div className="mt-1">
         <Bar used={window.used_percent} label={name} />
       </div>
-      {window.reset_at && <div className="mt-[3px] truncate text-xs text-muted tabular-nums">{t.quota.resets(resetTime(window.reset_at, t))}</div>}
+      {resets && <div className="mt-[3px] truncate text-xs text-muted tabular-nums">{t.quota.resets(resets)}</div>}
     </div>
   );
 }
@@ -142,11 +143,12 @@ export function Quota({ platform, account, syncing }: { platform?: PlatformState
 export function WindowItem({ window, name }: { window: QuotaWindow; name: string }) {
   const { t } = useApp();
   const used = window.used_percent;
+  const resets = resetTime(window.reset_at, t);
   return (
     <div role="listitem">
       <div className="mb-1 flex justify-between gap-3 text-xs">
         <span className="text-fg2">{used === null ? name : t.card.quotaUsed(name, used)}</span>
-        <span className="text-muted tabular-nums">{used === null ? t.quota.noData : window.reset_at ? t.quota.resets(resetTime(window.reset_at, t)) : ""}</span>
+        <span className="text-muted tabular-nums">{used === null ? t.quota.noData : resets && t.quota.resets(resets)}</span>
       </div>
       <Bar used={used} label={name} />
     </div>

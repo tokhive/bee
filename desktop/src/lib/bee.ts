@@ -195,8 +195,8 @@ export type Review = {
   paused_until?: string;
 };
 
-/** The official API keys the app adds: OpenAI's, Claude's, Google's two (Gemini API and Vertex AI), Zhipu's two and Kimi's. */
-export type ApiKind = "openai_api" | "claude_api" | "gemini_api" | "vertex_api" | "zhipu_api" | "zhipu_coding" | "kimi_api";
+/** The official API keys the app adds: OpenAI's, Claude's, Google's two (Gemini API and Vertex AI), Zhipu's two and Kimi's two. */
+export type ApiKind = "openai_api" | "claude_api" | "gemini_api" | "vertex_api" | "zhipu_api" | "zhipu_coding" | "kimi_coding" | "kimi_api";
 
 /** What Hive says of one official key, Bee's beewire.OfficialAPISupply. */
 export type OfficialSupply = {

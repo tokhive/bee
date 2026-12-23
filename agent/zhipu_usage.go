@@ -44,9 +44,10 @@ const (
 // keyUsage is what a Zhipu or Kimi key has left, as the control interface shows it.
 type keyUsage struct {
 	ObservedAt time.Time `json:"observed_at"`
-	// Plan is a Coding Plan's tier, as Zhipu names it: lite, pro, max.
+	// Plan is a plan's tier: a Coding Plan's as Zhipu names it (lite, pro,
+	// max), a Kimi membership's in lower case (plus, pro, max).
 	Plan string `json:"plan,omitempty"`
-	// Windows are a Coding Plan's quota windows: five hours and a week.
+	// Windows are a plan's quota windows: five hours, and a week or a month.
 	Windows []beewire.QuotaWindow `json:"windows,omitempty"`
 	// Balance is a pay-as-you-go account's available balance, in yuan.
 	Balance string `json:"balance,omitempty"`
@@ -134,6 +135,8 @@ func keyUsageReader(kind string) func(context.Context, *http.Client, string, str
 		return zhipuQuota
 	case "zhipu_api":
 		return zhipuBalance
+	case "kimi_coding":
+		return kimiCodingQuota
 	case "kimi_api":
 		return kimiBalance
 	}
@@ -267,11 +270,11 @@ func balanceLeft(amount float64) *keyUsage {
 	return &keyUsage{ObservedAt: time.Now().UTC(), Balance: strconv.FormatFloat(cents/100, 'f', 2, 64)}
 }
 
-// keyQuotaReading keeps a Coding Plan key's last quota for its status reports
-// to Hive. The quota is read beside the synchronization, never in its way: a
-// report carries what the read before it found, at most every
-// keyUsageInterval, and a failed read is tried again after keyUsageRetry
-// while the last answer stands.
+// keyQuotaReading keeps a plan key's last quota for its status reports to
+// Hive. The quota is read beside the synchronization, never in its way: a
+// report carries what the read before it found, asked for at most every
+// quotaEvery of its platform, and a failed read is tried again after
+// keyUsageRetry while the last answer stands.
 type keyQuotaReading struct {
 	mu      sync.Mutex
 	key     string
@@ -281,8 +284,9 @@ type keyQuotaReading struct {
 }
 
 // last is the quota of the key print last read, nil before the first answer
-// or after Zhipu refused the key; when a read is due it starts one with read.
-func (r *keyQuotaReading) last(print string, read func(context.Context) (*keyUsage, error)) *beewire.KeyQuota {
+// or after the vendor refused the key; when a read is due it starts one with
+// read.
+func (r *keyQuotaReading) last(p *officialAPIPlatform, print string, read func(context.Context) (*keyUsage, error)) *beewire.KeyQuota {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.key != print {
@@ -310,14 +314,19 @@ func (r *keyQuotaReading) last(print string, read func(context.Context) (*keyUsa
 				// A tier Hive would refuse is left out, not the windows.
 				quota.Plan = ""
 			}
+			if usage.Plan == "" && r.quota != nil {
+				// The windows were read without the tier, which changes
+				// far less often. A tier left out just now is another one.
+				quota.Plan = r.quota.Plan
+			}
 			if quota.Valid() {
-				r.quota, r.due = quota, time.Now().Add(keyUsageInterval)
+				r.quota, r.due = quota, time.Now().Add(p.quotaEvery)
 			}
 		case errors.Is(err, errKeyRefused):
 			// The key's status says why; an old answer would mislead.
 			r.quota = nil
 		default:
-			slog.Warn("Zhipu Coding Plan quota could not be read", "module", "sync", "platform", "zhipu_coding", "cause", err)
+			slog.Warn("plan quota could not be read", "module", "sync", "platform", p.name, "cause", err)
 		}
 	}()
 	return r.quota

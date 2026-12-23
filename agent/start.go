@@ -45,7 +45,7 @@ Google (Antigravity) has no official sign-in on this machine to read, so Bee kee
 
 Official API keys (Zhipu GLM, Kimi, OpenAI API):
   bee api-key list           the keys this device supplies and whether each takes work
-  bee api-key add --kind K   add a key: zhipu_api, zhipu_coding, kimi_api or openai_api
+  bee api-key add --kind K   add a key: zhipu_api, zhipu_coding, kimi_coding, kimi_api or openai_api
   bee api-key models --kind K [--models ID,...]   show or choose the models to supply
   bee api-key remove --id ID stop supplying a key and have Hive forget it
 
@@ -236,12 +236,16 @@ func printSupplyStatus(out io.Writer, platform string, supply beewire.PlatformSu
 }
 
 // officialReasonLabels says why an official key takes no new work, and what
-// the Provider can do about it.
+// the Provider can do about it. Only a Kimi Code key is held to its quota, so
+// only it gets ReasonQuotaUnknown.
 var officialReasonLabels = map[string]string{
 	beewire.ReasonManuallyPaused:      "paused in the console",
 	beewire.ReasonBanned:              "banned by administrator",
 	beewire.ReasonOffline:             "no running Bee is carrying this key",
 	beewire.ReasonRateLimited:         "upstream rate limit cooldown active",
+	beewire.ReasonPlanNotConfigured:   "Hive has not set how much this plan may supply; contact its administrator",
+	beewire.ReasonQuotaUnknown:        "the plan's quota has not been read lately; Bee reads it every minute",
+	beewire.ReasonQuotaExhausted:      "a quota window of the plan is spent",
 	beewire.ReasonAPIKeyNotRegistered: "key not registered yet; bee run registers it",
 	beewire.ReasonAPIKeyUnverified:    "the key's model listing has not been read; check the key and the connection to the vendor",
 	beewire.ReasonAPIKeyNoModels:      "none of the selected models is on the key's listing and sold by Hive",
@@ -298,8 +302,8 @@ func officialAPIStatus(ctx context.Context, client *http.Client, state localStat
 		if !ok {
 			label = reason
 		}
-		if reason == beewire.ReasonRateLimited && supply.BlockedUntil != nil {
-			label += " until " + supply.BlockedUntil.Local().Format("15:04")
+		if (reason == beewire.ReasonRateLimited || reason == beewire.ReasonQuotaExhausted) && supply.BlockedUntil != nil {
+			label += " until " + clockOrDate(*supply.BlockedUntil)
 		}
 		reasons = append(reasons, label)
 	}
@@ -314,6 +318,16 @@ func officialAPIStatus(ctx context.Context, client *http.Client, state localStat
 	if len(supply.DeniedModels) > 0 {
 		fmt.Fprintf(out, "  %-10s refused by the vendor: %s\n", "", strings.Join(supply.DeniedModels, ", "))
 	}
+}
+
+// clockOrDate is the time of day at, with its date when that is another day:
+// a monthly quota may reset weeks from now.
+func clockOrDate(at time.Time) string {
+	at = at.Local()
+	if at.Format(time.DateOnly) == time.Now().Format(time.DateOnly) {
+		return at.Format("15:04")
+	}
+	return at.Format("2006-01-02 15:04")
 }
 
 func fileExists(path string) bool {

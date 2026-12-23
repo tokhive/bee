@@ -36,12 +36,13 @@ var apiKeyPlatforms = map[string]*officialAPIPlatform{
 	"vertex_api":   &vertexAPI,
 	"zhipu_api":    &zhipuAPI,
 	"zhipu_coding": &zhipuCoding,
+	"kimi_coding":  &kimiCoding,
 	"kimi_api":     &kimiAPI,
 }
 
 // apiKeyKinds lists apiKeyPlatforms in the order the app, bee api-key and
 // the menu show them.
-var apiKeyKinds = []string{"openai_api", "claude_api", "gemini_api", "vertex_api", "zhipu_api", "zhipu_coding", "kimi_api"}
+var apiKeyKinds = []string{"openai_api", "claude_api", "gemini_api", "vertex_api", "zhipu_api", "zhipu_coding", "kimi_coding", "kimi_api"}
 
 type apiKeyRecord struct {
 	ID   string `json:"id"`
@@ -85,7 +86,7 @@ type apiKeyView struct {
 	Supply  *beewire.OfficialAPISupply `json:"supply,omitempty"`
 	Problem *controlProblem            `json:"problem,omitempty"`
 	// Usage, for a Zhipu or Kimi key, is what its vendor last said it has
-	// left: a Coding Plan's quota windows, a pay-as-you-go account's balance.
+	// left: a plan's quota windows, a pay-as-you-go account's balance.
 	Usage *keyUsage `json:"usage,omitempty"`
 	// ListedModels are the models the key's listing showed when the app
 	// added or replaced it; a key written by hand has none.
@@ -402,7 +403,7 @@ func (cfg *egressConfig) keepOnlyKeySource(kind string) bool {
 	for _, source := range []struct {
 		name  string
 		field **officialAPISource
-	}{{"openai_api", &cfg.OpenAIAPI}, {"claude_api", &cfg.ClaudeAPI}, {"gemini_api", &cfg.GeminiAPI}, {"vertex_api", &cfg.VertexAPI}, {"zhipu_api", &cfg.ZhipuAPI}, {"zhipu_coding", &cfg.ZhipuCoding}, {"kimi_api", &cfg.KimiAPI}} {
+	}{{"openai_api", &cfg.OpenAIAPI}, {"claude_api", &cfg.ClaudeAPI}, {"gemini_api", &cfg.GeminiAPI}, {"vertex_api", &cfg.VertexAPI}, {"zhipu_api", &cfg.ZhipuAPI}, {"zhipu_coding", &cfg.ZhipuCoding}, {"kimi_coding", &cfg.KimiCoding}, {"kimi_api", &cfg.KimiAPI}} {
 		if source.name == kind {
 			found = *source.field != nil
 		} else {

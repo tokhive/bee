@@ -39,6 +39,7 @@ const logos: Record<string, (props: { size?: number }) => React.ReactNode> = {
   vertex_api: GoogleLogo,
   zhipu_api: ZhipuLogo,
   zhipu_coding: ZhipuLogo,
+  kimi_coding: KimiLogo,
   kimi_api: KimiLogo,
 };
 

@@ -99,7 +99,8 @@ const apiKeyUsage = `bee api-key manages the official API keys this device suppl
 
 KIND is openai_api, claude_api, gemini_api (a Google AI Studio key),
 vertex_api (a Vertex AI key), zhipu_api (Zhipu pay-as-you-go key),
-zhipu_coding (Zhipu Coding Plan key) or kimi_api (Kimi pay-as-you-go key).
+zhipu_coding (Zhipu Coding Plan key), kimi_coding (Kimi Code membership
+key) or kimi_api (Kimi pay-as-you-go key).
 Up to 16 OpenAI API keys share one model selection; every other kind takes
 one key. add checks the key with
 its provider and supplies every model it lists. Vertex AI lists none to a
@@ -142,6 +143,7 @@ var apiKeyKindLabels = map[string]struct{ en, zh string }{
 	"vertex_api":   {"Vertex AI API", "Vertex AI API"},
 	"zhipu_api":    {"Zhipu pay-as-you-go", "智谱按量"},
 	"zhipu_coding": {"Zhipu Coding Plan", "智谱 Coding Plan"},
+	"kimi_coding":  {"Kimi Code membership", "Kimi Code 会员"},
 	"kimi_api":     {"Kimi pay-as-you-go", "Kimi 按量"},
 }
 

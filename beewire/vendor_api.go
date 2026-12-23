@@ -8,8 +8,8 @@ const (
 	ZhipuVendor = "zhipu"
 	KimiVendor  = "kimi"
 	// VendorRegionCN is the vendor's mainland site, open.bigmodel.cn for
-	// Zhipu and api.moonshot.cn for Kimi; it is the only region served so
-	// far.
+	// Zhipu, api.moonshot.cn and api.kimi.com for Kimi; it is the only
+	// region served so far.
 	VendorRegionCN = "cn"
 	// VendorModePAYG is a key billed to the Provider's balance;
 	// VendorModeCoding is a coding subscription's key, which draws on the
@@ -38,11 +38,12 @@ var vendorPlatforms = map[[3]string]string{
 	{ZhipuVendor, VendorRegionCN, VendorModePAYG}:   "zhipu_api",
 	{ZhipuVendor, VendorRegionCN, VendorModeCoding}: "zhipu_coding",
 	{KimiVendor, VendorRegionCN, VendorModePAYG}:    "kimi_api",
+	{KimiVendor, VendorRegionCN, VendorModeCoding}:  "kimi_coding",
 }
 
 // Platform is the source Hive keeps the key under, one per vendor and mode:
-// zhipu_api for a pay-as-you-go key, zhipu_coding for a Coding Plan key. It
-// is empty for a vendor, region or mode Hive does not serve.
+// zhipu_api for a pay-as-you-go key, zhipu_coding for a Coding Plan key,
+// kimi_coding for a Kimi Code membership key. It is empty for a vendor, region or mode Hive does not serve.
 func (k VendorAPIKey) Platform() string {
 	return vendorPlatforms[[3]string{k.Vendor, k.Region, k.Mode}]
 }

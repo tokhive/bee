@@ -40,10 +40,13 @@ type OfficialAPIStatus struct {
 	KeyFingerprint string   `json:"key_fingerprint"`
 	Ready          bool     `json:"ready"`
 	Models         []string `json:"models"`
-	// Quota is what a Zhipu Coding Plan key's account has left, as Bee last
-	// read it from Zhipu, sent only to a Hive whose registration answer says
-	// it takes one (key_quota). Hive shows it to the Provider and does not
-	// dispatch by it: Zhipu's own refusals stop the key (Hive ADR 0059).
+	// Quota is what a Zhipu Coding Plan or Kimi Code membership key's account
+	// has left, as Bee last read it from the vendor, sent only to a Hive whose
+	// registration answer says it takes one (key_quota). Hive shows Zhipu's to
+	// the Provider and does not dispatch by it: Zhipu's own refusals stop the
+	// key (Hive ADR 0059). It does dispatch by Kimi's: a member with Extra
+	// Usage on is charged past the quota with no refusal, so a spent window, or
+	// no recent reading, holds the key back (Hive ADR 0063).
 	Quota *KeyQuota `json:"quota,omitempty"`
 }
 
@@ -51,9 +54,9 @@ func (s OfficialAPIStatus) Valid() bool {
 	return s.Lease != "" && validFingerprint(s.KeyFingerprint) && ValidModelIDs(s.Models) && (s.Quota == nil || s.Quota.Valid())
 }
 
-// KeyQuota is a plan key's quota: its tier, as the vendor names it (lite,
-// pro, max), and its windows, a five-hour one and, for newer plans, a weekly
-// one.
+// KeyQuota is a plan key's quota: its tier, as the vendor names it in lower
+// case (lite, plus, pro, max), and its windows: five hours, a week, a month,
+// as the plan has them.
 type KeyQuota struct {
 	ObservedAt time.Time     `json:"observed_at"`
 	Plan       string        `json:"plan,omitempty"`
@@ -80,11 +83,12 @@ func (q KeyQuota) Valid() bool {
 // OfficialAPISupply is Hive's answer to a Bee asking about its Provider's
 // official key (GET /api/bee/openai-api/status, /api/bee/claude-api/status,
 // /api/bee/gemini-api/status or /api/bee/vertex-api/status) or compatible
-// vendor key (/api/bee/zhipu-api/status, /api/bee/zhipu-coding/status, /api/bee/kimi-api/status):
+// vendor key (/api/bee/zhipu-api/status, /api/bee/zhipu-coding/status,
+// /api/bee/kimi-api/status, /api/bee/kimi-coding/status):
 // which key Hive holds, whether it takes new work, and why not.
 type OfficialAPISupply struct {
 	// Platform is openai_api, claude_api, gemini_api, vertex_api, zhipu_api,
-	// zhipu_coding or kimi_api.
+	// zhipu_coding, kimi_api or kimi_coding.
 	Platform string `json:"platform"`
 	// KeyFingerprint is the key Hive last registered for the Provider, empty
 	// when none is registered. A Bee holding another key has not registered
@@ -92,8 +96,9 @@ type OfficialAPISupply struct {
 	KeyFingerprint string `json:"key_fingerprint"`
 	Ready          bool   `json:"ready"`
 	// Reasons say why the key takes no new work: ReasonManuallyPaused,
-	// ReasonBanned, ReasonRateLimited, ReasonOffline or one of the
-	// ReasonAPIKey reasons.
+	// ReasonBanned, ReasonRateLimited, ReasonOffline, one of the
+	// ReasonAPIKey reasons or, for a plan's key, ReasonPlanNotConfigured,
+	// ReasonQuotaUnknown or ReasonQuotaExhausted.
 	Reasons []string `json:"reasons"`
 	// Models are the selected models the key's listing shows that Hive sells
 	// and the upstream has not refused. UnsoldModels are listed models Hive
@@ -102,7 +107,8 @@ type OfficialAPISupply struct {
 	UnsoldModels  []string `json:"unsold_models"`
 	DeniedModels  []string `json:"denied_models"`
 	MaxConcurrent int      `json:"max_concurrent"`
-	// BlockedUntil is when an upstream rate limit on the key ends.
+	// BlockedUntil is when an upstream rate limit on the key ends, or when
+	// its spent quota window resets.
 	BlockedUntil *time.Time `json:"blocked_until,omitempty"`
 	// Device is what Hive sees of the asking Bee's own device, so it can
 	// tell its Provider why the key is not registered or is offline. A

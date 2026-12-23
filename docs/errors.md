@@ -468,7 +468,15 @@ Kimi 按量 Key 供给配置无效。`kimi_api.models` 必须选择 1–512 个�
 
 ### BEE-CONFIG-KIMI-API-KEY
 
-Kimi 按量 Key 文件不可读取或内容无效。`kimi_api.key_file` 必须是普通文件的绝对路径、仅当前用户可读写（`chmod 600`），内容为单个在 Kimi 开放平台（platform.kimi.com）创建的 Key。Kimi Code 会员的 Key 属于另一个站点，不能放在这里。Key 不应写入配置文件、日志或命令参数。
+Kimi 按量 Key 文件不可读取或内容无效。`kimi_api.key_file` 必须是普通文件的绝对路径、仅当前用户可读写（`chmod 600`），内容为单个在 Kimi 开放平台（platform.kimi.com）创建的 Key。Kimi Code 会员的 Key 属于另一个站点，应放在 `kimi_coding`。Key 不应写入配置文件、日志或命令参数。
+
+### BEE-CONFIG-KIMI-CODING
+
+Kimi Code 会员 Key 供给配置无效。`kimi_coding.models` 必须选择 1–512 个不重复的模型 ID，写 Kimi Code 自己的名称（如 `k3.1-pro`，不是 `kimi-k3.1-pro`）；Kimi Key 不接受 `project`。`local_url` 仅用于全部目标均为 loopback 的本地测试。
+
+### BEE-CONFIG-KIMI-CODING-KEY
+
+Kimi Code 会员 Key 文件不可读取或内容无效。`kimi_coding.key_file` 必须是普通文件的绝对路径、仅当前用户可读写（`chmod 600`），内容为单个在 Kimi Code 控制台创建的 Key。开放平台（platform.kimi.com）的按量 Key 应放在 `kimi_api`。Key 不应写入配置文件、日志或命令参数。
 
 ### BEE-CONFIG-ZHIPU-CODING
 

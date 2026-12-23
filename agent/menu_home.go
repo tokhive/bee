@@ -122,7 +122,7 @@ func (m *managementMenu) suppliedNames(path string) ([]string, error) {
 	for _, p := range configuredPlatforms(cfg) {
 		names = append(names, platformName(p))
 	}
-	if cfg.OpenAIAPI != nil || cfg.ZhipuAPI != nil || cfg.ZhipuCoding != nil || cfg.KimiAPI != nil || cfg.ClaudeAPI != nil || cfg.GeminiAPI != nil || cfg.VertexAPI != nil {
+	if cfg.OpenAIAPI != nil || cfg.ZhipuAPI != nil || cfg.ZhipuCoding != nil || cfg.KimiCoding != nil || cfg.KimiAPI != nil || cfg.ClaudeAPI != nil || cfg.GeminiAPI != nil || cfg.VertexAPI != nil {
 		names = append(names, m.text("API keys", "API Key"))
 	}
 	return names, nil

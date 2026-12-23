@@ -51,11 +51,12 @@ export function windowName(window: QuotaWindow, t: Messages, platform?: string):
   return window.scope ? t.quota.scoped(name, planLabel(window.scope)) : name;
 }
 
-/** 16:30 today, 周四 09:00 within a week, 11/30 09:00 later. */
+/** 16:30 today, 周四 09:00 within a week, 11/30 09:00 later; empty for no time. */
 export function resetTime(iso: string | undefined, t: Messages, now = new Date()): string {
   if (!iso) return "";
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
+  // Bee sends year 1 for a window that names no reset, such as one not begun.
+  if (Number.isNaN(d.getTime()) || d.getTime() <= 0) return "";
   const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
   const sameDay = d.toDateString() === now.toDateString();
   if (sameDay) return time;

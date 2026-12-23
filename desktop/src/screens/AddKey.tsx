@@ -9,7 +9,7 @@ import { Button } from "../components/ui/button";
 import { Callout } from "../components/ui/bits";
 import { toBeeError, type ApiKey, type ApiKind } from "../lib/bee";
 import { describeError } from "../lib/errors";
-import { KEY_GROUPS, keyKindOpen, type KeyGroup } from "../lib/model";
+import { KEY_GROUPS, isPlanKind, keyKindOpen, type KeyGroup } from "../lib/model";
 import { AddPanel, Option } from "./AddAccount";
 
 /** A provider's kinds of key, Google's or Zhipu's: which one to add. */
@@ -48,7 +48,7 @@ export function KeyKindStep({ group, onBack, onPick }: { group: KeyGroup; onBack
           </Option>
         ))}
       </div>
-      {kind === "zhipu_coding" && <Callout tone="warn">{k.codingWarning}</Callout>}
+      {kind && isPlanKind(kind) && <Callout tone="warn">{k.planWarning[kind]}</Callout>}
     </AddPanel>
   );
 }
@@ -68,6 +68,7 @@ export function KeyStep({ kind, steps, replacing, onBack }: { kind: ApiKind; ste
     go({ name: "settings" });
   };
   const names = k.kinds[kind];
+  const fullName = isPlanKind(kind) ? `${names.name} ${names.plan}` : names.name;
   const [key, setKey] = React.useState("");
   const [name, setName] = React.useState("");
   // Vertex AI needs the key's project; a replacement keeps the one it had.
@@ -108,7 +109,7 @@ export function KeyStep({ kind, steps, replacing, onBack }: { kind: ApiKind; ste
   const replacingLabel = replacing ? k.label(replacing.name || names.name, replacing.last4) : "";
   return (
     <AddPanel
-      title={replacing ? k.replaceTitle : k.addTitle(kind === "zhipu_coding" ? `${names.name} Coding Plan` : names.name)}
+      title={replacing ? k.replaceTitle : k.addTitle(fullName)}
       sub={replacing ? k.replaceSub(replacingLabel) : onboarding ? undefined : k.keyStep(steps)}
       footer={
         <>
@@ -214,7 +215,8 @@ export function KeyStep({ kind, steps, replacing, onBack }: { kind: ApiKind; ste
           )}
         </Callout>
       )}
-      {kind === "zhipu_coding" && !replacing && <p className="m-0 text-xs text-warn">{k.codingNote}</p>}
+      {/* A new Kimi key may be another membership's, with Extra Usage on. */}
+      {isPlanKind(kind) && (!replacing || kind === "kimi_coding") && <p className="m-0 text-xs text-warn">{k.planNote[kind]}</p>}
       <p className="m-0 text-xs text-muted">{kind === "vertex_api" ? k.vertexCheckNote : k.checkNote}</p>
     </AddPanel>
   );

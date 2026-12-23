@@ -238,14 +238,81 @@ describe("API keys", () => {
     expect(await screen.findByRole("article", { name: "Claude API ·Cl4u" })).toBeInTheDocument();
   });
 
-  it("adds a Kimi key in two steps, and shows the balance it draws on", async () => {
+  it("Kimi asks which kind first, and a membership key shows its quota", async () => {
+    const shell = await show([], (method, path) => {
+      if (method === "POST" && path === "/v1/api-keys")
+        return {
+          ...company,
+          id: "acc_kimicode",
+          kind: "kimi_coding",
+          name: "",
+          last4: "Kc0d",
+          models: ["k3.1-pro"],
+          supply: supply({ platform: "kimi_coding", ready: false, reasons: ["quota_exhausted"], models: ["k3.1-pro"], blocked_until: new Date(Date.now() + 2 * 3600e3).toISOString() }),
+          usage: { observed_at: new Date().toISOString(), plan: "plus", windows: [{ seconds: 18000, used_percent: 100, reset_at: new Date(Date.now() + 2 * 3600e3).toISOString() }, { seconds: 2592000, used_percent: 12, reset_at: new Date(Date.now() + 20 * 86400e3).toISOString() }] },
+        };
+    });
+    const dialog = await openAdd();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^Kimi/ }));
+    // Past the quota, Extra Usage charges the person's own balance.
+    await userEvent.click(screen.getByRole("radio", { name: /会员 Key/ }));
+    expect(screen.getByText(/关掉 Extra Usage/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "下一步" }));
+    expect(screen.getByRole("heading", { name: "添加 Kimi Code 会员 Key" })).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Key"), "sk-kimi-Kc0d");
+    await userEvent.click(screen.getByRole("button", { name: "验证并开始共享" }));
+    expect(shell.calls).toContainEqual({ method: "POST", path: "/v1/api-keys", body: { kind: "kimi_coding", key: "sk-kimi-Kc0d" } });
+    const row = await screen.findByRole("article", { name: "Kimi Code ·Kc0d" });
+    expect(within(row).getByText("额度用完")).toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "展开详情" }));
+    expect(within(row).getByText("30 天 · 已用 12%")).toBeInTheDocument();
+    expect(within(row).getByText(/Plus 套餐/)).toBeInTheDocument();
+    expect(within(row).getByText(/关掉 Extra Usage/)).toBeInTheDocument();
+  });
+
+  it("shows no reset for a window that has none, and warns again when a membership key is replaced", async () => {
+    const windows = [{ seconds: 18000, used_percent: 7, reset_at: "0001-01-01T00:00:00Z" }, { seconds: 2592000, used_percent: 1, reset_at: new Date(Date.now() + 20 * 86400e3).toISOString() }];
+    await show([{ ...coding, kind: "kimi_coding", supply: supply({ platform: "kimi_coding", key_fingerprint: print("c0d1") }), usage: { observed_at: new Date().toISOString(), plan: "plus", windows } }]);
+    const row = await screen.findByRole("article", { name: "Kimi Code ·mT3e" });
+    expect(within(row).getByText("5 小时 · 已用 7%")).toBeInTheDocument();
+    expect(within(row).queryByText(/重置/)).not.toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "展开详情" }));
+    // Only the monthly window names one.
+    expect(within(row).getAllByText(/ 重置$/)).toHaveLength(1);
+    await userEvent.click(within(row).getByRole("button", { name: "更多操作" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "更换 Key" }));
+    expect(within(screen.getByRole("dialog")).getByText(/关掉 Extra Usage/)).toBeInTheDocument();
+  });
+
+  it("says why a plan's key waits for its quota or its concurrency", async () => {
+    const key = (id: string, reasons: string[]): ApiKey => ({ ...coding, id, kind: "kimi_coding", last4: id, key_fingerprint: print(id), supply: supply({ platform: "kimi_coding", key_fingerprint: print(id), ready: false, reasons }) });
+    const windows = [{ seconds: 18000, used_percent: 41, reset_at: new Date(Date.now() + 3600e3).toISOString() }];
+    const read = (minutes: number) => ({ observed_at: new Date(Date.now() - minutes * 60e3).toISOString(), plan: "plus", windows });
+    await show([{ ...key("a1a1", ["quota_unknown"]), usage: read(6) }, { ...key("b2b2", ["plan_not_configured", "quota_unknown"]), usage: read(6) }, { ...key("c3c3", []), usage: read(40) }, { ...key("d4d4", ["quota_exhausted"]), usage: read(1) }]);
+    // An old reading is not shown as what is left now.
+    expect(screen.queryByText(/已用 41%/)).not.toBeInTheDocument();
+    expect(within(await screen.findByRole("article", { name: "Kimi Code ·c3c3" })).getByText(/40 分钟/)).toBeInTheDocument();
+    for (const last4 of ["a1a1", "b2b2"]) {
+      const waiting = screen.getByRole("article", { name: `Kimi Code ·${last4}` });
+      await userEvent.click(within(waiting).getByRole("button", { name: "展开详情" }));
+      expect(within(waiting).queryByText(/已用 41%/)).not.toBeInTheDocument();
+    }
+    // Hive may not know when a spent quota resets.
+    expect(within(screen.getByRole("article", { name: "Kimi Code ·d4d4" })).getByText("额度已用完")).toBeInTheDocument();
+    expect(within(await screen.findByRole("article", { name: "Kimi Code ·a1a1" })).getByText("正在读取额度")).toBeInTheDocument();
+    expect(within(screen.getByRole("article", { name: "Kimi Code ·b2b2" })).getByText("套餐未开放")).toBeInTheDocument();
+  });
+
+  it("adds a pay-as-you-go Kimi key, and shows the balance it draws on", async () => {
     const shell = await show([], (method, path) => {
       if (method === "POST" && path === "/v1/api-keys") return { ...company, id: "acc_kimi", kind: "kimi_api", name: "", last4: "Km1k", models: ["kimi-k3.1-pro"], supply: undefined, usage: { observed_at: new Date().toISOString(), balance: "49.58" } };
     });
     const dialog = await openAdd();
     await userEvent.click(within(dialog).getByRole("button", { name: /^Kimi/ }));
+    await userEvent.click(screen.getByRole("radio", { name: /按量付费/ }));
+    await userEvent.click(screen.getByRole("button", { name: "下一步" }));
     expect(screen.getByRole("heading", { name: "添加 Kimi Key" })).toBeInTheDocument();
-    expect(screen.getByText("第 2 步，共 2 步 · 粘贴 Key")).toBeInTheDocument();
+    expect(screen.getByText("第 3 步，共 3 步 · 粘贴 Key")).toBeInTheDocument();
     // Below ¥50 topped up, Kimi's limits leave the key nearly useless here.
     expect(screen.getByText(/累计充值满 50 元/)).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText("Key"), "sk-kimi-Km1k");

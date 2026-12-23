@@ -42,13 +42,14 @@ var keyListings = map[string][]string{
 	"vertex_api":   {"gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash"},
 	"zhipu_api":    {"glm-5.4", "glm-5.3", "glm-5.3-air", "glm-5v"},
 	"zhipu_coding": {"glm-5.4", "glm-5.3", "glm-5.3-air"},
+	"kimi_coding":  {"kimi-for-coding", "k3.1-pro", "k3"},
 	"kimi_api":     {"kimi-k3.1-pro", "kimi-k3"},
 }
 
 // Hive sells some of what the listings show.
-var soldModels = []string{"gpt-6", "gpt-6-mini", "gpt-5.5", "o5", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash", "glm-5.4", "glm-5.3", "glm-5.3-air", "kimi-k3.1-pro", "kimi-k3"}
+var soldModels = []string{"gpt-6", "gpt-6-mini", "gpt-5.5", "o5", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash", "glm-5.4", "glm-5.3", "glm-5.3-air", "kimi-k3.1-pro", "kimi-k3", "k3.1-pro", "k3"}
 
-var kindLabels = map[string]string{"openai_api": "OpenAI API", "claude_api": "Claude API", "gemini_api": "Gemini API", "vertex_api": "Vertex AI API", "zhipu_api": "Zhipu GLM", "zhipu_coding": "Zhipu GLM Coding Plan", "kimi_api": "Kimi API"}
+var kindLabels = map[string]string{"openai_api": "OpenAI API", "claude_api": "Claude API", "gemini_api": "Gemini API", "vertex_api": "Vertex AI API", "zhipu_api": "Zhipu GLM", "zhipu_coding": "Zhipu GLM Coding Plan", "kimi_coding": "Kimi Code", "kimi_api": "Kimi API"}
 
 func keyPrint(seed string) string {
 	sum := sha256.Sum256([]byte(seed))
@@ -67,7 +68,7 @@ func supplyOf(kind, print string, models []string, reasons ...string) *beewire.O
 	return s
 }
 
-// keyUsage is a Coding Plan's windows or a pay-as-you-go account's balance.
+// keyUsage is a plan's windows or a pay-as-you-go account's balance.
 type keyUsage struct {
 	ObservedAt time.Time             `json:"observed_at"`
 	Plan       string                `json:"plan,omitempty"`
@@ -85,6 +86,15 @@ func usageOf(kind string, low bool) *keyUsage {
 		return &keyUsage{ObservedAt: now, Plan: "lite", Windows: []beewire.QuotaWindow{
 			{Seconds: 18000, UsedPercent: &five, ResetAt: now.Add(2*time.Hour + 14*time.Minute)},
 			{Seconds: 604800, UsedPercent: &week, ResetAt: now.Add(4*24*time.Hour + 3*time.Hour)},
+		}}
+	case "kimi_coding":
+		five, month := 6, 1
+		if low {
+			five = 100
+		}
+		return &keyUsage{ObservedAt: now, Plan: "plus", Windows: []beewire.QuotaWindow{
+			{Seconds: 18000, UsedPercent: &five, ResetAt: now.Add(3*time.Hour + 40*time.Minute)},
+			{Seconds: 2592000, UsedPercent: &month, ResetAt: now.Add(21 * 24 * time.Hour)},
 		}}
 	case "zhipu_api", "kimi_api":
 		if low {
@@ -123,7 +133,7 @@ func baseKeys() []apiKey {
 func (m *mock) keyCheck(kind, key, project string) (int, string, string, []string) {
 	key, project = strings.TrimSpace(key), strings.TrimSpace(project)
 	if _, ok := keyListings[kind]; !ok {
-		return 400, "invalid_request", "kind must be openai_api, claude_api, gemini_api, vertex_api, zhipu_api, zhipu_coding or kimi_api", nil
+		return 400, "invalid_request", "kind must be openai_api, claude_api, gemini_api, vertex_api, zhipu_api, zhipu_coding, kimi_coding or kimi_api", nil
 	}
 	if kind == "vertex_api" && project == "" {
 		return 400, "invalid_request", "a Vertex AI API key needs the ID of the Google Cloud project it belongs to", nil
@@ -259,12 +269,18 @@ func (m *mock) apiKeyRoutes(mux *http.ServeMux) {
 			time.Sleep(3 * time.Second)
 			m.mu.Lock()
 			if i := slices.IndexFunc(m.w.apiKeys, func(k apiKey) bool { return k.ID == id }); i >= 0 {
-				if low {
+				usage := usageOf(kind, low)
+				if low && kind == "kimi_coding" {
+					// A spent plan waits for its quota, not for a top-up.
+					supply := supplyOf(kind, print, m.w.apiKeys[i].Models, beewire.ReasonQuotaExhausted)
+					supply.BlockedUntil = &usage.Windows[0].ResetAt
+					m.w.apiKeys[i].Supply = supply
+				} else if low {
 					m.w.apiKeys[i].Supply = supplyOf(kind, print, m.w.apiKeys[i].Models, beewire.ReasonAPIKeyOutOfCredit)
 				} else {
 					m.w.apiKeys[i].Supply = supplyOf(kind, print, m.w.apiKeys[i].Models)
 				}
-				m.w.apiKeys[i].Usage = usageOf(kind, low)
+				m.w.apiKeys[i].Usage = usage
 			}
 			m.mu.Unlock()
 			m.publish("api_keys")

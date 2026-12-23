@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/tokhive/bee/beewire"
 )
@@ -78,7 +79,7 @@ func reviewCommand(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprintln(out, "PR review tasks: off")
 	}
 	fmt.Fprintln(out, "This is separate from supplying Claude: bee pause and bee resume do not change it.")
-	for _, r := range reviewReadinessOf(ctx, "") {
+	for _, r := range reviewReadinessOf(ctx, "", *configPath) {
 		label := reviewExecutorLabel(r.Executor)
 		switch {
 		case !r.Installed:
@@ -87,6 +88,12 @@ func reviewCommand(ctx context.Context, args []string, out io.Writer) error {
 			fmt.Fprintf(out, "%s: refused, %s. Remove it to take these tasks: a third-party API cannot vouch for the model.\n", label, r.Blocked)
 		case r.NotReady.Why != "":
 			fmt.Fprintf(out, "%s: not taking tasks, %s. To fix: %s.\n", label, r.NotReady.Why, r.NotReady.Fix)
+		case time.Now().Before(r.PausedUntil):
+			fmt.Fprintf(out, "%s: paused, near or at its usage limit until %s.\n", label, r.PausedUntil.UTC().Format(time.RFC3339))
+		case r.PendingRecheck:
+			fmt.Fprintf(out, "%s: paused, waiting for a usage recheck before resuming.\n", label)
+		case time.Now().Before(r.QuotaExhaustedUntil):
+			fmt.Fprintf(out, "%s: ready (worker has not paused yet), but local usage reports quota exhausted until %s.\n", label, r.QuotaExhaustedUntil.UTC().Format(time.RFC3339))
 		default:
 			fmt.Fprintf(out, "%s: ready\n", label)
 		}

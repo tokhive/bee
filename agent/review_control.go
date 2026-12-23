@@ -111,6 +111,11 @@ type controlReviewExecutor struct {
 	Version  string `json:"version,omitempty"`
 	Reason   string `json:"reason,omitempty"`
 	Fix      string `json:"fix,omitempty"`
+	// PausedUntil is when this executor's usage limit resets, while it is
+	// held out of claims. PendingRecheck is true when a fallback pause
+	// expired and the worker is withholding claims until a usage recheck runs.
+	PausedUntil    *time.Time `json:"paused_until,omitempty"`
+	PendingRecheck bool       `json:"pending_recheck,omitempty"`
 	// Warnings are third-party settings reviews ignore.
 	Warnings []string `json:"warnings,omitempty"`
 }
@@ -139,10 +144,20 @@ func (w *reviewWorker) snapshot() controlReview {
 			}
 		}
 		w.mu.Lock()
+		now := time.Now()
 		if executor == beewire.AgentReviewClaude {
 			e.Version = w.version
+			if now.Before(w.claudePausedUntil) {
+				until := w.claudePausedUntil
+				e.PausedUntil = &until
+			}
 		} else {
 			e.Version = w.agyRelease
+			until, pending := w.agyEffectivePauseStateLocked(now)
+			if now.Before(until) {
+				e.PausedUntil = &until
+			}
+			e.PendingRecheck = pending
 		}
 		agyUnready, agyChecked := w.agyUnready, w.agyChecked
 		w.mu.Unlock()
@@ -155,6 +170,12 @@ func (w *reviewWorker) snapshot() controlReview {
 			e.Fix = "remove it: a third-party API cannot vouch for the model"
 		case executor == beewire.AgentReviewAgy && agyUnready.Why != "":
 			e.State, e.Reason, e.Fix = reviewExecutorNotReady, agyUnready.Why, agyUnready.Fix
+		case executor == beewire.AgentReviewAgy && e.PausedUntil != nil:
+			e.State = reviewExecutorNotReady
+			e.Reason = "agy is at its usage limit until " + e.PausedUntil.UTC().Format(time.RFC3339)
+		case executor == beewire.AgentReviewAgy && e.PendingRecheck:
+			e.State = reviewExecutorNotReady
+			e.Reason = "agy is waiting for a usage recheck before resuming"
 		case executor == beewire.AgentReviewAgy && agyChecked.IsZero():
 			e.State = reviewExecutorUnchecked
 		default:
@@ -207,6 +228,10 @@ func (c *controlServer) review(w http.ResponseWriter, r *http.Request) {
 	review := controlReview{Executors: []controlReviewExecutor{}, Running: []controlReviewTask{}, Concurrency: beewire.AgentReviewConcurrency}
 	if worker != nil {
 		review = worker.snapshot()
+	}
+	if r.URL.Query().Get("local") == "1" {
+		writeControlJSON(w, http.StatusOK, review)
+		return
 	}
 	state, binding := c.status.device()
 	if binding != bindingPaired || state.Identity == nil {

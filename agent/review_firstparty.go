@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/tokhive/bee/beewire"
 )
@@ -36,6 +40,11 @@ var claudeEnvPrefixes = []string{"ANTHROPIC_", "CLAUDE_CODE_USE_", "AWS_BEARER_T
 // credentials, or a gateway.
 var agyEnvNames = []string{"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL", "AGY_ADC_AUTH", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_APPLICATION_CREDENTIALS", "AGY_LLM_GATEWAY_MODELS"}
 
+// agyFileTokenNames are the credential files agy writes under
+// ~/.gemini/antigravity-cli on Linux when it stores its Google sign-in on
+// disk (for example after signing in over SSH, or without a desktop keyring).
+var agyFileTokenNames = []string{"antigravity-oauth-token-unified", "antigravity-oauth-token"}
+
 // claudeManagedSettings are the administrator's settings files, which claude
 // applies even with --restricted.
 var claudeManagedSettings = map[string][]string{
@@ -44,7 +53,8 @@ var claudeManagedSettings = map[string][]string{
 }[runtime.GOOS]
 
 // reviewEnv is the environment a review CLI runs in: the Bee's own, less the
-// variables that could send it elsewhere.
+// variables that could send it elsewhere. On headless Linux it also points
+// agy at its file-based token store when one exists on disk.
 func reviewEnv(executor string, environ []string) []string {
 	out := make([]string, 0, len(environ))
 	for _, entry := range environ {
@@ -57,7 +67,60 @@ func reviewEnv(executor string, environ []string) []string {
 		}
 		out = append(out, entry)
 	}
+	if executor == beewire.AgentReviewAgy {
+		out = agyFileAuthEnv(out, runtime.GOOS)
+	}
 	return out
+}
+
+// agyFileAuthEnv keeps agy on its file-based token store on headless Linux.
+// agy selects file storage directly when an SSH session variable is set;
+// under systemd (no SSH_* and no desktop display) it tries
+// org.freedesktop.secrets first and its fallback can fail to read
+// antigravity-oauth-token-unified. Setting SSH_CONNECTION=1 only when a
+// non-empty token file is already on disk leaves desktop keyring sign-ins
+// untouched.
+func agyFileAuthEnv(environ []string, goos string) []string {
+	if goos != "linux" {
+		return environ
+	}
+	var home string
+	for _, entry := range environ {
+		name, value, _ := strings.Cut(entry, "=")
+		if value == "" {
+			continue
+		}
+		switch name {
+		case "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "DISPLAY", "WAYLAND_DISPLAY":
+			return environ
+		case "HOME":
+			home = value
+		}
+	}
+	if !hasAgyFileToken(home) {
+		return environ
+	}
+	out := make([]string, 0, len(environ)+1)
+	for _, entry := range environ {
+		if name, _, _ := strings.Cut(entry, "="); name == "SSH_CONNECTION" {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, "SSH_CONNECTION=1")
+}
+
+func hasAgyFileToken(home string) bool {
+	if home == "" {
+		return false
+	}
+	dir := filepath.Join(home, ".gemini", "antigravity-cli")
+	for _, name := range agyFileTokenNames {
+		if info, err := os.Stat(filepath.Join(dir, name)); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // reviewSetting is a third-party setting found for one executor. Blocking
@@ -183,16 +246,26 @@ func (w *reviewWorker) refuse(executor, reason string) {
 // the settings that only bring a warning and, for agy, whether it is signed
 // in with a sandbox that runs (agyReadiness).
 type reviewReadiness struct {
-	Executor  string
-	Path      string
-	Blocked   string
-	Warnings  []string
-	Installed bool
-	NotReady  agyProblem
+	Executor            string
+	Path                string
+	Blocked             string
+	Warnings            []string
+	Installed           bool
+	NotReady            agyProblem
+	PausedUntil         time.Time
+	QuotaExhaustedUntil time.Time
+	PendingRecheck      bool
 }
 
-func reviewReadinessOf(ctx context.Context, proxy string) []reviewReadiness {
+type liveReviewExecutor struct {
+	state          string
+	pausedUntil    time.Time
+	pendingRecheck bool
+}
+
+func reviewReadinessOf(ctx context.Context, proxy, configPath string) []reviewReadiness {
 	home, _ := os.UserHomeDir()
+	live := liveReviewState(ctx, configPath)
 	var out []reviewReadiness
 	for _, executor := range []string{beewire.AgentReviewClaude, beewire.AgentReviewAgy} {
 		r := reviewReadiness{Executor: executor}
@@ -209,10 +282,84 @@ func reviewReadinessOf(ctx context.Context, proxy string) []reviewReadiness {
 				r.Warnings = append(r.Warnings, setting.Where)
 			}
 		}
+		var pauseFallback bool
 		if executor == beewire.AgentReviewAgy && r.Installed && r.Blocked == "" {
-			r.NotReady = agyReadiness(ctx, r.Path, proxy)
+			r.NotReady, r.PausedUntil, pauseFallback = agyCheckState(ctx, r.Path, proxy)
+		}
+		if state, ok := live[executor]; ok {
+			switch {
+			case state.pendingRecheck || !state.pausedUntil.IsZero():
+				// Prefer the running worker's live pause state over a freshly
+				// synthesized offline fallback deadline so repeated status
+				// checks do not extend the displayed timer.
+				r.PausedUntil = state.pausedUntil
+				r.PendingRecheck = state.pendingRecheck
+			case state.state == reviewExecutorReady:
+				// The running worker has not paused yet. Suppress a freshly
+				// synthesized offline fallback timer, but surface an explicit
+				// reset time as a local quota warning distinct from a live pause.
+				if !pauseFallback && !r.PausedUntil.IsZero() {
+					r.QuotaExhaustedUntil = r.PausedUntil
+				}
+				r.PausedUntil = time.Time{}
+				r.PendingRecheck = false
+			}
 		}
 		out = append(out, r)
+	}
+	return out
+}
+
+// liveReviewState asks a running Bee's local control interface for each
+// executor's effective pause deadline and pending-recheck state without
+// waiting on Hive, returning nil when Bee is offline.
+func liveReviewState(ctx context.Context, configPath string) map[string]liveReviewExecutor {
+	if configPath == "" {
+		return nil
+	}
+	socket := controlSocketPath(configPath)
+	reqCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	transport := &http.Transport{
+		DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) {
+			return dialControl(dctx, socket)
+		},
+	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://bee/v1/review?local=1", nil)
+	if err != nil {
+		return nil
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	var review controlReview
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&review); err != nil {
+		return nil
+	}
+	out := make(map[string]liveReviewExecutor, len(review.Executors))
+	for _, e := range review.Executors {
+		state := liveReviewExecutor{
+			state:          e.State,
+			pendingRecheck: e.PendingRecheck,
+		}
+		if e.PausedUntil != nil {
+			state.pausedUntil = *e.PausedUntil
+		}
+		out[e.Executor] = state
+	}
+	if review.PausedUntil != nil {
+		claude := out[beewire.AgentReviewClaude]
+		if review.PausedUntil.After(claude.pausedUntil) {
+			claude.pausedUntil = *review.PausedUntil
+			out[beewire.AgentReviewClaude] = claude
+		}
 	}
 	return out
 }

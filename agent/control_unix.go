@@ -3,6 +3,7 @@
 package bee
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net"
@@ -14,6 +15,10 @@ import (
 // configPath serves its control interface.
 func controlSocketPath(configPath string) string {
 	return filepath.Join(filepath.Dir(configPath), "control", "bee.sock")
+}
+
+func dialControl(ctx context.Context, path string) (net.Conn, error) {
+	return (&net.Dialer{}).DialContext(ctx, "unix", path)
 }
 
 // listenControl opens the control socket inside a directory only the owner can

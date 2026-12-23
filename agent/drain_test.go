@@ -563,6 +563,7 @@ func TestIdleDrainReportsBeforeCancel(t *testing.T) {
 		stop()
 	}, time.Minute)
 	status.setDrainController(dc)
+	dc.connected(dc.reportState())
 	syncDone := make(chan struct{})
 	go func() { defer close(syncDone); dc.syncLoop(runCtx) }()
 	defer func() { stop(); <-syncDone }()
@@ -573,6 +574,57 @@ func TestIdleDrainReportsBeforeCancel(t *testing.T) {
 	waitForDrain(t, "idle drain to cancel", func() bool { return runCtx.Err() != nil })
 	if !reportedAtCancel.Load() {
 		t.Fatal("run context was cancelled before the drain report completed")
+	}
+}
+
+// The report grace is only for a run Hive may know: a Bee that never reached
+// Hive stops at once, a connected one waits for an unanswered report, and a
+// connection request in flight is awaited until its outcome is known.
+func TestIdleDrainWaitsForReportOnlyAfterHandshake(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prepare func(*drainController)
+		want    time.Duration
+	}{
+		{"never_connected", func(*drainController) {}, 0},
+		{"connected", func(dc *drainController) { dc.connected(dc.reportState()) }, drainReportGrace},
+		{"handshake_failed", func(dc *drainController) { dc.handshakeStarted(); dc.handshakeFailed() }, 0},
+		{"handshake_unanswered", func(dc *drainController) { dc.handshakeStarted() }, drainReportGrace},
+		{"handshake_fails_while_stopping", func(dc *drainController) {
+			dc.handshakeStarted()
+			time.AfterFunc(time.Second, dc.handshakeFailed)
+		}, time.Second},
+		{"handshake_reports_drain_while_stopping", func(dc *drainController) {
+			dc.handshakeStarted()
+			time.AfterFunc(time.Second, func() { dc.connected(dc.reportState()) })
+		}, time.Second},
+		{"report_confirmed_before_handshake", func(dc *drainController) {
+			dc.handshakeStarted()
+			time.AfterFunc(500*time.Millisecond, func() { dc.finishReport(true, 0, reportConfirmed) })
+			time.AfterFunc(time.Second, func() { dc.connected(dc.reportState()) })
+		}, time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				status := newRunStatus()
+				status.setDevice(localState{Hive: "https://hive.example", Credential: "bee_credential", Identity: &beewire.Identity{ID: "dev_1"}}, bindingPaired)
+				cancelled := make(chan struct{})
+				dc := newDrainController(status, nil, func() { close(cancelled) }, time.Minute)
+				status.setDrainController(dc)
+				tc.prepare(dc)
+				started := time.Now()
+				if err := dc.SetDraining(true); err != nil {
+					t.Fatal(err)
+				}
+				<-cancelled
+				if got := time.Since(started); got != tc.want {
+					t.Fatalf("idle Bee stopped after %s, want %s", got, tc.want)
+				}
+				if code := status.leaveCode(); code != beewire.CloseDrained {
+					t.Fatalf("leave code = %d, want %d", code, beewire.CloseDrained)
+				}
+			})
+		})
 	}
 }
 
@@ -1083,6 +1135,7 @@ func TestStopWaitsForOpposingPendingReport(t *testing.T) {
 		stop()
 	}, time.Minute)
 	status.setDrainController(dc)
+	dc.connected(dc.reportState())
 	syncDone := make(chan struct{})
 	go func() { defer close(syncDone); dc.syncLoop(runCtx) }()
 	defer func() { stop(); <-syncDone }()

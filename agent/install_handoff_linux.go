@@ -351,6 +351,11 @@ func handoffDrainTimeout(command []byte) time.Duration {
 func (p *handoffBee) exited() (bool, error) {
 	poll := []unix.PollFd{{Fd: int32(p.pidfd), Events: unix.POLLIN}}
 	_, err := unix.Poll(poll, 0)
+	// A signal pending on this thread, such as the Go runtime's own preemption
+	// signal, interrupts even a poll that does not wait.
+	for errors.Is(err, unix.EINTR) {
+		_, err = unix.Poll(poll, 0)
+	}
 	if err != nil {
 		return false, fmt.Errorf("poll pidfd for PID %d: %w", p.pid, err)
 	}

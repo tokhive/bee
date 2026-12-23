@@ -113,9 +113,10 @@ func (l kimiLimit) ratio() (float64, bool) {
 // tier is the one field read of /me, which describes the person too; when it
 // cannot be read, the windows are returned without it.
 //
-// A window that is spent but not known, or known but not readable, fails the
-// reading: Hive would take the others as leave to go on, at the Provider's
-// expense. Without a reading it stops the key.
+// When a window is spent but not known, or known but not readable, the plan's
+// use is reported as unknown, which stops the key at once: Hive would take the
+// other windows, or the last reading, as leave to go on at the Provider's
+// expense.
 func kimiCodingQuota(ctx context.Context, client *http.Client, origin, key string) (*keyUsage, error) {
 	var answer struct {
 		Usage  *kimiLimit `json:"usage"`
@@ -126,7 +127,7 @@ func kimiCodingQuota(ctx context.Context, client *http.Client, origin, key strin
 			} `json:"window"`
 			Detail kimiLimit `json:"detail"`
 		} `json:"limits"`
-		Usages map[string]struct {
+		Usages map[string]*struct {
 			UsedRatio json.RawMessage `json:"used_ratio"`
 			ResetTime string          `json:"reset_time"`
 		} `json:"usages"`
@@ -135,14 +136,16 @@ func kimiCodingQuota(ctx context.Context, client *http.Client, origin, key strin
 		return nil, err
 	}
 	windows := map[int]kimiWindow{}
+	// unread is why the plan's use cannot be told.
+	unread := ""
 	// add keeps the fuller of two windows of one length, or the one that
 	// resets later: two spent ones stop the key alike, until both are over.
-	add := func(seconds int, ratio float64, resets string) error {
+	add := func(seconds int, ratio float64, resets string) {
 		if seconds <= 0 {
 			if ratio >= 1 {
-				return errors.New("the membership reported a spent quota window of unknown length")
+				unread = "a spent window of unknown length"
 			}
-			return nil
+			return
 		}
 		// A window that has not begun may have no reset.
 		reset, _ := time.Parse(time.RFC3339, resets)
@@ -150,43 +153,44 @@ func kimiCodingQuota(ctx context.Context, client *http.Client, origin, key strin
 		if have, ok := windows[seconds]; !ok || ratio > have.ratio || ratio == have.ratio && reset.After(have.reset) {
 			windows[seconds] = kimiWindow{ratio, reset}
 		}
-		return nil
 	}
 	for name, window := range answer.Usages {
 		seconds, ratio := kimiWindows[name], 0.0
+		if window == nil {
+			if seconds > 0 {
+				unread = name + " is empty"
+			}
+			continue
+		}
 		// /usages leaves out a count that is zero, so a share left out is
 		// taken as zero too; one that is null or no number is unknown.
 		if window.UsedRatio != nil {
 			var err error
 			if ratio, err = strconv.ParseFloat(string(window.UsedRatio), 64); err != nil && seconds > 0 {
-				return nil, fmt.Errorf("the membership's %s names no share used", name)
+				unread = name + " names no share used"
 			}
 		}
-		if err := add(seconds, ratio, window.ResetTime); err != nil {
-			return nil, err
-		}
+		add(seconds, ratio, window.ResetTime)
 	}
 	// addLimit adds a generic limit. One that does not say how much is used
 	// may only repeat a window usages names.
-	addLimit := func(seconds int, limit kimiLimit) error {
-		ratio, ok := limit.ratio()
-		if !ok {
-			if _, named := windows[seconds]; !named {
-				return errors.New("the membership reported a quota window without its use")
-			}
-			return nil
+	addLimit := func(seconds int, limit kimiLimit) {
+		if ratio, ok := limit.ratio(); ok {
+			add(seconds, ratio, limit.ResetTime)
+		} else if _, named := windows[seconds]; !named {
+			unread = "a limit does not say how much is used"
 		}
-		return add(seconds, ratio, limit.ResetTime)
 	}
 	for _, limit := range answer.Limits {
-		if err := addLimit(limit.Window.Duration*kimiUnits[limit.Window.TimeUnit], limit.Detail); err != nil {
-			return nil, err
-		}
+		addLimit(limit.Window.Duration*kimiUnits[limit.Window.TimeUnit], limit.Detail)
 	}
 	if answer.Usage != nil {
-		if err := addLimit(604800, *answer.Usage); err != nil {
-			return nil, err
-		}
+		addLimit(604800, *answer.Usage)
+	}
+	if unread != "" {
+		slog.Warn("Kimi membership's quota could not be understood", "module", "sync", "platform", "kimi_coding", "cause", unread)
+		// The five-hour window, which every plan has, stands for them all.
+		return &keyUsage{ObservedAt: time.Now().UTC(), Windows: []beewire.QuotaWindow{{Seconds: 18000}}}, nil
 	}
 	if len(windows) == 0 {
 		return nil, errors.New("the membership reported no quota window")

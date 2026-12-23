@@ -286,7 +286,12 @@ describe("API keys", () => {
 
   it("says why a plan's key waits for its quota or its concurrency", async () => {
     const key = (id: string, reasons: string[]): ApiKey => ({ ...coding, id, kind: "kimi_coding", last4: id, key_fingerprint: print(id), supply: supply({ platform: "kimi_coding", key_fingerprint: print(id), ready: false, reasons }) });
-    await show([key("a1a1", ["quota_unknown"]), key("b2b2", ["plan_not_configured", "quota_unknown"])]);
+    const windows = [{ seconds: 18000, used_percent: 41, reset_at: new Date(Date.now() + 3600e3).toISOString() }];
+    const read = (minutes: number) => ({ observed_at: new Date(Date.now() - minutes * 60e3).toISOString(), plan: "plus", windows });
+    await show([{ ...key("a1a1", ["quota_unknown"]), usage: read(6) }, key("b2b2", ["plan_not_configured", "quota_unknown"]), { ...key("c3c3", []), usage: read(40) }]);
+    // An old reading is not shown as what is left now.
+    expect(screen.queryByText(/已用 41%/)).not.toBeInTheDocument();
+    expect(within(await screen.findByRole("article", { name: "Kimi Code ·c3c3" })).getByText(/40 分钟/)).toBeInTheDocument();
     expect(within(await screen.findByRole("article", { name: "Kimi Code ·a1a1" })).getByText("正在读取额度")).toBeInTheDocument();
     expect(within(screen.getByRole("article", { name: "Kimi Code ·b2b2" })).getByText("套餐未开放")).toBeInTheDocument();
   });

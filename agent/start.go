@@ -236,7 +236,8 @@ func printSupplyStatus(out io.Writer, platform string, supply beewire.PlatformSu
 }
 
 // officialReasonLabels says why an official key takes no new work, and what
-// the Provider can do about it.
+// the Provider can do about it. Only a Kimi Code key is held to its quota, so
+// only it gets ReasonQuotaUnknown.
 var officialReasonLabels = map[string]string{
 	beewire.ReasonManuallyPaused:      "paused in the console",
 	beewire.ReasonBanned:              "banned by administrator",

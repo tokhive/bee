@@ -162,15 +162,17 @@ export function ApiKeyRow({ apiKey: key, status }: { apiKey: ApiKey; status: Key
   // which the plan column already explains. Hive's word that the quota ran
   // out wins over a reading that may be minutes old.
   const usage = key.usage;
+  // An old reading is not shown as what is left now; the details date it.
+  const stale = staleMinutes(usage?.observed_at);
   const tight = tightest(usage?.windows);
   const broke = usage?.balance !== undefined && Number(usage.balance) <= 0;
   let quota: React.ReactNode;
   if (isPlanKind(key.kind) && id === "exhausted" && status?.until) quota = <span className="text-[12.5px] text-warn">{k.quotaOut(resetTime(status.until, t))}</span>;
-  else if (isPlanKind(key.kind) && tight) quota = <WindowSummary window={tight} name={windowName(tight, t)} />;
+  else if (isPlanKind(key.kind) && stale !== null) quota = <span className="text-[12.5px] text-faint">{t.quota.updated(stale)}</span>;
+  else if (isPlanKind(key.kind) && tight && id !== "noquota") quota = <WindowSummary window={tight} name={windowName(tight, t)} />;
   else if (isPlanKind(key.kind)) quota = <span className="text-[12.5px] text-faint">{k.noQuota}</span>;
   else if (usage?.balance !== undefined) quota = <span className={cn("text-[12.5px] tabular-nums", broke ? "text-warn" : "text-fg2")}>{k.balance(usage.balance)}</span>;
   else quota = <span className="text-[12.5px] text-faint">{k.payg}</span>;
-  const stale = staleMinutes(usage?.observed_at);
 
   // A key written by hand is mended in egress.json, as the note says.
   const fix = id && !(id === "unreadable" && !own) ? k.fix[id] : undefined;

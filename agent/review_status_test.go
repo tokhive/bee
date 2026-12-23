@@ -1351,4 +1351,72 @@ func TestClaudeReconciliationIdentityRevDuplicateAgyBucketsAndWindowCap(t *testi
 			t.Fatalf("%d/%s should fall back cleanly: reached=%v err=%v", tc.status, tc.code, reached, swErr)
 		}
 	}
+
+	// 29. Overlong Unix socket path falls back directly instead of failing with EINVAL.
+	longCfg := filepath.Join(t.TempDir(), strings.Repeat("a", 120), "bee.json")
+	if _, reached, err := setLiveReviewSwitch(context.Background(), longCfg, localState{Hive: "https://hive.example", Credential: "bee_long"}, false); reached || err != nil {
+		t.Fatalf("overlong socket path should fall back cleanly: reached=%v err=%v", reached, err)
+	}
+
+	// 30. Replacing agy in locate clears agyPausedUntil as well as bucket pauses and windows.
+	wLoc := &reviewWorker{
+		agy:            "/opt/agy-old",
+		agyPausedUntil: now.Add(2 * time.Hour),
+		agyUsagePauses: map[string]agyBucketPause{"gemini-5h": {until: now.Add(time.Hour)}},
+		agyWindows:     []observedQuotaWindow{{window: beewire.QuotaWindow{Seconds: 5 * 3600, UsedPercent: &usedHigh, ResetAt: now.Add(time.Hour)}, observedAt: now}},
+		find: func(name, _ string) string {
+			if name == "agy" {
+				return "/opt/agy-new"
+			}
+			return ""
+		},
+	}
+	wLoc.locate(context.Background())
+	if wLoc.agyLimitedReason() != "" || len(wLoc.agyWindows) != 0 {
+		t.Fatalf("locate replacing agy left stale pause/windows: limited=%q windows=%+v", wLoc.agyLimitedReason(), wLoc.agyWindows)
+	}
+
+	// 31. Bounded 16-window statusReport computes ObservedAt over only the retained 16 windows.
+	staleObs := now.Add(-time.Hour)
+	freshObs := now.Add(-10 * time.Second)
+	var obsList []observedQuotaWindow
+	obsList = append(obsList, observedQuotaWindow{
+		window:     beewire.QuotaWindow{Scope: "dropped-low", Seconds: 7 * 24 * 3600, UsedPercent: &usedLow, ResetAt: now.Add(24 * time.Hour)},
+		observedAt: staleObs,
+	})
+	for i := range 16 {
+		used := 50 + i
+		obsList = append(obsList, observedQuotaWindow{
+			window:     beewire.QuotaWindow{Scope: "kept-" + string(rune('a'+i)), Seconds: 5 * 3600, UsedPercent: &used, ResetAt: now.Add(2 * time.Hour)},
+			observedAt: freshObs,
+		})
+	}
+	wObsCap := &reviewWorker{agy: "/opt/agy", agyChecked: now, agyWindows: obsList}
+	capRep := wObsCap.statusReport()
+	var agyObsCap *beewire.AgentReviewExecutorStatus
+	for i := range capRep.Executors {
+		if capRep.Executors[i].Executor == beewire.AgentReviewAgy {
+			agyObsCap = &capRep.Executors[i]
+		}
+	}
+	if agyObsCap == nil || agyObsCap.ObservedAt == nil || !agyObsCap.ObservedAt.Equal(freshObs) {
+		t.Fatalf("bounded report ObservedAt = %v, want %v (excluding dropped stale window)", agyObsCap.ObservedAt, freshObs)
+	}
+
+	// 32. Concurrent cooldownStore.save for distinct accounts preserves both entries on disk.
+	concStore := cooldownStoreIn(t.TempDir())
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		concStore.save("claude", "conc-acct-a", retryA)
+	}()
+	go func() {
+		defer wg.Done()
+		concStore.save("claude", "conc-acct-b", retryB)
+	}()
+	wg.Wait()
+	if !concStore.load("claude", "conc-acct-a", now).Equal(retryA) || !concStore.load("claude", "conc-acct-b", now).Equal(retryB) {
+		t.Fatalf("concurrent cooldownStore.save lost an entry: a=%v b=%v", concStore.load("claude", "conc-acct-a", now), concStore.load("claude", "conc-acct-b", now))
+	}
 }

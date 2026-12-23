@@ -124,13 +124,13 @@ type reviewWorker struct {
 	agyExecGen uint64
 	// agyWindows and claudeWindows hold the latest observed quota windows for
 	// each headless review CLI, reported to Hive for administrator visibility.
-	agyWindows            []observedQuotaWindow
-	agyQuotaChecked       time.Time
-	claudeWindows         []observedQuotaWindow
-	claudeWindowRev       uint64
-	claudeAccountKey      string
-	claudeTokenDigest     string
-	claudeAccountGen      uint64
+	agyWindows             []observedQuotaWindow
+	agyQuotaChecked        time.Time
+	claudeWindows          []observedQuotaWindow
+	claudeWindowRev        uint64
+	claudeAccountKey       string
+	claudeTokenDigest      string
+	claudeAccountGen       uint64
 	claudeIdentityRev      uint64
 	claudeIdentityChecked  time.Time
 	claudeCredRetryAt      time.Time
@@ -141,8 +141,8 @@ type reviewWorker struct {
 	claudePendingHoldUntil time.Time
 	claudePendingHoldGens  map[uint64]bool
 	claudeQuotaChecked     time.Time
-	claudeQuotaRetryAt    time.Time
-	claudeCooldown        cooldownStore
+	claudeQuotaRetryAt     time.Time
+	claudeCooldown         cooldownStore
 	// checkAgy and fetchClaudeQuota are replaced by tests.
 	checkAgy         func(context.Context) agyProblem
 	fetchClaudeQuota func(context.Context) ([]beewire.QuotaWindow, time.Time, bool)
@@ -267,8 +267,8 @@ func (w *reviewWorker) locate(ctx context.Context) {
 		w.agyUnready, w.agyChecked = agyProblem{}, time.Time{}
 		w.agyGen++
 		w.agyExecGen++
-		w.agyQuotaChecked, w.agyWindows = time.Time{}, nil
-		w.agyUsagePauses = nil
+		w.agyQuotaChecked = time.Time{}
+		w.clearAgyQuotaStateLocked()
 		delete(w.blockedNoted, beewire.AgentReviewAgy)
 	}
 	w.mu.Unlock()

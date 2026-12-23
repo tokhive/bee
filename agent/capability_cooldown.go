@@ -4,8 +4,29 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
+
+var (
+	cooldownStoreLocksMu sync.Mutex
+	cooldownStoreLocks   = map[string]*sync.Mutex{}
+)
+
+func (s cooldownStore) lockFile() func() {
+	if s.path == "" {
+		return func() {}
+	}
+	cooldownStoreLocksMu.Lock()
+	mu := cooldownStoreLocks[s.path]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		cooldownStoreLocks[s.path] = mu
+	}
+	cooldownStoreLocksMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
 
 // A capability cooldown is the one piece of Bee's runtime state that must
 // outlive the process. retryAt keeps Bee off a quota endpoint that has just
@@ -91,6 +112,8 @@ func (s cooldownStore) save(platform, fingerprint string, at time.Time) {
 	if s.path == "" {
 		return
 	}
+	unlock := s.lockFile()
+	defer unlock()
 	stored := s.read()
 	key := cooldownEntryKey(platform, fingerprint)
 	if at.IsZero() {

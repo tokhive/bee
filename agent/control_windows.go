@@ -22,6 +22,10 @@ func dialControl(ctx context.Context, path string) (net.Conn, error) {
 	return localpipe.Dial(ctx, path)
 }
 
+func controlSocketSupported(path string) bool {
+	return path != ""
+}
+
 func isControlListenerAbsent(err error) bool {
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ERROR_FILE_NOT_FOUND)
 }

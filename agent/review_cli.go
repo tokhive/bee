@@ -136,6 +136,9 @@ func setLiveReviewSwitch(ctx context.Context, configPath string, state localStat
 		return false, false, nil
 	}
 	socket := controlSocketPath(configPath)
+	if !controlSocketSupported(socket) {
+		return false, false, nil
+	}
 	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var dialed atomic.Bool

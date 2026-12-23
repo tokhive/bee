@@ -1227,15 +1227,20 @@ func safeReviewTelemetryDiagnostic(executor, state string, refused bool, agyUnre
 
 const reviewStatusMaxWindows = 16
 
-// boundReviewStatusWindows caps the wire window list per executor to the
-// protocol limit (16), prioritizing general (unscoped) and currently most
-// limiting windows while leaving local pause tracking untouched.
-func boundReviewStatusWindows(windows []beewire.QuotaWindow, limit int) []beewire.QuotaWindow {
-	if len(windows) <= limit {
-		return slices.Clone(windows)
+// boundObservedWindows prunes expired entries, caps the wire window list per
+// executor to the protocol limit (16) prioritizing general and currently most
+// limiting windows, and computes ObservedAt over only the retained entries.
+func boundObservedWindows(entries []observedQuotaWindow, limit int, now time.Time) ([]beewire.QuotaWindow, *time.Time) {
+	active := pruneObservedWindows(slices.Clone(entries), now)
+	if len(active) == 0 {
+		return nil, nil
 	}
-	ranked := slices.Clone(windows)
-	slices.SortFunc(ranked, func(a, b beewire.QuotaWindow) int {
+	if len(active) <= limit {
+		return snapshotObservedWindows(active)
+	}
+	ranked := slices.Clone(active)
+	slices.SortFunc(ranked, func(ea, eb observedQuotaWindow) int {
+		a, b := ea.window, eb.window
 		aGeneral, bGeneral := a.Scope == "", b.Scope == ""
 		if aGeneral != bGeneral {
 			if aGeneral {
@@ -1265,13 +1270,8 @@ func boundReviewStatusWindows(windows []beewire.QuotaWindow, limit int) []beewir
 		return strings.Compare(a.Scope, b.Scope)
 	})
 	selected := ranked[:limit]
-	slices.SortFunc(selected, func(a, b beewire.QuotaWindow) int {
-		if a.Seconds != b.Seconds {
-			return a.Seconds - b.Seconds
-		}
-		return strings.Compare(a.Scope, b.Scope)
-	})
-	return selected
+	slices.SortFunc(selected, compareObservedWindows)
+	return snapshotObservedWindows(selected)
 }
 
 // statusReport builds the wire snapshot of every review executor on this Bee.
@@ -1286,6 +1286,8 @@ func (w *reviewWorker) statusReport() beewire.AgentReviewStatusReport {
 			refused[execName] = true
 		}
 	}
+	agyObserved := slices.Clone(w.agyWindows)
+	claudeObserved := slices.Clone(w.claudeWindows)
 	_, _, fallbackExpired := w.agyUsagePauseSummaryLocked(time.Now())
 	w.mu.Unlock()
 	now := time.Now()
@@ -1298,6 +1300,17 @@ func (w *reviewWorker) statusReport() beewire.AgentReviewStatusReport {
 		if isPaused {
 			state = beewire.AgentReviewStatePaused
 		}
+		var (
+			windows []beewire.QuotaWindow
+			obsAt   *time.Time
+		)
+		if len(e.Windows) > 0 {
+			if e.Executor == beewire.AgentReviewAgy {
+				windows, obsAt = boundObservedWindows(agyObserved, reviewStatusMaxWindows, now)
+			} else {
+				windows, obsAt = boundObservedWindows(claudeObserved, reviewStatusMaxWindows, now)
+			}
+		}
 		reason, fix := safeReviewTelemetryDiagnostic(e.Executor, state, refused[e.Executor], agyUnready, e.PausedUntil)
 		executors = append(executors, beewire.AgentReviewExecutorStatus{
 			Executor:    e.Executor,
@@ -1306,8 +1319,8 @@ func (w *reviewWorker) statusReport() beewire.AgentReviewStatusReport {
 			Reason:      truncateUTF8Bytes(reason, reviewStatusMaxDiagnosticBytes),
 			Fix:         truncateUTF8Bytes(fix, reviewStatusMaxDiagnosticBytes),
 			PausedUntil: e.PausedUntil,
-			Windows:     boundReviewStatusWindows(e.Windows, reviewStatusMaxWindows),
-			ObservedAt:  e.ObservedAt,
+			Windows:     windows,
+			ObservedAt:  obsAt,
 		})
 	}
 	kinds := slices.Clone(reviewTaskKinds)

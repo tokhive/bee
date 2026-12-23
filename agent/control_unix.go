@@ -22,6 +22,10 @@ func dialControl(ctx context.Context, path string) (net.Conn, error) {
 	return (&net.Dialer{}).DialContext(ctx, "unix", path)
 }
 
+func controlSocketSupported(path string) bool {
+	return path != "" && len(path) <= maxSocketPath
+}
+
 func isControlListenerAbsent(err error) bool {
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED)
 }

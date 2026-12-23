@@ -17,6 +17,8 @@ func dialControl(context.Context, string) (net.Conn, error) {
 	return nil, errors.New("the local control interface is not supported on this platform")
 }
 
+func controlSocketSupported(string) bool { return false }
+
 func isControlListenerAbsent(error) bool { return true }
 
 // listenControl is not available on this platform.

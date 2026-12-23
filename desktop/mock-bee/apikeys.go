@@ -269,12 +269,18 @@ func (m *mock) apiKeyRoutes(mux *http.ServeMux) {
 			time.Sleep(3 * time.Second)
 			m.mu.Lock()
 			if i := slices.IndexFunc(m.w.apiKeys, func(k apiKey) bool { return k.ID == id }); i >= 0 {
-				if low {
+				usage := usageOf(kind, low)
+				if low && kind == "kimi_coding" {
+					// A spent plan waits for its quota, not for a top-up.
+					supply := supplyOf(kind, print, m.w.apiKeys[i].Models, beewire.ReasonQuotaExhausted)
+					supply.BlockedUntil = &usage.Windows[0].ResetAt
+					m.w.apiKeys[i].Supply = supply
+				} else if low {
 					m.w.apiKeys[i].Supply = supplyOf(kind, print, m.w.apiKeys[i].Models, beewire.ReasonAPIKeyOutOfCredit)
 				} else {
 					m.w.apiKeys[i].Supply = supplyOf(kind, print, m.w.apiKeys[i].Models)
 				}
-				m.w.apiKeys[i].Usage = usageOf(kind, low)
+				m.w.apiKeys[i].Usage = usage
 			}
 			m.mu.Unlock()
 			m.publish("api_keys")

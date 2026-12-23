@@ -314,9 +314,9 @@ func (r *keyQuotaReading) last(p *officialAPIPlatform, print string, read func(c
 				// A tier Hive would refuse is left out, not the windows.
 				quota.Plan = ""
 			}
-			if quota.Plan == "" && r.quota != nil {
+			if usage.Plan == "" && r.quota != nil {
 				// The windows were read without the tier, which changes
-				// far less often.
+				// far less often. A tier left out just now is another one.
 				quota.Plan = r.quota.Plan
 			}
 			if quota.Valid() {

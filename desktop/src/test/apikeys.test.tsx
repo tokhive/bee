@@ -270,6 +270,20 @@ describe("API keys", () => {
     expect(within(row).getByText(/关掉 Extra Usage/)).toBeInTheDocument();
   });
 
+  it("shows no reset for a window that has none, and warns again when a membership key is replaced", async () => {
+    const windows = [{ seconds: 18000, used_percent: 7, reset_at: "0001-01-01T00:00:00Z" }, { seconds: 2592000, used_percent: 1, reset_at: new Date(Date.now() + 20 * 86400e3).toISOString() }];
+    await show([{ ...coding, kind: "kimi_coding", supply: supply({ platform: "kimi_coding", key_fingerprint: print("c0d1") }), usage: { observed_at: new Date().toISOString(), plan: "plus", windows } }]);
+    const row = await screen.findByRole("article", { name: "Kimi Code ·mT3e" });
+    expect(within(row).getByText("5 小时 · 已用 7%")).toBeInTheDocument();
+    expect(within(row).queryByText(/重置/)).not.toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "展开详情" }));
+    // Only the monthly window names one.
+    expect(within(row).getAllByText(/ 重置$/)).toHaveLength(1);
+    await userEvent.click(within(row).getByRole("button", { name: "更多操作" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "更换 Key" }));
+    expect(within(screen.getByRole("dialog")).getByText(/关掉 Extra Usage/)).toBeInTheDocument();
+  });
+
   it("says why a plan's key waits for its quota or its concurrency", async () => {
     const key = (id: string, reasons: string[]): ApiKey => ({ ...coding, id, kind: "kimi_coding", last4: id, key_fingerprint: print(id), supply: supply({ platform: "kimi_coding", key_fingerprint: print(id), ready: false, reasons }) });
     await show([key("a1a1", ["quota_unknown"]), key("b2b2", ["plan_not_configured", "quota_unknown"])]);

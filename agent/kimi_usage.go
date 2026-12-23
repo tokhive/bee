@@ -132,13 +132,14 @@ func kimiCodingQuota(ctx context.Context, client *http.Client, origin, key strin
 	}
 	windows := map[int]kimiWindow{}
 	// add keeps the fuller of two windows of one length, or the one that
-	// resets later.
+	// resets later: two spent ones stop the key alike, until both are over.
 	add := func(seconds int, ratio float64, resets string) {
 		if seconds <= 0 {
 			return
 		}
 		// A window that has not begun may have no reset.
 		reset, _ := time.Parse(time.RFC3339, resets)
+		ratio = min(ratio, 1)
 		if have, ok := windows[seconds]; !ok || ratio > have.ratio || ratio == have.ratio && reset.After(have.reset) {
 			windows[seconds] = kimiWindow{ratio, reset}
 		}

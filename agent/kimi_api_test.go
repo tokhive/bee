@@ -143,6 +143,8 @@ func TestKimiCodingQuota(t *testing.T) {
 		{"tier unread", kimiQuotaBody, "", "", "18000:6%@12-23T07:29 2592000:0%@01-23T00:00"},
 		// Either monthly window stops the membership; only a spent one reads 100.
 		{"one month spent", `{"usages":{"limit_5h":{"used_ratio":0.998,"reset_time":"2026-12-23T07:00:00Z"},"limit_month_total":{"used_ratio":1.02,"reset_time":"2027-01-23T00:00:00Z"},"limit_month_code":{"used_ratio":0.4,"reset_time":"2027-01-20T00:00:00Z"}}}`, me, "plus", "18000:99%@12-23T07:00 2592000:100%@01-23T00:00"},
+		// Both are over only when the later one resets, however far past.
+		{"both months spent", `{"usages":{"limit_month_total":{"used_ratio":1.02,"reset_time":"2027-01-20T00:00:00Z"},"limit_month_code":{"used_ratio":1,"reset_time":"2027-01-23T00:00:00Z"}}}`, me, "plus", "2592000:100%@01-23T00:00"},
 		// A share that is zero may be left out, and a window that has not
 		// begun may have no reset.
 		{"fresh", `{"usages":{"limit_5h":{"reset_time":""},"limit_month_code":{"used_ratio":0.1,"reset_time":"2027-01-23T00:00:00Z"}}}`, me, "plus", "18000:0%@- 2592000:10%@01-23T00:00"},
@@ -165,6 +167,38 @@ func TestKimiCodingQuota(t *testing.T) {
 	}
 	if _, err := kimiCodingQuota(context.Background(), http.DefaultClient, kimiMember(t, kimiQuotaBody, me), "other"); !errors.Is(err, errKeyRefused) {
 		t.Errorf("refused key: %v", err)
+	}
+}
+
+// A quota read without its tier keeps the one known; a tier Hive would refuse
+// is another tier, so the one known no longer holds.
+func TestKeyQuotaKeepsATierOnlyWhenUnread(t *testing.T) {
+	var r keyQuotaReading
+	read := func(plan string) string {
+		t.Helper()
+		observed := time.Now()
+		r.mu.Lock()
+		r.due = time.Time{}
+		r.mu.Unlock()
+		used := 6
+		r.last(&kimiCoding, "print", func(context.Context) (*keyUsage, error) {
+			return &keyUsage{ObservedAt: observed, Plan: plan, Windows: []beewire.QuotaWindow{{Seconds: 18000, UsedPercent: &used}}}, nil
+		})
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			r.mu.Lock()
+			quota, reading := r.quota, r.reading
+			r.mu.Unlock()
+			if !reading && quota != nil && quota.ObservedAt.Equal(observed) {
+				return quota.Plan
+			}
+		}
+		t.Fatal("quota not read")
+		return ""
+	}
+	for _, c := range []struct{ plan, want string }{{"plus", "plus"}, {"", "plus"}, {"max plus", ""}, {"", ""}} {
+		if got := read(c.plan); got != c.want {
+			t.Errorf("tier read as %q: reported %q, want %q", c.plan, got, c.want)
+		}
 	}
 }
 

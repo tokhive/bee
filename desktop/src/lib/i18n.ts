@@ -613,12 +613,12 @@ const zh = {
       zhipu_coding: { label: "Coding Plan Key", hint: "Coding Plan 套餐的 Key，用套餐的 5 小时和每周额度。" },
       gemini_api: { label: "Gemini API Key", hint: "在 Google AI Studio 创建的 Key，按调用向 Google 付费。" },
       vertex_api: { label: "Vertex AI Key", hint: "Google Cloud 项目里调用 Vertex AI 的 Key，按调用计入项目账单。需要填写项目 ID。" },
-      kimi_coding: { label: "Kimi Code 会员 Key", hint: "Kimi Code 会员的 Key，用会员套餐的 5 小时和每月额度。" },
+      kimi_coding: { label: "Kimi Code 会员 Key", hint: "Kimi Code 会员的 Key，用会员套餐的额度：5 小时，以及每月或每周。" },
       kimi_api: { label: "按量付费 API Key", hint: "在 Kimi 开放平台创建的 Key，按调用从账户余额扣费。会员 Key 都接不了时才会用到它。" },
     },
     planWarning: {
       zhipu_coding: "Coding Plan 只接 Claude Code 和 Codex 发来的请求，并且优先于按量 Key 使用。智谱的条款只允许在它列出的编程工具里使用套餐，发现其他用途可能限制这个套餐。添加即表示你接受这个风险。",
-      kimi_coding: "请在 Kimi Code 控制台关掉 Extra Usage，或给它设一个上限：开着时，套餐额度用完后 Kimi 会从你的余额扣费，而且不报错。Bee 每分钟读一次额度，用完就停止接单，但读到之前已经发出的请求仍可能扣费。Kimi 的会员面向编程场景，TokHive 不挑客户端，Kimi 发现其他用途可能限制会员权益。添加即表示你接受这些风险。",
+      kimi_coding: "请在 Kimi Code 控制台关掉 Extra Usage，或给它设一个上限：开着时，套餐额度用完后 Kimi 会从你的余额扣费，而且不报错。Bee 大约每分钟读一次额度，Hive 收到额度用完的读数后才停止派单；在那之前的请求仍可能扣费，读取失败时会更久。Kimi 的会员面向编程场景，TokHive 不挑客户端，Kimi 发现其他用途可能限制会员权益。添加即表示你接受这些风险。",
     } satisfies Record<PlanKind, string>,
     planNote: {
       zhipu_coding: "Coding Plan 只接 Claude Code 和 Codex 的请求。智谱的条款只允许在它列出的编程工具里使用套餐。",
@@ -1366,12 +1366,12 @@ const en: Messages = {
       zhipu_coding: { label: "Coding Plan key", hint: "The key of a Coding Plan, using the plan's 5-hour and weekly quota." },
       gemini_api: { label: "Gemini API key", hint: "A key made in Google AI Studio, billed by Google per call." },
       vertex_api: { label: "Vertex AI key", hint: "A key that calls Vertex AI in a Google Cloud project, billed to the project per call. Needs the project ID." },
-      kimi_coding: { label: "Kimi Code membership key", hint: "The key of a Kimi Code membership, using the plan's 5-hour and monthly quota." },
+      kimi_coding: { label: "Kimi Code membership key", hint: "The key of a Kimi Code membership, using the plan's quota: 5-hour, and monthly or weekly." },
       kimi_api: { label: "Pay-as-you-go API key", hint: "A key of Kimi's open platform, billed per call from the account's balance. Used only when no membership key can take a request." },
     },
     planWarning: {
       zhipu_coding: "Coding Plan takes only requests sent by Claude Code or Codex, and is used before pay-as-you-go keys. Zhipu's terms allow the plan only in the coding tools it lists, and may restrict a plan used otherwise. By adding it you accept this risk.",
-      kimi_coding: "Turn Extra Usage off in the Kimi Code console, or cap it: while it is on, Kimi charges your balance once the plan's quota is spent, with no error. Bee reads the quota every minute and stops the key when it is spent, but requests sent before that reading may still be charged. Kimi's membership is meant for coding; TokHive does not pick clients, and Kimi may restrict a membership used otherwise. By adding it you accept these risks.",
+      kimi_coding: "Turn Extra Usage off in the Kimi Code console, or cap it: while it is on, Kimi charges your balance once the plan's quota is spent, with no error. Bee reads the quota about once a minute, and Hive stops the key once it receives a reading that shows the quota spent. Requests until then may still be charged, for longer if a read fails. Kimi's membership is meant for coding; TokHive does not pick clients, and Kimi may restrict a membership used otherwise. By adding it you accept these risks.",
     } satisfies Record<PlanKind, string>,
     planNote: {
       zhipu_coding: "Coding Plan takes only Claude Code's and Codex's requests. Zhipu's terms allow the plan only in the coding tools it lists.",

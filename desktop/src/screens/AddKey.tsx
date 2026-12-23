@@ -214,7 +214,8 @@ export function KeyStep({ kind, steps, replacing, onBack }: { kind: ApiKind; ste
           )}
         </Callout>
       )}
-      {isPlanKind(kind) && !replacing && <p className="m-0 text-xs text-warn">{k.planNote[kind]}</p>}
+      {/* A new Kimi key may be another membership's, with Extra Usage on. */}
+      {isPlanKind(kind) && (!replacing || kind === "kimi_coding") && <p className="m-0 text-xs text-warn">{k.planNote[kind]}</p>}
       <p className="m-0 text-xs text-muted">{kind === "vertex_api" ? k.vertexCheckNote : k.checkNote}</p>
     </AddPanel>
   );

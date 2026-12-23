@@ -255,10 +255,14 @@ func connect(ctx context.Context, state localState, egress *egressConfig, out io
 			}
 		}
 		header.Set(beewire.ControlsHeader, controls)
+		status.drainController().handshakeStarted()
 		conn, response, err := websocket.Dial(handshake, endpoint, &websocket.DialOptions{HTTPClient: client, HTTPHeader: header})
 		cancel()
 		metrics.connect(connectStart, err)
 		handshakeConnected := err == nil
+		if !handshakeConnected {
+			status.drainController().handshakeFailed()
+		}
 		if handshakeConnected {
 			if status != nil {
 				status.drainConnected(drain)

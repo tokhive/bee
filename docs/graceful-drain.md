@@ -68,7 +68,9 @@ New work is refused locally as well as by Hive:
 ## Supervisors
 
 A graceful stop can take `drainTimeout` (default 5m) plus a 2s report grace,
-a 1s close handshake and up to 7s for review cleanup. Supervisors must allow
+a 1s close handshake and up to 7s for review cleanup. A Bee process that never
+completed a Hive handshake, and has none in progress, skips the report grace,
+since Hive holds no connection its report could change. Supervisors must allow
 that whole budget:
 
 - The desktop app passes `--drain-timeout 10s` and allows 25s before killing Bee.

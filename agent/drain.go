@@ -121,6 +121,9 @@ type drainController struct {
 	// handshakeEpoch increments on each successful handshake so an older PUT
 	// response cannot overwrite the state that handshake established.
 	handshakeEpoch uint64
+	// handshaking marks a connection request whose outcome is not known yet:
+	// Hive may already hold that connection.
+	handshaking bool
 	// changed broadcast-closes on drain and report state changes.
 	changed chan struct{}
 	wake    chan struct{}
@@ -412,10 +415,11 @@ func (c *drainController) stop(code int, reason string) {
 }
 
 // awaitReport waits until Hive confirms the drain state or a bounded grace
-// period passes, so an idle Bee's PUT is not cancelled by its own shutdown.
+// period passes, so an idle Bee's PUT is not cancelled by its own shutdown. It
+// does not wait for a run Hive has never seen.
 func (c *drainController) awaitReport(limit time.Duration) {
 	c.mu.Lock()
-	if !c.canReportLocked() || c.reportSettledLocked() {
+	if c.stopReadyLocked() {
 		c.mu.Unlock()
 		return
 	}
@@ -430,13 +434,47 @@ func (c *drainController) awaitReport(limit time.Duration) {
 			return
 		}
 		c.mu.Lock()
-		if !c.canReportLocked() || c.reportSettledLocked() {
+		if c.stopReadyLocked() {
 			c.mu.Unlock()
 			return
 		}
 		ch = c.changed
 		c.mu.Unlock()
 	}
+}
+
+// stopReadyLocked reports whether cancelling the run now loses nothing Hive
+// should hear. A handshake in flight is awaited even if a report was confirmed:
+// Hive may hold that connection already, and cancelling the request would drop
+// it without a close code. Without one, a run that never connected is ready at
+// once, because Hive applies a report only to the live connection of the same
+// run. Caller holds c.mu.
+func (c *drainController) stopReadyLocked() bool {
+	if !c.canReportLocked() {
+		return true
+	}
+	return !c.handshaking && (c.handshakeEpoch == 0 || c.reportSettledLocked())
+}
+
+// handshakeStarted records that a connection request is about to be sent.
+func (c *drainController) handshakeStarted() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.handshaking = true
+	c.mu.Unlock()
+}
+
+// handshakeFailed records that the connection request did not succeed.
+func (c *drainController) handshakeFailed() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.handshaking = false
+	c.signalChangedLocked()
+	c.mu.Unlock()
 }
 
 // reportSettledLocked reports whether Hive is confirmed to hold the current
@@ -466,6 +504,7 @@ func (c *drainController) connected(state beewire.DrainState) {
 	}
 	// needsReport is kept: a request whose outcome is unknown may still reach
 	// Hive after this handshake, so the latest state must be reconciled.
+	c.handshaking = false
 	c.handshakeEpoch++
 	c.signalChangedLocked()
 	c.mu.Unlock()

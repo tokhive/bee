@@ -51,6 +51,9 @@ func TestCodexMaintenanceRefreshPersistsBeforeUploadAndSurvivesRetry(t *testing.
 }
 
 func testCodexMaintenance(t *testing.T, scenario string) {
+	previous := bee.SourceSyncInterval
+	bee.SourceSyncInterval = 200 * time.Millisecond
+	defer func() { bee.SourceSyncInterval = previous }()
 	directory := t.TempDir()
 	sample := codexSample(time.Now().Add(time.Minute))
 	if scenario == "expired" {

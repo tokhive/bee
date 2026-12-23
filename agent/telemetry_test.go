@@ -99,14 +99,19 @@ func TestBeeTelemetryDirectStreamUpdatesBeforeClose(t *testing.T) {
 func TestBeeTelemetryProxyWaitAndCancellation(t *testing.T) {
 	for _, mode := range []string{"success", "canceled", "timeout"} {
 		t.Run(mode, func(t *testing.T) {
+			if mode == "timeout" {
+				previous := ProxyConnectTimeout
+				ProxyConnectTimeout = time.Second
+				t.Cleanup(func() { ProxyConnectTimeout = previous })
+			}
 			entered, release := make(chan struct{}), make(chan struct{})
 			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				close(entered)
 				conn, _, err := w.(http.Hijacker).Hijack()
 				if err != nil {
 					return
 				}
 				defer conn.Close()
-				close(entered)
 				<-release
 				io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n")
 			}))

@@ -175,6 +175,10 @@ func (s *sourceSet) launch(session *sourceSession, entry *sourceEntry) {
 	})
 }
 
+// SourceSyncInterval is the pause between synchronization cycles. Tests
+// shorten it so they do not wait out the production cadence.
+var SourceSyncInterval = 2 * time.Second
+
 // run keeps one source synchronized until ctx ends or Hive rejects the device.
 func (session *sourceSession) run(ctx context.Context, source syncSource) {
 	slog.Info("authorization synchronization started", "module", "sync", "platform", source.label())
@@ -206,7 +210,7 @@ func (session *sourceSession) run(ctx context.Context, source syncSource) {
 			session.workers.Go(func() { reportReadiness(ctx, session.state, source.platform, session.out) })
 		}
 		first = false
-		if pause(ctx, 2*time.Second) != nil {
+		if pause(ctx, SourceSyncInterval) != nil {
 			return
 		}
 	}

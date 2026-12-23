@@ -112,6 +112,10 @@ func (l kimiLimit) ratio() (float64, bool) {
 // under limits; plans sold before have a weekly window, at the top level. The
 // tier is the one field read of /me, which describes the person too; when it
 // cannot be read, the windows are returned without it.
+//
+// A window that is spent but not known, or known but not readable, fails the
+// reading: Hive would take the others as leave to go on, at the Provider's
+// expense. Without a reading it stops the key.
 func kimiCodingQuota(ctx context.Context, client *http.Client, origin, key string) (*keyUsage, error) {
 	var answer struct {
 		Usage  *kimiLimit `json:"usage"`
@@ -123,8 +127,8 @@ func kimiCodingQuota(ctx context.Context, client *http.Client, origin, key strin
 			Detail kimiLimit `json:"detail"`
 		} `json:"limits"`
 		Usages map[string]struct {
-			UsedRatio float64 `json:"used_ratio"`
-			ResetTime string  `json:"reset_time"`
+			UsedRatio json.RawMessage `json:"used_ratio"`
+			ResetTime string          `json:"reset_time"`
 		} `json:"usages"`
 	}
 	if err := kimiGet(ctx, client, origin, kimiQuotaPath, key, &answer); err != nil {
@@ -133,9 +137,12 @@ func kimiCodingQuota(ctx context.Context, client *http.Client, origin, key strin
 	windows := map[int]kimiWindow{}
 	// add keeps the fuller of two windows of one length, or the one that
 	// resets later: two spent ones stop the key alike, until both are over.
-	add := func(seconds int, ratio float64, resets string) {
+	add := func(seconds int, ratio float64, resets string) error {
 		if seconds <= 0 {
-			return
+			if ratio >= 1 {
+				return errors.New("the membership reported a spent quota window of unknown length")
+			}
+			return nil
 		}
 		// A window that has not begun may have no reset.
 		reset, _ := time.Parse(time.RFC3339, resets)
@@ -143,18 +150,42 @@ func kimiCodingQuota(ctx context.Context, client *http.Client, origin, key strin
 		if have, ok := windows[seconds]; !ok || ratio > have.ratio || ratio == have.ratio && reset.After(have.reset) {
 			windows[seconds] = kimiWindow{ratio, reset}
 		}
+		return nil
 	}
 	for name, window := range answer.Usages {
-		add(kimiWindows[name], window.UsedRatio, window.ResetTime)
+		seconds, ratio := kimiWindows[name], 0.0
+		// /usages leaves out a count that is zero, so a share left out is
+		// taken as zero too; one that is null or no number is unknown.
+		if window.UsedRatio != nil {
+			var err error
+			if ratio, err = strconv.ParseFloat(string(window.UsedRatio), 64); err != nil && seconds > 0 {
+				return nil, fmt.Errorf("the membership's %s names no share used", name)
+			}
+		}
+		if err := add(seconds, ratio, window.ResetTime); err != nil {
+			return nil, err
+		}
+	}
+	// addLimit adds a generic limit. One that does not say how much is used
+	// may only repeat a window usages names.
+	addLimit := func(seconds int, limit kimiLimit) error {
+		ratio, ok := limit.ratio()
+		if !ok {
+			if _, named := windows[seconds]; !named {
+				return errors.New("the membership reported a quota window without its use")
+			}
+			return nil
+		}
+		return add(seconds, ratio, limit.ResetTime)
 	}
 	for _, limit := range answer.Limits {
-		if ratio, ok := limit.Detail.ratio(); ok {
-			add(limit.Window.Duration*kimiUnits[limit.Window.TimeUnit], ratio, limit.Detail.ResetTime)
+		if err := addLimit(limit.Window.Duration*kimiUnits[limit.Window.TimeUnit], limit.Detail); err != nil {
+			return nil, err
 		}
 	}
 	if answer.Usage != nil {
-		if ratio, ok := answer.Usage.ratio(); ok {
-			add(604800, ratio, answer.Usage.ResetTime)
+		if err := addLimit(604800, *answer.Usage); err != nil {
+			return nil, err
 		}
 	}
 	if len(windows) == 0 {

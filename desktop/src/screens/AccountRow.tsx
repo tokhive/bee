@@ -148,7 +148,7 @@ export function WindowItem({ window, name }: { window: QuotaWindow; name: string
     <div role="listitem">
       <div className="mb-1 flex justify-between gap-3 text-xs">
         <span className="text-fg2">{used === null ? name : t.card.quotaUsed(name, used)}</span>
-        <span className="text-muted tabular-nums">{used === null ? t.quota.noData : resets ? t.quota.resets(resets) : ""}</span>
+        <span className="text-muted tabular-nums">{used === null ? t.quota.noData : resets && t.quota.resets(resets)}</span>
       </div>
       <Bar used={used} label={name} />
     </div>

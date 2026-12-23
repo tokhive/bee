@@ -68,6 +68,7 @@ export function KeyStep({ kind, steps, replacing, onBack }: { kind: ApiKind; ste
     go({ name: "settings" });
   };
   const names = k.kinds[kind];
+  const fullName = isPlanKind(kind) ? `${names.name} ${names.plan}` : names.name;
   const [key, setKey] = React.useState("");
   const [name, setName] = React.useState("");
   // Vertex AI needs the key's project; a replacement keeps the one it had.
@@ -108,7 +109,7 @@ export function KeyStep({ kind, steps, replacing, onBack }: { kind: ApiKind; ste
   const replacingLabel = replacing ? k.label(replacing.name || names.name, replacing.last4) : "";
   return (
     <AddPanel
-      title={replacing ? k.replaceTitle : k.addTitle(isPlanKind(kind) ? `${names.name} ${names.plan}` : names.name)}
+      title={replacing ? k.replaceTitle : k.addTitle(fullName)}
       sub={replacing ? k.replaceSub(replacingLabel) : onboarding ? undefined : k.keyStep(steps)}
       footer={
         <>

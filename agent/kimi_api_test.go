@@ -148,6 +148,8 @@ func TestKimiCodingQuota(t *testing.T) {
 		// A share that is zero may be left out, and a window that has not
 		// begun may have no reset.
 		{"fresh", `{"usages":{"limit_5h":{"reset_time":""},"limit_month_code":{"used_ratio":0.1,"reset_time":"2027-01-23T00:00:00Z"}}}`, me, "plus", "18000:0%@- 2592000:10%@01-23T00:00"},
+		// A window not known stops nothing while it is not spent.
+		{"a new window", `{"usages":{"limit_5h":{"used_ratio":0.1,"reset_time":"2026-12-23T07:00:00Z"},"limit_new":{"used_ratio":0.5},"limit_other":{"used_ratio":null}}}`, me, "plus", "18000:10%@12-23T07:00"},
 		// Plans sold before have a weekly window at the top level.
 		{"weekly plan", `{"usage":{"limit":"200","remaining":"50","resetTime":"2026-12-28T00:00:00Z"},"limits":[{"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},"detail":{"limit":"100","used":"100","resetTime":"2026-12-23T07:00:00Z"}}]}`, `{"user_level_name":"Moderato"}`, "moderato", "18000:100%@12-23T07:00 604800:75%@12-28T00:00"},
 	} {
@@ -160,8 +162,16 @@ func TestKimiCodingQuota(t *testing.T) {
 			t.Errorf("%s: Hive would refuse %+v", c.name, quota)
 		}
 	}
-	for usages, refused := range map[string]bool{`{}`: false, `{"usages":{"limit_new":{"used_ratio":1}}}`: false, `<html>`: false, "": false} {
-		if usage, err := kimiCodingQuota(context.Background(), http.DefaultClient, kimiMember(t, usages, me), "key"); err == nil || errors.Is(err, errKeyRefused) != refused {
+	for _, usages := range []string{
+		`{}`, `<html>`, "",
+		// A window that is spent but not known, or known but not readable,
+		// is no leave to go on by the others.
+		`{"usages":{"limit_5h":{"used_ratio":0.1},"limit_new":{"used_ratio":1}}}`,
+		`{"usages":{"limit_5h":{"used_ratio":0.1},"limit_month_code":{"used_ratio":null}}}`,
+		`{"usages":{"limit_5h":{"used_ratio":0.1}},"limits":[{"window":{"duration":1,"timeUnit":"TIME_UNIT_MONTH"},"detail":{"limit":"100","used":"100"}}]}`,
+		`{"usages":{"limit_5h":{"used_ratio":0.1}},"usage":{"limit":"100"}}`,
+	} {
+		if usage, err := kimiCodingQuota(context.Background(), http.DefaultClient, kimiMember(t, usages, me), "key"); err == nil || errors.Is(err, errKeyRefused) {
 			t.Errorf("%s: %+v %v", usages, usage, err)
 		}
 	}

@@ -1,6 +1,7 @@
 package bee
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -1472,4 +1473,109 @@ func TestClaudeReconciliationIdentityRevDuplicateAgyBucketsAndWindowCap(t *testi
 	if len(syncRep.Kinds) != 1 || syncRep.Kinds[0] != beewire.AgentTaskReview {
 		t.Fatalf("plain claims kinds = %v", syncRep.Kinds)
 	}
+
+	// 34. PUT /v1/review captures the pairing before queueing behind earlier
+	// PUTs, and refuses with device_changed if the pairing moved while it waited.
+	var hivePuts atomic.Int32
+	hive34 := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && r.URL.Path == "/api/bee/agent-review" {
+			hivePuts.Add(1)
+			writeControlJSON(w, http.StatusOK, beewire.AgentReviewSwitch{Enabled: true})
+			return
+		}
+		writeControlError(w, http.StatusNotFound, "not_found", "unexpected "+r.Method+" "+r.URL.Path)
+	})
+	_, c34, _ := statsControl(t, hive34)
+	// Hold the switch lock so the handler blocks after capturing its pairing.
+	c34.reviewSwitchMu.Lock()
+	var (
+		handlerDone sync.WaitGroup
+		handlerCode int
+		handlerBody []byte
+	)
+	handlerDone.Add(1)
+	go func() {
+		defer handlerDone.Done()
+		body, _ := json.Marshal(map[string]bool{"enabled": true})
+		rec := httptest.NewRecorder()
+		c34.setReview(rec, httptest.NewRequest(http.MethodPut, "/v1/review", bytes.NewReader(body)))
+		handlerCode, handlerBody = rec.Code, rec.Body.Bytes()
+	}()
+	// Give the handler time to capture the pairing and block on the lock.
+	time.Sleep(50 * time.Millisecond)
+	c34.status.setDevice(localState{Hive: "https://other.example", Credential: "bee_other_account", Identity: &beewire.Identity{ID: "dev_2", OwnerID: "u2"}}, bindingPaired)
+	c34.reviewSwitchMu.Unlock()
+	handlerDone.Wait()
+	if handlerCode != http.StatusConflict || !bytes.Contains(handlerBody, []byte(`"device_changed"`)) {
+		t.Fatalf("pairing change while queued = %d %s, want 409 device_changed", handlerCode, handlerBody)
+	}
+	if hivePuts.Load() != 0 {
+		t.Fatalf("queued PUT reached Hive for a different account: puts=%d", hivePuts.Load())
+	}
+
+	// 35. While the worker's own usage refresh is not due, a newer shared
+	// observation recorded by the supply poller is still adopted.
+	shared35 := &claudeUsageCoordinator{byAccount: map[claudeUsageScopeKey]claudeSharedUsage{}}
+	origShared := claudeUsageShared
+	claudeUsageShared = shared35
+	t.Cleanup(func() { claudeUsageShared = origShared })
+	cooldown35 := cooldownStoreIn(t.TempDir())
+	fp35 := "fp-shared-35"
+	obs35 := time.Now().Add(-time.Second)
+	shared35.recordObservation(cooldown35.path, fp35, "pro", []beewire.QuotaWindow{{Seconds: 5 * 3600, UsedPercent: &usedLow, ResetAt: time.Now().Add(time.Hour)}}, nil, obs35.Add(-time.Second), obs35)
+	w35 := &reviewWorker{
+		claudeAccountKey:   fp35,
+		telemetryWake:      make(chan struct{}, 1),
+		claudeQuotaRetryAt: time.Now().Add(time.Minute),
+	}
+	w35.sharedClaudeObservation(claudeCredential{plan: "pro"}, cooldown35, fp35, 0, fp35, 0)
+	if len(w35.claudeWindows) != 1 || ptrVal(w35.claudeWindows[0].window.UsedPercent) != usedLow {
+		t.Fatalf("shared observation not adopted during backoff: %+v", w35.claudeWindows)
+	}
+	if !w35.claudeQuotaRetryAt.IsZero() {
+		t.Fatalf("adopting a fresh shared observation should clear the backoff, got %v", w35.claudeQuotaRetryAt)
+	}
+	// The same snapshot is not merged again, and another account is ignored.
+	w35.claudeWindows = nil
+	w35.sharedClaudeObservation(claudeCredential{plan: "pro"}, cooldown35, fp35, 0, fp35, 0)
+	if len(w35.claudeWindows) != 0 {
+		t.Fatalf("duplicate shared observation merged twice: %+v", w35.claudeWindows)
+	}
+	shared35.recordObservation(cooldown35.path, "fp-other-35", "pro", []beewire.QuotaWindow{{Seconds: 7 * 24 * 3600, UsedPercent: &usedHigh, ResetAt: time.Now().Add(48 * time.Hour)}}, nil, obs35, obs35.Add(time.Second))
+	w35.sharedClaudeObservation(claudeCredential{plan: "pro"}, cooldown35, "fp-other-35", 0, "fp-someone-else", 0)
+	if len(w35.claudeWindows) != 0 {
+		t.Fatalf("shared observation for a different account leaked in: %+v", w35.claudeWindows)
+	}
+
+	// 36. An asynchronous agy recheck that clears the pause wakes the claim loop.
+	w36 := &reviewWorker{wakeup: make(chan struct{}, 1), telemetryWake: make(chan struct{}, 1)}
+	w36.afterAgyPauseChange(true, true)
+	select {
+	case <-w36.wakeup:
+	default:
+		t.Fatalf("pause clearing did not wake the claim loop")
+	}
+	w36.afterAgyPauseChange(true, false)
+	if len(w36.wakeup) != 0 {
+		t.Fatalf("a pause change that did not clear the pause should not wake claims")
+	}
+
+	// 37. Live rate_limit_event floors utilization like parseClaudeQuota.
+	util996 := 0.996
+	w37 := &reviewWorker{telemetryWake: make(chan struct{}, 1)}
+	w37.observeClaudeRateLimit(&reviewRateLimit{RateLimitType: "seven_day", Utilization: &util996, ResetsAt: time.Now().Add(time.Hour).Unix()})
+	if len(w37.claudeWindows) != 1 || *w37.claudeWindows[0].window.UsedPercent != 99 {
+		t.Fatalf("0.996 utilization = %d, want 99 (floored)", ptrVal(w37.claudeWindows[0].window.UsedPercent))
+	}
+	w37.observeClaudeRateLimit(&reviewRateLimit{RateLimitType: "seven_day", Status: "rejected", ResetsAt: time.Now().Add(time.Hour).Unix()})
+	if *w37.claudeWindows[0].window.UsedPercent != 100 {
+		t.Fatalf("rejected event = %d, want explicit 100", ptrVal(w37.claudeWindows[0].window.UsedPercent))
+	}
+}
+
+func ptrVal(p *int) int {
+	if p == nil {
+		return -1
+	}
+	return *p
 }

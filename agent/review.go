@@ -141,8 +141,11 @@ type reviewWorker struct {
 	claudePendingHoldUntil time.Time
 	claudePendingHoldGens  map[uint64]bool
 	claudeQuotaChecked     time.Time
-	claudeQuotaRetryAt     time.Time
-	claudeCooldown         cooldownStore
+	// lastSharedObsAt is the newest observation adopted from the shared usage
+	// cache, so the same snapshot is not merged twice.
+	lastSharedObsAt    time.Time
+	claudeQuotaRetryAt time.Time
+	claudeCooldown     cooldownStore
 	// checkAgy and fetchClaudeQuota are replaced by tests.
 	checkAgy         func(context.Context) agyProblem
 	fetchClaudeQuota func(context.Context) ([]beewire.QuotaWindow, time.Time, bool)

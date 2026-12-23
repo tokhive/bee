@@ -979,7 +979,12 @@ func (w *reviewWorker) refreshClaudeQuota(ctx context.Context) {
 		w.claudeNeedsRevalidate = false
 		w.claudeWindowsHidden = false
 	}
-	due := now.Sub(w.claudeQuotaChecked) >= claudeQuotaRefreshInterval && !now.Before(w.claudeQuotaRetryAt)
+	// networkDue gates a new usage request. A cached observation from the
+	// supply poller is still accepted while the review worker itself is
+	// between refreshes or waiting out a backoff, so Hive does not keep
+	// showing stale windows when a fresh shared snapshot exists.
+	networkDue := now.Sub(w.claudeQuotaChecked) >= claudeQuotaRefreshInterval
+	backingOff := now.Before(w.claudeQuotaRetryAt)
 	startRev := w.claudeWindowRev
 	expectedAccount := w.claudeAccountKey
 	expectedGen := w.claudeAccountGen
@@ -987,7 +992,10 @@ func (w *reviewWorker) refreshClaudeQuota(ctx context.Context) {
 	if pauseChanged {
 		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
 	}
-	if !due {
+	if !networkDue || backingOff {
+		// Accept a newer observation the supply poller recorded for the same
+		// account, then wait for the normal refresh interval or backoff.
+		w.sharedClaudeObservation(cred, cooldown, fingerprint, startRev, expectedAccount, expectedGen)
 		return
 	}
 
@@ -1029,32 +1037,63 @@ func (w *reviewWorker) refreshClaudeQuota(ctx context.Context) {
 		w.claudeQuotaRetryAt = retryAt
 	}
 	if ok {
-		// Preserve any window updated by a live rate_limit_event either while
-		// this fetch was in flight or after the shared usage request started;
-		// replace older/untouched windows and drop expired entries.
-		merged := make(map[quotaWindowKey]observedQuotaWindow, len(windows)+len(w.claudeWindows))
-		for _, fetched := range windows {
-			if windowExpired(fetched, now) {
-				continue
-			}
-			merged[quotaWindowKeyOf(fetched)] = observedQuotaWindow{window: fetched, observedAt: observedAt}
-		}
-		for _, existing := range w.claudeWindows {
-			if windowExpired(existing.window, now) {
-				continue
-			}
-			if existing.rev > startRev || existing.observedAt.After(startedAt) {
-				merged[quotaWindowKeyOf(existing.window)] = existing
-			}
-		}
-		next := make([]observedQuotaWindow, 0, len(merged))
-		for _, entry := range merged {
-			next = append(next, entry)
-		}
-		slices.SortFunc(next, compareObservedWindows)
-		w.claudeWindows = next
+		w.applyClaudeWindowsLocked(windows, observedAt, startedAt, startRev)
 	}
 	w.mu.Unlock()
+}
+
+// applyClaudeWindowsLocked merges a freshly observed Claude quota snapshot
+// into the cache. It preserves any window updated by a live rate_limit_event
+// either while the fetch was in flight or after the shared usage request
+// started, replaces older or untouched windows, and drops expired entries.
+// The caller holds w.mu.
+func (w *reviewWorker) applyClaudeWindowsLocked(windows []beewire.QuotaWindow, observedAt, startedAt time.Time, startRev uint64) {
+	now := wallNow()
+	merged := make(map[quotaWindowKey]observedQuotaWindow, len(windows)+len(w.claudeWindows))
+	for _, fetched := range windows {
+		if windowExpired(fetched, now) {
+			continue
+		}
+		merged[quotaWindowKeyOf(fetched)] = observedQuotaWindow{window: fetched, observedAt: observedAt}
+	}
+	for _, existing := range w.claudeWindows {
+		if windowExpired(existing.window, now) {
+			continue
+		}
+		if existing.rev > startRev || existing.observedAt.After(startedAt) {
+			merged[quotaWindowKeyOf(existing.window)] = existing
+		}
+	}
+	next := make([]observedQuotaWindow, 0, len(merged))
+	for _, entry := range merged {
+		next = append(next, entry)
+	}
+	slices.SortFunc(next, compareObservedWindows)
+	w.claudeWindows = next
+}
+
+// sharedClaudeObservation adopts a fresh observation that another process
+// (the supply poller) already recorded for this account, without sending a
+// usage request. It returns true when the caller should not attempt the
+// network fetch either.
+func (w *reviewWorker) sharedClaudeObservation(cred claudeCredential, cooldown cooldownStore, fingerprint string, startRev uint64, expectedAccount string, expectedGen uint64) {
+	if fingerprint == "" {
+		return
+	}
+	cached, _, obsAt, startedAt, ok := claudeUsageShared.freshObservation(cooldown.path, fingerprint, cred.plan, claudeQuotaRefreshInterval, wallNow(), false)
+	if !ok {
+		return
+	}
+	w.mu.Lock()
+	if !obsAt.After(w.lastSharedObsAt) || w.claudeAccountGen != expectedGen || (expectedAccount != "" && w.claudeAccountKey != expectedAccount) {
+		w.mu.Unlock()
+		return
+	}
+	w.lastSharedObsAt = obsAt
+	w.applyClaudeWindowsLocked(cached, obsAt, startedAt, startRev)
+	w.claudeQuotaRetryAt = time.Time{}
+	w.mu.Unlock()
+	w.wakeTelemetry()
 }
 
 func fetchCoordinatedClaudeReviewQuota(ctx context.Context, proxy string, cred claudeCredential, cooldown cooldownStore, fingerprint string) ([]beewire.QuotaWindow, time.Time, time.Time, time.Time, bool) {
@@ -1134,7 +1173,9 @@ func (w *reviewWorker) observeClaudeRateLimitWithGen(info *reviewRateLimit, acco
 		if raw <= 1 {
 			raw *= 100
 		}
-		used := max(0, min(100, int(math.Round(raw))))
+		// Floor like parseClaudeQuota, so a 0.996 utilization from a live
+		// event does not read as exhausted while the OAuth parser reports 99%.
+		used := max(0, min(100, int(math.Floor(raw))))
 		usedPtr = &used
 	default:
 		return

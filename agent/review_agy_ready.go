@@ -834,11 +834,9 @@ func (w *reviewWorker) refreshAgy(ctx context.Context) {
 	if res.problem.Why == "" && was.Why != "" {
 		delete(w.blockedNoted, beewire.AgentReviewAgy)
 	}
+	pauseCleared := pauseChanged && w.agyEffectivePauseLocked().IsZero() && !w.agyPendingRecheckLocked()
 	w.mu.Unlock()
-	if pauseChanged {
-		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
-		w.wakeTelemetry()
-	}
+	w.afterAgyPauseChange(pauseChanged, pauseCleared)
 	if res.problem.Why == "" && was.Why != "" {
 		slog.Info("review tasks taken again for an executor", "module", "review", "executor", beewire.AgentReviewAgy)
 	}
@@ -896,29 +894,45 @@ func (w *reviewWorker) refreshAgyQuota(ctx context.Context) {
 			return
 		}
 		pauseChanged := w.applyAgyUsageObservationLocked(nil, false, checkedAt)
+		pauseCleared := pauseChanged && w.agyEffectivePauseLocked().IsZero() && !w.agyPendingRecheckLocked()
 		w.mu.Unlock()
 		slog.Debug("agy usage probe inconclusive; keeping executor ready", "module", "review", "reason", res.problem.Why)
-		if pauseChanged {
-			w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
-			w.wakeTelemetry()
-		}
+		w.afterAgyPauseChange(pauseChanged, pauseCleared)
 		return
 	}
 	if !res.confirmed {
 		pauseChanged := w.applyAgyUsageObservationLocked(nil, false, checkedAt)
+		pauseCleared := pauseChanged && w.agyEffectivePauseLocked().IsZero() && !w.agyPendingRecheckLocked()
 		w.mu.Unlock()
-		if pauseChanged {
-			w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
-			w.wakeTelemetry()
-		}
+		w.afterAgyPauseChange(pauseChanged, pauseCleared)
 		return
 	}
 	w.mergeAgyWindowsLocked(res.windows, res.buckets, checkedAt)
 	pauseChanged := w.applyAgyUsageObservationLocked(res.buckets, res.creditsEnabled, checkedAt)
+	pauseCleared := pauseChanged && w.agyEffectivePauseLocked().IsZero() && !w.agyPendingRecheckLocked()
 	w.mu.Unlock()
-	if pauseChanged {
-		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
-		w.wakeTelemetry()
+	w.afterAgyPauseChange(pauseChanged, pauseCleared)
+}
+
+// agyPendingRecheckLocked reports whether a fallback pause has expired and agy
+// is held out of claims until the next usage recheck. The caller holds w.mu.
+func (w *reviewWorker) agyPendingRecheckLocked() bool {
+	_, pending := w.agyEffectivePauseStateLocked(time.Now())
+	return pending
+}
+
+// afterAgyPauseChange publishes a pause change and, when the effective pause
+// and any pending recheck are gone, wakes the claim loop so a task that was
+// held back while agy was paused is claimed without waiting for the next
+// announcement or 30-second poll.
+func (w *reviewWorker) afterAgyPauseChange(changed, cleared bool) {
+	if !changed {
+		return
+	}
+	w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
+	w.wakeTelemetry()
+	if cleared {
+		w.wake()
 	}
 }
 
@@ -969,9 +983,7 @@ func (w *reviewWorker) agyBrokeAuthWithGen(problem agyProblem, confirmedAuthLoss
 		pauseChanged = w.clearAgyQuotaStateLocked()
 	}
 	w.mu.Unlock()
-	if pauseChanged {
-		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
-	}
+	w.afterAgyPauseChange(pauseChanged, false)
 	w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "executors"}})
 	w.wakeTelemetry()
 }

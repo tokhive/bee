@@ -361,14 +361,21 @@ func (c *controlServer) setReview(w http.ResponseWriter, r *http.Request) {
 		writeControlError(w, http.StatusBadRequest, "invalid_request", `body must be {"enabled": true} or {"enabled": false}`)
 		return
 	}
+	// Capture the pairing before queueing behind earlier PUTs: a pairing that
+	// completes while this request waits must not have its switch changed.
+	state, binding := c.status.device()
 	c.reviewSwitchMu.Lock()
 	defer c.reviewSwitchMu.Unlock()
-	state, ok := c.paired(w)
-	if !ok {
+	if binding != bindingPaired || state.Identity == nil {
+		writeControlError(w, http.StatusConflict, "not_paired", "this Bee is not paired with Hive")
 		return
 	}
 	if input.ExpectedDeviceDigest != "" && input.ExpectedDeviceDigest != reviewDeviceDigest(state) {
 		writeControlError(w, http.StatusConflict, "device_mismatch", "local Bee is running a different device pairing")
+		return
+	}
+	if current, currentBinding := c.status.device(); currentBinding != bindingPaired || current.Identity == nil || reviewDeviceDigest(current) != reviewDeviceDigest(state) {
+		writeControlError(w, http.StatusConflict, "device_changed", "this Bee's device pairing changed while waiting to update review tasks; refresh and retry")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)

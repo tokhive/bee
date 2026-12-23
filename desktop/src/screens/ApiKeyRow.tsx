@@ -16,7 +16,7 @@ import { Term } from "../components/ui/term";
 import type { ApiKey } from "../lib/bee";
 import { describeError } from "../lib/errors";
 import { monthDay, planLabel, resetTime, shortFingerprint, staleMinutes, windowName } from "../lib/format";
-import { keyNeedsPerson, severityTone, tightest, type KeyStatus } from "../lib/model";
+import { isPlanKind, keyNeedsPerson, severityTone, tightest, type KeyStatus } from "../lib/model";
 import { cn } from "../lib/utils";
 import { ROW_GRID, WindowItem, WindowSummary } from "./AccountRow";
 
@@ -157,17 +157,17 @@ export function ApiKeyRow({ apiKey: key, status }: { apiKey: ApiKey; status: Key
     );
   }
 
-  // The quota column: a Coding Plan's window closest to running out, a
-  // pay-as-you-go Zhipu account's balance, and otherwise no quota window,
+  // The quota column: a plan's window closest to running out, a
+  // pay-as-you-go account's balance, and otherwise no quota window,
   // which the plan column already explains. Hive's word that the quota ran
   // out wins over a reading that may be minutes old.
   const usage = key.usage;
   const tight = tightest(usage?.windows);
   const broke = usage?.balance !== undefined && Number(usage.balance) <= 0;
   let quota: React.ReactNode;
-  if (key.kind === "zhipu_coding" && id === "exhausted" && status?.until) quota = <span className="text-[12.5px] text-warn">{k.quotaOut(resetTime(status.until, t))}</span>;
-  else if (key.kind === "zhipu_coding" && tight) quota = <WindowSummary window={tight} name={windowName(tight, t)} />;
-  else if (key.kind === "zhipu_coding") quota = <span className="text-[12.5px] text-faint">{k.noQuota}</span>;
+  if (isPlanKind(key.kind) && id === "exhausted" && status?.until) quota = <span className="text-[12.5px] text-warn">{k.quotaOut(resetTime(status.until, t))}</span>;
+  else if (isPlanKind(key.kind) && tight) quota = <WindowSummary window={tight} name={windowName(tight, t)} />;
+  else if (isPlanKind(key.kind)) quota = <span className="text-[12.5px] text-faint">{k.noQuota}</span>;
   else if (usage?.balance !== undefined) quota = <span className={cn("text-[12.5px] tabular-nums", broke ? "text-warn" : "text-fg2")}>{k.balance(usage.balance)}</span>;
   else quota = <span className="text-[12.5px] text-faint">{k.payg}</span>;
   const stale = staleMinutes(usage?.observed_at);
@@ -268,7 +268,7 @@ export function ApiKeyRow({ apiKey: key, status }: { apiKey: ApiKey; status: Key
                 {id === "blocked" && status.reasons.length > 0 && <pre className="mt-1.5 mb-0 rounded-md bg-sunken p-2 font-mono text-[11.5px] whitespace-pre-wrap">{status.reasons.join("\n")}</pre>}
               </div>
             )}
-            {key.kind === "zhipu_coding" && usage?.windows?.length ? (
+            {isPlanKind(key.kind) && usage?.windows?.length ? (
               <div>
                 <div className="mb-1.5 text-[11.5px] text-faint">
                   {t.quota.head}
@@ -282,7 +282,7 @@ export function ApiKeyRow({ apiKey: key, status }: { apiKey: ApiKey; status: Key
                 </div>
               </div>
             ) : null}
-            {key.kind === "zhipu_coding" && <p className="m-0 text-xs text-warn">{k.codingNote}</p>}
+            {isPlanKind(key.kind) && <p className="m-0 text-xs text-warn">{k.planNote[key.kind]}</p>}
             {!own && <p className="m-0 text-xs text-muted">{k.egressNote}</p>}
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2">

@@ -192,12 +192,17 @@ export const severityTone: Record<Severity, Tone> = {
 };
 
 /** The official keys in the order the window lists them. */
-export const API_KINDS: ApiKind[] = ["openai_api", "claude_api", "gemini_api", "vertex_api", "zhipu_api", "zhipu_coding", "kimi_api"];
+export const API_KINDS: ApiKind[] = ["openai_api", "claude_api", "gemini_api", "vertex_api", "zhipu_api", "zhipu_coding", "kimi_coding", "kimi_api"];
 
 /** The providers that offer more than one kind of key, asked for which first. */
-export const KEY_GROUPS = { google: ["gemini_api", "vertex_api"], zhipu: ["zhipu_api", "zhipu_coding"] } as const satisfies Record<string, readonly ApiKind[]>;
+export const KEY_GROUPS = { google: ["gemini_api", "vertex_api"], zhipu: ["zhipu_api", "zhipu_coding"], kimi: ["kimi_coding", "kimi_api"] } as const satisfies Record<string, readonly ApiKind[]>;
 
 export type KeyGroup = keyof typeof KEY_GROUPS;
+
+/** The kinds that draw on a plan's quota windows rather than a balance. */
+export type PlanKind = "zhipu_coding" | "kimi_coding";
+
+export const isPlanKind = (kind: ApiKind): kind is PlanKind => kind === "zhipu_coding" || kind === "kimi_coding";
 
 /** How many OpenAI API keys one Provider may supply. */
 export const MAX_OPENAI_KEYS = 16;
@@ -209,7 +214,7 @@ export function keyKindOpen(keys: ApiKey[], kind: ApiKind): boolean {
 }
 
 /** A key's one status, from the reasons Hive gives for it. */
-export type KeyStatusId = "ready" | "syncing" | "paused" | "throttled" | "exhausted" | "offline" | "invalid" | "credit" | "nomodels" | "banned" | "blocked" | "unreadable";
+export type KeyStatusId = "ready" | "syncing" | "paused" | "throttled" | "exhausted" | "offline" | "invalid" | "credit" | "nomodels" | "noplan" | "noquota" | "banned" | "blocked" | "unreadable";
 
 export type KeyStatus = { id: KeyStatusId; severity: Severity; until?: string; reasons: string[] };
 
@@ -223,6 +228,8 @@ const keySeverity: Record<KeyStatusId, Severity> = {
   invalid: "error",
   credit: "error",
   nomodels: "error",
+  noplan: "warning",
+  noquota: "info",
   banned: "error",
   blocked: "warning",
   unreadable: "error",
@@ -244,7 +251,11 @@ export function keyStatus(key: ApiKey, snapshot: Snapshot | null): KeyStatus | n
   else if (has("manually_paused")) id = "paused";
   else if (!key_fingerprint || has("api_key_not_registered") || has("api_key_unverified")) id = "syncing";
   else if (has("api_key_no_models")) id = "nomodels";
-  // A Coding Plan key held back is one whose window ran out.
+  else if (has("plan_not_configured")) id = "noplan";
+  else if (has("quota_exhausted")) id = "exhausted";
+  else if (has("quota_unknown")) id = "noquota";
+  // A Zhipu Coding Plan key held back is one whose window ran out; Hive says
+  // so of a Kimi one by itself.
   else if (has("rate_limited")) id = key.kind === "zhipu_coding" ? "exhausted" : "throttled";
   else if (has("offline")) id = "offline";
   else if (ready) id = "ready";

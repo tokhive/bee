@@ -238,14 +238,55 @@ describe("API keys", () => {
     expect(await screen.findByRole("article", { name: "Claude API ·Cl4u" })).toBeInTheDocument();
   });
 
-  it("adds a Kimi key in two steps, and shows the balance it draws on", async () => {
+  it("Kimi asks which kind first, and a membership key shows its quota", async () => {
+    const shell = await show([], (method, path) => {
+      if (method === "POST" && path === "/v1/api-keys")
+        return {
+          ...company,
+          id: "acc_kimicode",
+          kind: "kimi_coding",
+          name: "",
+          last4: "Kc0d",
+          models: ["k3.1-pro"],
+          supply: supply({ platform: "kimi_coding", ready: false, reasons: ["quota_exhausted"], models: ["k3.1-pro"], blocked_until: new Date(Date.now() + 2 * 3600e3).toISOString() }),
+          usage: { observed_at: new Date().toISOString(), plan: "plus", windows: [{ seconds: 18000, used_percent: 100, reset_at: new Date(Date.now() + 2 * 3600e3).toISOString() }, { seconds: 2592000, used_percent: 12, reset_at: new Date(Date.now() + 20 * 86400e3).toISOString() }] },
+        };
+    });
+    const dialog = await openAdd();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^Kimi/ }));
+    // Past the quota, Extra Usage charges the person's own balance.
+    await userEvent.click(screen.getByRole("radio", { name: /会员 Key/ }));
+    expect(screen.getByText(/关掉 Extra Usage/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "下一步" }));
+    expect(screen.getByRole("heading", { name: "添加 Kimi Code 会员 Key" })).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Key"), "sk-kimi-Kc0d");
+    await userEvent.click(screen.getByRole("button", { name: "验证并开始共享" }));
+    expect(shell.calls).toContainEqual({ method: "POST", path: "/v1/api-keys", body: { kind: "kimi_coding", key: "sk-kimi-Kc0d" } });
+    const row = await screen.findByRole("article", { name: "Kimi Code ·Kc0d" });
+    expect(within(row).getByText("额度用完")).toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "展开详情" }));
+    expect(within(row).getByText("30 天 · 已用 12%")).toBeInTheDocument();
+    expect(within(row).getByText(/Plus 套餐/)).toBeInTheDocument();
+    expect(within(row).getByText(/关掉 Extra Usage/)).toBeInTheDocument();
+  });
+
+  it("says why a plan's key waits for its quota or its concurrency", async () => {
+    const key = (id: string, reasons: string[]): ApiKey => ({ ...coding, id, kind: "kimi_coding", last4: id, key_fingerprint: print(id), supply: supply({ platform: "kimi_coding", key_fingerprint: print(id), ready: false, reasons }) });
+    await show([key("a1a1", ["quota_unknown"]), key("b2b2", ["plan_not_configured", "quota_unknown"])]);
+    expect(within(await screen.findByRole("article", { name: "Kimi Code ·a1a1" })).getByText("正在读取额度")).toBeInTheDocument();
+    expect(within(screen.getByRole("article", { name: "Kimi Code ·b2b2" })).getByText("套餐未开放")).toBeInTheDocument();
+  });
+
+  it("adds a pay-as-you-go Kimi key, and shows the balance it draws on", async () => {
     const shell = await show([], (method, path) => {
       if (method === "POST" && path === "/v1/api-keys") return { ...company, id: "acc_kimi", kind: "kimi_api", name: "", last4: "Km1k", models: ["kimi-k3.1-pro"], supply: undefined, usage: { observed_at: new Date().toISOString(), balance: "49.58" } };
     });
     const dialog = await openAdd();
     await userEvent.click(within(dialog).getByRole("button", { name: /^Kimi/ }));
+    await userEvent.click(screen.getByRole("radio", { name: /按量付费/ }));
+    await userEvent.click(screen.getByRole("button", { name: "下一步" }));
     expect(screen.getByRole("heading", { name: "添加 Kimi Key" })).toBeInTheDocument();
-    expect(screen.getByText("第 2 步，共 2 步 · 粘贴 Key")).toBeInTheDocument();
+    expect(screen.getByText("第 3 步，共 3 步 · 粘贴 Key")).toBeInTheDocument();
     // Below ¥50 topped up, Kimi's limits leave the key nearly useless here.
     expect(screen.getByText(/累计充值满 50 元/)).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText("Key"), "sk-kimi-Km1k");

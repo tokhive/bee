@@ -166,7 +166,7 @@ export function AddAccount({ initialStep, platform: initialPlatform, replacing: 
       { id: "claude", mark: "claude_api" as const, card: t.keys.cards.claude, open: keyKindOpen(keys, "claude_api"), pick: single("claude_api") },
       { id: "google", mark: "gemini_api" as const, card: t.keys.cards.google, open: groupOpen("google"), pick: grouped("google") },
       { id: "zhipu", mark: "zhipu_api" as const, card: t.keys.cards.zhipu, open: groupOpen("zhipu"), pick: grouped("zhipu") },
-      { id: "kimi", mark: "kimi_api" as const, card: t.keys.cards.kimi, open: keyKindOpen(keys, "kimi_api"), pick: single("kimi_api") },
+      { id: "kimi", mark: "kimi_api" as const, card: t.keys.cards.kimi, open: groupOpen("kimi"), pick: grouped("kimi") },
     ];
     return (
       <AddPanel

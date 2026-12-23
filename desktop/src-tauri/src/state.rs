@@ -135,8 +135,15 @@ pub fn key_status(key: &Value) -> Option<&'static str> {
         "syncing"
     } else if has("api_key_no_models") {
         "nomodels"
+    } else if has("plan_not_configured") {
+        "noplan"
+    } else if has("quota_exhausted") {
+        "exhausted"
+    } else if has("quota_unknown") {
+        "noquota"
     } else if has("rate_limited") {
-        // A Coding Plan key held back is one whose window ran out.
+        // A Zhipu Coding Plan key held back is one whose window ran out; Hive
+        // says so of a Kimi one by itself.
         if key["kind"] == "zhipu_coding" { "exhausted" } else { "throttled" }
     } else if has("offline") {
         "offline"
@@ -235,6 +242,10 @@ mod tests {
         assert_eq!(key_status(&key("openai_api", &["api_key_not_registered"], false)), Some("syncing"));
         assert_eq!(key_status(&key("openai_api", &["rate_limited"], false)), Some("throttled"));
         assert_eq!(key_status(&key("zhipu_coding", &["rate_limited"], false)), Some("exhausted"));
+        assert_eq!(key_status(&key("kimi_coding", &["rate_limited"], false)), Some("throttled"));
+        assert_eq!(key_status(&key("kimi_coding", &["rate_limited", "quota_exhausted"], false)), Some("exhausted"));
+        assert_eq!(key_status(&key("kimi_coding", &["quota_unknown"], false)), Some("noquota"));
+        assert_eq!(key_status(&key("kimi_coding", &["plan_not_configured", "quota_unknown"], false)), Some("noplan"));
         assert_eq!(key_status(&key("openai_api", &["api_key_no_models"], false)), Some("nomodels"));
         assert_eq!(key_status(&json!({"kind": "openai_api"})), None, "Hive not asked");
         assert_eq!(key_status(&json!({"kind": "openai_api", "problem": {"code": "BEE-CONFIG-OPENAI-API-KEY"}})), Some("unreadable"));

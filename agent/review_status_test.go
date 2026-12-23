@@ -1419,4 +1419,57 @@ func TestClaudeReconciliationIdentityRevDuplicateAgyBucketsAndWindowCap(t *testi
 	if !concStore.load("claude", "conc-acct-a", now).Equal(retryA) || !concStore.load("claude", "conc-acct-b", now).Equal(retryB) {
 		t.Fatalf("concurrent cooldownStore.save lost an entry: a=%v b=%v", concStore.load("claude", "conc-acct-a", now), concStore.load("claude", "conc-acct-b", now))
 	}
+
+	// 33. statusReport reads executor details under the same lock as the
+	// snapshot entry, so a report never mixes two versions of an executor.
+	wSync := &reviewWorker{
+		agy:        "/opt/agy",
+		agyChecked: now,
+		claude:     "/opt/claude",
+		version:    "2.1.300",
+		agyWindows: []observedQuotaWindow{{window: beewire.QuotaWindow{Seconds: 7 * 24 * 3600, UsedPercent: &usedHigh, ResetAt: now.Add(24 * time.Hour)}, observedAt: now}},
+		// A fallback pause that expired long ago keeps agy PendingRecheck.
+		agyUsagePauses: map[string]agyBucketPause{"gemini-weekly": {fallback: true, until: now.Add(-time.Hour)}},
+		refused:        map[string]string{beewire.AgentReviewClaude: "third-party relay"},
+		plainClaims:    true,
+	}
+	syncSnap := wSync.reviewSnapshot()
+	syncRep := wSync.statusReport()
+	var syncAgy *beewire.AgentReviewExecutorStatus
+	for i := range syncRep.Executors {
+		e := syncRep.Executors[i]
+		switch e.Executor {
+		case beewire.AgentReviewAgy:
+			syncAgy = &syncRep.Executors[i]
+		case beewire.AgentReviewClaude:
+			if e.State != beewire.AgentReviewStateBlocked || e.Reason != "claude answered from a third-party API instead of its first-party sign-in" {
+				t.Fatalf("claude refused diagnostic = %s/%q, want blocked with refused reason", e.State, e.Reason)
+			}
+			if e.Windows != nil || e.ObservedAt != nil {
+				t.Fatalf("blocked claude leaked cached windows: %+v", e)
+			}
+		}
+	}
+	if syncAgy == nil || syncAgy.State != beewire.AgentReviewStatePaused || syncAgy.Reason != "agy is waiting for a usage recheck before resuming" {
+		t.Fatalf("pending recheck report = %+v, want paused with recheck reason", syncAgy)
+	}
+	var snapAgyPending bool
+	var snapAgyWindows int
+	for _, e := range syncSnap.review.Executors {
+		if e.Executor == beewire.AgentReviewAgy {
+			snapAgyPending = e.PendingRecheck
+			snapAgyWindows = len(e.Windows)
+		}
+	}
+	// Windows in the report must be the ones captured with the same snapshot
+	// entry, so the diagnostic and the windows describe one executor version.
+	if len(syncAgy.Windows) != snapAgyWindows || len(syncSnap.entries[beewire.AgentReviewAgy]) != snapAgyWindows || syncAgy.ObservedAt == nil {
+		t.Fatalf("pending recheck windows diverged from snapshot: report=%d snapshot=%d entries=%d obsAt=%v", len(syncAgy.Windows), snapAgyWindows, len(syncSnap.entries[beewire.AgentReviewAgy]), syncAgy.ObservedAt)
+	}
+	if !snapAgyPending || !syncSnap.refused[beewire.AgentReviewClaude] || !syncSnap.plainClaims {
+		t.Fatalf("reviewSnapshot details = pending=%v entries=%d refused=%v plain=%v", snapAgyPending, len(syncSnap.entries[beewire.AgentReviewAgy]), syncSnap.refused[beewire.AgentReviewClaude], syncSnap.plainClaims)
+	}
+	if len(syncRep.Kinds) != 1 || syncRep.Kinds[0] != beewire.AgentTaskReview {
+		t.Fatalf("plain claims kinds = %v", syncRep.Kinds)
+	}
 }

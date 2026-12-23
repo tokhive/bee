@@ -134,9 +134,32 @@ type controlReviewTask struct {
 	CostUSD string `json:"cost_usd,omitempty"`
 }
 
+// reviewSnapshot is what snapshot read for statusReport in addition to the
+// controlReview itself. Each executor's entries were captured under the same
+// w.mu hold as its controlReviewExecutor.
+type reviewSnapshot struct {
+	review  controlReview
+	entries map[string][]observedQuotaWindow
+	// agyUnready is the readiness problem seen at the same time as the agy
+	// executor entry.
+	agyUnready agyProblem
+	refused    map[string]bool
+	// plainClaims is true when reviews are limited to plain claims.
+	plainClaims bool
+}
+
 // snapshot is what the worker knows without asking Hive.
 func (w *reviewWorker) snapshot() controlReview {
+	return w.reviewSnapshot().review
+}
+
+// reviewSnapshot is snapshot plus the per-executor details that statusReport
+// needs but GET /v1/review does not serialise. Every field is read under the
+// same w.mu hold as the matching controlReviewExecutor, so one report can
+// never mix two versions of an executor.
+func (w *reviewWorker) reviewSnapshot() reviewSnapshot {
 	review := controlReview{Available: true, Concurrency: beewire.AgentReviewConcurrency, Running: []controlReviewTask{}}
+	snap := reviewSnapshot{review: review, entries: map[string][]observedQuotaWindow{}}
 	home, _ := os.UserHomeDir()
 	for _, executor := range []string{beewire.AgentReviewClaude, beewire.AgentReviewAgy} {
 		path := w.cli(executor)
@@ -175,7 +198,25 @@ func (w *reviewWorker) snapshot() controlReview {
 			e.PendingRecheck = pending
 			e.Windows, e.ObservedAt = w.agyQuotaSnapshotLocked(now)
 		}
+		// Keep the raw observed entries for statusReport, in the same lock
+		// hold as the executor entry itself.
+		switch executor {
+		case beewire.AgentReviewClaude:
+			snap.entries[executor] = slices.Clone(w.claudeWindows)
+		default:
+			snap.entries[executor] = slices.Clone(w.agyWindows)
+		}
 		agyUnready, agyChecked := w.agyUnready, w.agyChecked
+		if executor == beewire.AgentReviewAgy {
+			snap.agyUnready = agyUnready
+			snap.refused = make(map[string]bool, len(w.refused))
+			for execName, why := range w.refused {
+				if why != "" {
+					snap.refused[execName] = true
+				}
+			}
+			snap.plainClaims = w.plainClaims
+		}
 		w.mu.Unlock()
 		switch {
 		case path == "":
@@ -198,6 +239,7 @@ func (w *reviewWorker) snapshot() controlReview {
 			e.State = reviewExecutorReady
 		}
 		review.Executors = append(review.Executors, e)
+		snap.review = review
 	}
 	w.mu.Lock()
 	for _, active := range w.running {
@@ -216,7 +258,8 @@ func (w *reviewWorker) snapshot() controlReview {
 	}
 	w.mu.Unlock()
 	slices.SortFunc(review.Running, func(a, b controlReviewTask) int { return a.StartedAt.Compare(b.StartedAt) })
-	return review
+	snap.review = review
+	return snap
 }
 
 func reviewInstallFix(executor string) string {

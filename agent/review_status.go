@@ -1276,27 +1276,14 @@ func boundObservedWindows(entries []observedQuotaWindow, limit int, now time.Tim
 
 // statusReport builds the wire snapshot of every review executor on this Bee.
 func (w *reviewWorker) statusReport() beewire.AgentReviewStatusReport {
-	snap := w.snapshot()
-	w.mu.Lock()
-	agyUnready := w.agyUnready
-	plainClaims := w.plainClaims
-	refused := make(map[string]bool, len(w.refused))
-	for execName, why := range w.refused {
-		if why != "" {
-			refused[execName] = true
-		}
-	}
-	agyObserved := slices.Clone(w.agyWindows)
-	claudeObserved := slices.Clone(w.claudeWindows)
-	_, _, fallbackExpired := w.agyUsagePauseSummaryLocked(time.Now())
-	w.mu.Unlock()
+	snap := w.reviewSnapshot()
 	now := time.Now()
-	executors := make([]beewire.AgentReviewExecutorStatus, 0, len(snap.Executors))
-	for _, e := range snap.Executors {
+	executors := make([]beewire.AgentReviewExecutorStatus, 0, len(snap.review.Executors))
+	for _, e := range snap.review.Executors {
 		state := e.State
 		isPaused := (e.PausedUntil != nil && now.Before(*e.PausedUntil) &&
-			(state == reviewExecutorReady || (e.Executor == beewire.AgentReviewAgy && state == reviewExecutorNotReady && agyUnready.Why == ""))) ||
-			(e.Executor == beewire.AgentReviewAgy && fallbackExpired && state == reviewExecutorNotReady && agyUnready.Why == "")
+			(state == reviewExecutorReady || (e.Executor == beewire.AgentReviewAgy && state == reviewExecutorNotReady && snap.agyUnready.Why == ""))) ||
+			(e.Executor == beewire.AgentReviewAgy && e.PendingRecheck && state == reviewExecutorNotReady && snap.agyUnready.Why == "")
 		if isPaused {
 			state = beewire.AgentReviewStatePaused
 		}
@@ -1305,13 +1292,9 @@ func (w *reviewWorker) statusReport() beewire.AgentReviewStatusReport {
 			obsAt   *time.Time
 		)
 		if len(e.Windows) > 0 {
-			if e.Executor == beewire.AgentReviewAgy {
-				windows, obsAt = boundObservedWindows(agyObserved, reviewStatusMaxWindows, now)
-			} else {
-				windows, obsAt = boundObservedWindows(claudeObserved, reviewStatusMaxWindows, now)
-			}
+			windows, obsAt = boundObservedWindows(snap.entries[e.Executor], reviewStatusMaxWindows, now)
 		}
-		reason, fix := safeReviewTelemetryDiagnostic(e.Executor, state, refused[e.Executor], agyUnready, e.PausedUntil)
+		reason, fix := safeReviewTelemetryDiagnostic(e.Executor, state, snap.refused[e.Executor], snap.agyUnready, e.PausedUntil)
 		executors = append(executors, beewire.AgentReviewExecutorStatus{
 			Executor:    e.Executor,
 			State:       state,
@@ -1324,13 +1307,13 @@ func (w *reviewWorker) statusReport() beewire.AgentReviewStatusReport {
 		})
 	}
 	kinds := slices.Clone(reviewTaskKinds)
-	if plainClaims {
+	if snap.plainClaims {
 		kinds = []string{beewire.AgentTaskReview}
 	}
 	return beewire.AgentReviewStatusReport{
 		Executors:   executors,
 		Kinds:       kinds,
-		Concurrency: snap.Concurrency,
+		Concurrency: snap.review.Concurrency,
 		ObservedAt:  now.UTC(),
 	}
 }

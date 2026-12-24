@@ -339,7 +339,7 @@ func (m *managementMenu) carryOutRemoval(r accountRemoval) error {
 		}
 	}
 	if r.inEgress {
-		if err := r.stopSupply(m.ctx); err != nil {
+		if err := r.stopSupply(); err != nil {
 			if !r.held() {
 				// Hive had nothing to release, so nothing is half done.
 				return fmt.Errorf("%s: %w", fmt.Sprintf(m.text("the account could not be removed from %s; nothing was changed", "未能从 %s 移除账号，没有做任何更改"), r.egressPath), err)

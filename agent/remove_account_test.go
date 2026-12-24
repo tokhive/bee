@@ -426,8 +426,9 @@ func TestRemoveAccountCommandChangesNothingWhenTheSupplyChangedWhileAsking(t *te
 
 // loseRemovalReply has Hive drop the connection instead of answering the
 // first removals, lost of them. It forgets the account at the first if
-// commits, and answers nothing from then on if down.
-func loseRemovalReply(t *testing.T, configPath string, lost int32, commits, down bool) (deletes *atomic.Int32) {
+// commits, and answers nothing from then on if down. It answers later ones
+// with then, 200 unless set.
+func loseRemovalReply(t *testing.T, configPath string, lost int32, commits, down bool, then int) (deletes *atomic.Int32) {
 	t.Helper()
 	deletes = &atomic.Int32{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -435,6 +436,7 @@ func loseRemovalReply(t *testing.T, configPath string, lost int32, commits, down
 			if deletes.Add(1) <= lost || down {
 				panic(http.ErrAbortHandler)
 			}
+			w.WriteHeader(max(then, 200))
 			w.Write([]byte(`{}`))
 			return
 		}
@@ -467,16 +469,21 @@ func TestRemoveAccountCommandWhenTheReplyIsLost(t *testing.T) {
 	for name, test := range map[string]struct {
 		lost          int32
 		commits, down bool
+		then          int
 		want          string
 	}{
 		"once":                    {lost: 1},
 		"twice, released":         {lost: 2, commits: true},
 		"twice, held as yet":      {lost: 2, want: "whether Hive released the account is unknown"},
 		"and nothing is answered": {lost: 2, down: true, want: "whether Hive released the account is unknown"},
+		// A refused retry says nothing of the removal before it.
+		"then 429, released":    {lost: 1, commits: true, then: 429},
+		"then 429, held as yet": {lost: 1, then: 429, want: "whether Hive released the account is unknown"},
+		"then 405, held as yet": {lost: 1, then: 405, want: "whether Hive released the account is unknown"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			configPath, _ := removeAccountFixture(t, confirmedAccount, 200)
-			deletes := loseRemovalReply(t, configPath, test.lost, test.commits, test.down)
+			deletes := loseRemovalReply(t, configPath, test.lost, test.commits, test.down, test.then)
 			out, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes")
 			if (err == nil) != (test.want == "") || err != nil && !strings.Contains(err.Error(), test.want) {
 				t.Errorf("err = %v\n%s", err, out)
@@ -553,5 +560,47 @@ func TestRemoveAccountCommandKeepsASourceReplacedWhileReleasing(t *testing.T) {
 	}
 	if fields, _ := removedEgress(t, configPath); fields["antigravity"] == nil {
 		t.Error("the replacement was removed")
+	}
+}
+
+// The entry is compared in the fields about to be edited: one replaced after
+// the file was checked, but before it was read for the edit, is seen too.
+func TestEditEgressVerifiesWhatItEdits(t *testing.T) {
+	configPath, _ := removeAccountFixture(t, confirmedAccount, 200)
+	path := defaultEgressPath(configPath)
+	replaceWhileChecking := func() error {
+		return addEgressSource(context.Background(), path, "google", &antigravitySetting{})
+	}
+	var seen string
+	err := editEgressVerified(path, replaceWhileChecking, func(fields map[string]json.RawMessage) (err error) {
+		seen, err = sourceIn(fields, "google")
+		return errors.Join(err, errSourceReplaced)
+	}, func(map[string]json.RawMessage, []string) []string {
+		t.Error("edited although verify refused")
+		return nil
+	})
+	if !errors.Is(err, errSourceReplaced) || seen != `{"capabilities":false}` {
+		t.Errorf("err = %v, seen = %s", err, seen)
+	}
+	if fields, _ := removedEgress(t, configPath); fields["antigravity"] == nil {
+		t.Error("the replacement was removed")
+	}
+}
+
+// Bee runs with a field name in another case but cannot edit it out, so the
+// account must not be released as if the file did not supply it.
+func TestRemoveAccountCommandRefusesAnEntryItCannotEdit(t *testing.T) {
+	configPath, deletes := removeAccountFixture(t, confirmedAccount, 200)
+	path := defaultEgressPath(configPath)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivateFile(path, bytes.Replace(raw, []byte(`"antigravity"`), []byte(`"Antigravity"`), 1), ".fixture-*"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes")
+	if err == nil || !strings.Contains(err.Error(), "another spelling") || deletes.Load() != 0 {
+		t.Errorf("err = %v, removals = %d\n%s", err, deletes.Load(), out)
 	}
 }

@@ -177,7 +177,7 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 		}
 	}
 	if inEgress {
-		if err := removal.stopSupply(ctx); err != nil {
+		if err := removal.stopSupply(); err != nil {
 			return fmt.Errorf("could not remove %s from %s; remove it by hand before the next bee run, or Bee registers the account again: %w", *platform, *egressPath, err)
 		}
 		if _, err := os.Lstat(*egressPath); errors.Is(err, os.ErrNotExist) {
@@ -271,9 +271,10 @@ var errReleaseUnknown = errors.New("whether Hive released the account is unknown
 
 // release has Hive forget the account. Without a clear answer, such as a
 // connection lost after Hive acted, it asks again: Hive takes one removal of
-// an account at a time, and removing one it no longer holds succeeds. Failing
-// that too, an account Hive no longer holds was released, but one it still
-// holds may yet be, and a Bee supplying it then would register it again.
+// an account at a time, and removing one it no longer holds succeeds. Any
+// other answer to that, a refusal included, says nothing of the first one:
+// an account Hive no longer holds was released, but one it still holds may
+// yet be, and a Bee supplying it then would register it again.
 func (r accountRemoval) release(ctx context.Context) error {
 	unclear := func(err error) bool {
 		if err == nil || errors.Is(err, errAccountRemovalUnsupported) {
@@ -283,11 +284,11 @@ func (r accountRemoval) release(ctx context.Context) error {
 		return !ok || failure.Status >= http.StatusInternalServerError
 	}
 	err := removePlatformAccount(ctx, httpClient(), r.state, r.platform)
-	if unclear(err) {
-		err = removePlatformAccount(ctx, httpClient(), r.state, r.platform)
-	}
 	if !unclear(err) {
 		return err
+	}
+	if removePlatformAccount(ctx, httpClient(), r.state, r.platform) == nil {
+		return nil
 	}
 	var now accountRemoval
 	var asked error
@@ -317,9 +318,9 @@ var errSourceReplaced = errors.New("the supply file's entry was replaced meanwhi
 
 // stopSupply removes the platform from the egress file, unless its entry is
 // no longer the one r describes: another menu can replace it at any time.
-func (r accountRemoval) stopSupply(ctx context.Context) error {
-	return removeEgressSourceChecked(r.egressPath, r.platform, func() error {
-		source, err := egressSource(ctx, r.egressPath, r.platform)
+func (r accountRemoval) stopSupply() error {
+	return removeEgressSourceVerified(r.egressPath, r.platform, func(fields map[string]json.RawMessage) error {
+		source, err := sourceIn(fields, r.platform)
 		if err == nil && source != "" && source != r.source {
 			err = errSourceReplaced
 		}
@@ -349,8 +350,23 @@ func egressSource(ctx context.Context, path, platform string) (string, error) {
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return "", err
 	}
+	source, err := sourceIn(fields, platform)
+	if err == nil && source == "" {
+		// Bee reads field names in any case, but edits only its own spelling.
+		err = fmt.Errorf("%s supplies %s under another spelling of %q; correct it first", path, platform, platformField(platform))
+	}
+	return source, err
+}
+
+// sourceIn is platform's entry in an egress file's fields as compact JSON,
+// empty when there is none.
+func sourceIn(fields map[string]json.RawMessage, platform string) (string, error) {
+	raw, ok := fields[platformField(platform)]
+	if !ok || string(raw) == "null" {
+		return "", nil
+	}
 	var source bytes.Buffer
-	if err := json.Compact(&source, fields[platformField(platform)]); err != nil {
+	if err := json.Compact(&source, raw); err != nil {
 		return "", err
 	}
 	return source.String(), nil

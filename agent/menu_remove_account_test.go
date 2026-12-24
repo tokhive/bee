@@ -397,6 +397,7 @@ func TestMenuRemoveAccountWhenTheReplyIsLost(t *testing.T) {
 	for name, test := range map[string]struct {
 		lost          int32
 		commits, down bool
+		then          int
 		want          string
 		calls         []string
 	}{
@@ -404,10 +405,13 @@ func TestMenuRemoveAccountWhenTheReplyIsLost(t *testing.T) {
 		"twice, released":         {lost: 2, commits: true, calls: []string{"stop", "start"}},
 		"twice, held as yet":      {lost: 2, want: "无法确定", calls: []string{"stop"}},
 		"and nothing is answered": {lost: 2, down: true, want: "无法确定", calls: []string{"stop"}},
+		"then 429, released":      {lost: 1, commits: true, then: 429, calls: []string{"stop", "start"}},
+		"then 429, held as yet":   {lost: 1, then: 429, want: "无法确定", calls: []string{"stop"}},
+		"then 405, held as yet":   {lost: 1, then: 405, want: "无法确定", calls: []string{"stop"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, out, _ := menuRemovalFixture(t, confirmedAccount, 200, "1\n")
-			loseRemovalReply(t, m.configPath, test.lost, test.commits, test.down)
+			loseRemovalReply(t, m.configPath, test.lost, test.commits, test.down, test.then)
 			calls := runAsService(t, m, nil)
 			err := m.removeAccount("google")
 			if (err == nil) != (test.want == "") || err != nil && !strings.Contains(err.Error(), test.want) {

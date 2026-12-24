@@ -117,6 +117,13 @@ func editEgress(ctx context.Context, path string, edit func(fields map[string]js
 // editEgressChecked is editEgress with check deciding whether the
 // configuration there now may be rewritten.
 func editEgressChecked(path string, check func() error, edit func(fields map[string]json.RawMessage, targets []string) []string) error {
+	return editEgressVerified(path, check, func(map[string]json.RawMessage) error { return nil }, edit)
+}
+
+// editEgressVerified is editEgressChecked with verify deciding as well, on
+// the very fields that edit then changes: the file may have been replaced
+// since check read it.
+func editEgressVerified(path string, check func() error, verify func(fields map[string]json.RawMessage) error, edit func(fields map[string]json.RawMessage, targets []string) []string) error {
 	fields := map[string]json.RawMessage{}
 	if _, err := os.Lstat(path); err == nil {
 		if err := check(); err != nil {
@@ -130,6 +137,9 @@ func editEgressChecked(path string, check func() error, edit func(fields map[str
 			return err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := verify(fields); err != nil {
 		return err
 	}
 	var targets []string
@@ -191,7 +201,14 @@ func addEgressSource(ctx context.Context, path, platform string, source any) err
 
 // removeEgressSource drops a platform's account source and its upstream.
 func removeEgressSource(ctx context.Context, path, platform string) error {
-	return editEgress(ctx, path, func(fields map[string]json.RawMessage, targets []string) []string {
+	return removeEgressSourceVerified(path, platform, func(map[string]json.RawMessage) error { return nil })
+}
+
+// removeEgressSourceVerified is removeEgressSource with verify deciding, on
+// the fields about to change, whether to.
+func removeEgressSourceVerified(path, platform string, verify func(fields map[string]json.RawMessage) error) error {
+	check := func() error { _, err := readEgressKeysLater(path); return err }
+	return editEgressVerified(path, check, verify, func(fields map[string]json.RawMessage, targets []string) []string {
 		switch platform {
 		case "openai":
 			delete(fields, "codex")

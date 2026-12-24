@@ -3,7 +3,6 @@ package bee
 import (
 	"bufio"
 	"fmt"
-	"io"
 	"os"
 	"regexp"
 	"strconv"
@@ -80,7 +79,7 @@ func (m *managementMenu) readKey() (string, error) {
 	case <-m.ctx.Done():
 		return "", m.ctx.Err()
 	case a := <-ch:
-		return a.k, a.e
+		return a.k, inputError(a.e)
 	}
 }
 
@@ -222,7 +221,7 @@ func (m *managementMenu) selectKey(list optionList, cursor *int, afterResult boo
 		case keyCtrlC, "q", "Q":
 			return menuSelection{}, errMenuQuit
 		case keyCtrlD:
-			return menuSelection{}, io.EOF
+			return menuSelection{}, errInputEnded
 		case "b", "B", keyEsc, keyLeft:
 			// The main menu has nowhere to go back to; 0 and q leave it.
 			if list.back != "" {

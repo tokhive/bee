@@ -1,14 +1,18 @@
 package bee
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/tokhive/bee/beewire"
 )
@@ -62,13 +66,6 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 		return err
 	}
 	defer unlock()
-	// Checked before Hive forgets anything, so a typo changes nothing.
-	haveEgress := true
-	if _, err := os.Lstat(*egressPath); errors.Is(err, os.ErrNotExist) && !egressExplicit {
-		haveEgress = false
-	} else if err != nil {
-		return err
-	}
 	state, err := readState(*configPath)
 	if err != nil {
 		return err
@@ -79,25 +76,14 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 	if state.Hive, err = hiveOrigin(state.Hive); err != nil {
 		return err
 	}
-	account, err := readPlatformAccount(ctx, state, *platform)
+	read := func() (accountRemoval, error) {
+		return readAccountRemoval(ctx, state, *configPath, *egressPath, *platform, !egressExplicit)
+	}
+	removal, err := read()
 	if err != nil {
 		return err
 	}
-	// What goes on this machine, so all of it is described before asking.
-	inEgress := false
-	if haveEgress {
-		if inEgress, err = egressSupplies(ctx, *egressPath, *platform); err != nil {
-			return err
-		}
-	}
-	var records []accountRecord
-	desktop := *egressPath == defaultEgressPath(*configPath)
-	if desktop {
-		if records, err = platformRecords(*configPath, *platform); err != nil {
-			return err
-		}
-	}
-	held := account.AccountFingerprint != "" || account.PendingFingerprint != ""
+	account, inEgress, records, held := removal.account, removal.inEgress, removal.records, removal.held()
 	var released string
 	switch {
 	case account.Status == "account_in_use" && account.AccountFingerprint != "":
@@ -136,7 +122,7 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 		released = fmt.Sprintf("Hive released the %s account.", *platform)
 	default:
 		fmt.Fprintf(out, "Hive holds no %s account for this device.\n", *platform)
-		if !inEgress && len(records) == 0 {
+		if removal.nothing() {
 			fmt.Fprintf(out, "Nothing supplies %s on this machine either; nothing was changed.\n", *platform)
 			return nil
 		}
@@ -164,18 +150,35 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 			fmt.Fprintln(out, "Nothing was changed.")
 			return nil
 		}
+		// The menu can change the egress file while this waits for the
+		// answer, as that takes no lock.
+		now, err := read()
+		if err != nil {
+			return err
+		}
+		if !now.sameAs(removal) {
+			return errors.New("the account or what supplies it here changed while waiting for the answer, so nothing was changed; run the command again to see how it stands now")
+		}
 	}
 	if held {
-		if err := removePlatformAccount(ctx, httpClient(), state, *platform); err != nil {
+		if err := removal.release(ctx); err != nil {
 			if errors.Is(err, errAccountRemovalUnsupported) {
 				return errors.New("this Hive cannot release accounts yet; nothing was changed")
+			}
+			if errors.Is(err, errReleaseUnknown) {
+				return fmt.Errorf("nothing was changed on this machine; run this command again before starting Bee, or Bee may register the account again: %w", err)
 			}
 			return fmt.Errorf("Hive did not confirm the removal, so nothing was changed: %w", err)
 		}
 		fmt.Fprintln(out, released)
+		if added, err := removal.suppliedSince(ctx); err != nil {
+			return fmt.Errorf("could not check that %s still does not supply %s; make sure of it before starting Bee, or Bee registers the account again: %w", *egressPath, *platform, err)
+		} else if added {
+			return fmt.Errorf("%s started supplying %s meanwhile; run this command again before starting Bee, or Bee registers the account again", *egressPath, *platform)
+		}
 	}
 	if inEgress {
-		if err := removeEgressSource(ctx, *egressPath, *platform); err != nil {
+		if err := removal.stopSupply(); err != nil {
 			return fmt.Errorf("could not remove %s from %s; remove it by hand before the next bee run, or Bee registers the account again: %w", *platform, *egressPath, err)
 		}
 		if _, err := os.Lstat(*egressPath); errors.Is(err, os.ErrNotExist) {
@@ -185,9 +188,8 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 			fmt.Fprintf(out, "Removed %s from %s. Start Bee again to keep supplying the other accounts.\n", *platform, *egressPath)
 		}
 	}
-	// The desktop app keeps its accounts beside the default egress.json.
 	if len(records) > 0 {
-		if err := forgetDesktopRecords(*configPath, *platform); err != nil {
+		if err := removal.forgetRecords(); err != nil {
 			return fmt.Errorf("could not remove the %s account from the desktop app's list in %s: %w", *platform, accountsPath(*configPath), err)
 		}
 		fmt.Fprintf(out, "Removed the %s account from the desktop app's list.\n", *platform)
@@ -195,15 +197,186 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 	return nil
 }
 
-// egressSupplies reports whether the egress file supplies platform's
-// subscription account. It reads the file as bee run does, so a file Bee
-// would refuse fails here, before Hive is asked to forget anything.
-func egressSupplies(ctx context.Context, path, platform string) (bool, error) {
-	cfg, err := readEgress(ctx, path)
-	if err != nil {
-		return false, err
+// accountRemoval is what removing a platform's account takes away: the
+// account Hive holds for this device, the platform's entry in the egress
+// file, and its records in the desktop app's list. bee remove-account and
+// the management menu both describe it, ask, then carry it out in that
+// order: release, stopSupply, forgetRecords.
+type accountRemoval struct {
+	state                            localState
+	configPath, egressPath, platform string
+	account                          beewire.PlatformAccount
+	inEgress                         bool
+	// source is the platform's entry in the egress file, as compact JSON.
+	source  string
+	records []accountRecord
+}
+
+// readAccountRemoval reads all of it, so that it can be described before
+// asking and a file Bee cannot read fails before Hive forgets anything. A
+// missing egress file supplies nothing if mayBeMissing, else it is an error;
+// one that cannot be looked at always is, as it may still name the account.
+func readAccountRemoval(ctx context.Context, state localState, configPath, egressPath, platform string, mayBeMissing bool) (accountRemoval, error) {
+	r := accountRemoval{state: state, configPath: configPath, egressPath: egressPath, platform: platform}
+	_, err := os.Lstat(egressPath)
+	haveEgress := err == nil
+	if err != nil && !(mayBeMissing && errors.Is(err, os.ErrNotExist)) {
+		return r, err
 	}
-	return cfg.configures(map[string]string{"openai": "codex", "claude": "claude", beewire.GooglePlatform: "antigravity"}[platform]), nil
+	if r.account, err = readPlatformAccount(ctx, state, platform); err != nil {
+		return r, err
+	}
+	if haveEgress {
+		if r.source, err = egressSource(ctx, egressPath, platform); err != nil {
+			return r, err
+		}
+		r.inEgress = r.source != ""
+	}
+	// The desktop app keeps its accounts beside the default egress.json.
+	if egressPath == defaultEgressPath(configPath) {
+		if r.records, err = platformRecords(configPath, platform); err != nil {
+			return r, err
+		}
+	}
+	return r, nil
+}
+
+// held reports whether Hive holds an account for this device.
+func (r accountRemoval) held() bool {
+	return r.account.AccountFingerprint != "" || r.account.PendingFingerprint != ""
+}
+
+// nothing reports whether there is nothing to remove, in Hive or here.
+func (r accountRemoval) nothing() bool {
+	return !r.held() && !r.inEgress && len(r.records) == 0
+}
+
+// sameAs reports whether r removes what other does, with the same effect, so
+// that a confirmation of other holds for r. The rest of the account's status
+// is left out: it changes by itself as Bee stops.
+func (r accountRemoval) sameAs(other accountRemoval) bool {
+	inUse := func(a beewire.PlatformAccount) bool { return a.Status == "account_in_use" }
+	return r.account.AccountFingerprint == other.account.AccountFingerprint &&
+		r.account.PendingFingerprint == other.account.PendingFingerprint &&
+		inUse(r.account) == inUse(other.account) &&
+		r.account.Released == other.account.Released &&
+		r.source == other.source &&
+		slices.EqualFunc(r.records, other.records, func(a, b accountRecord) bool {
+			return a.ID == b.ID && ownsDirectory(a) == ownsDirectory(b)
+		})
+}
+
+// errReleaseUnknown is a release Hive did not clearly answer, and that
+// asking for it again did not settle.
+var errReleaseUnknown = errors.New("whether Hive released the account is unknown")
+
+// release has Hive forget the account. Without a clear answer, such as a
+// connection lost after Hive acted, it asks again: Hive takes one removal of
+// an account at a time, and removing one it no longer holds succeeds. Any
+// other answer to that, a refusal included, says nothing of the first one:
+// an account Hive no longer holds was released, but one it still holds may
+// yet be, and a Bee supplying it then would register it again.
+func (r accountRemoval) release(ctx context.Context) error {
+	unclear := func(err error) bool {
+		if err == nil || errors.Is(err, errAccountRemovalUnsupported) {
+			return false
+		}
+		failure, ok := errors.AsType[*apiFailure](err)
+		return !ok || failure.Status >= http.StatusInternalServerError
+	}
+	err := removePlatformAccount(ctx, httpClient(), r.state, r.platform)
+	if !unclear(err) {
+		return err
+	}
+	if removePlatformAccount(ctx, httpClient(), r.state, r.platform) == nil {
+		return nil
+	}
+	var now accountRemoval
+	var asked error
+	if now.account, asked = readPlatformAccount(ctx, r.state, r.platform); asked == nil && !now.held() {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", errReleaseUnknown, err)
+}
+
+// suppliedSince reports whether the egress file supplies the platform now
+// though it did not when r was read. Another menu can add it at any time, as
+// that takes no lock, and Bee would register a released account from it.
+func (r accountRemoval) suppliedSince(ctx context.Context) (bool, error) {
+	if r.inEgress {
+		return false, nil
+	}
+	if _, err := os.Lstat(r.egressPath); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	source, err := egressSource(ctx, r.egressPath, r.platform)
+	return source != "", err
+}
+
+// errSourceReplaced is a platform's entry in the egress file that is no
+// longer the one whose removal was confirmed.
+var errSourceReplaced = errors.New("the supply file's entry was replaced meanwhile, so it was kept")
+
+// stopSupply removes the platform from the egress file, unless its entry is
+// no longer the one r describes: another menu can replace it at any time.
+func (r accountRemoval) stopSupply() error {
+	return removeEgressSourceVerified(r.egressPath, r.platform, func(fields map[string]json.RawMessage) error {
+		source, err := sourceIn(fields, r.platform)
+		if err == nil && source != "" && source != r.source {
+			err = errSourceReplaced
+		}
+		return err
+	})
+}
+
+// forgetRecords drops the platform from the desktop app's list.
+func (r accountRemoval) forgetRecords() error {
+	return forgetDesktopRecords(r.configPath, r.platform)
+}
+
+// egressSource is the egress file's entry for platform's subscription
+// account as compact JSON, empty when the file does not supply it. It reads
+// the file as bee run does, so a file Bee would refuse fails here, before
+// Hive is asked to forget anything.
+func egressSource(ctx context.Context, path, platform string) (string, error) {
+	cfg, err := readEgress(ctx, path)
+	if err != nil || !cfg.configures(platformField(platform)) {
+		return "", err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return "", err
+	}
+	source, err := sourceIn(fields, platform)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
+	}
+	return source, nil
+}
+
+// sourceIn is platform's entry in an egress file's fields as compact JSON,
+// empty when there is none. Bee reads field names in any case, but edits only
+// its own spelling, so another one is an error: it would stay behind.
+func sourceIn(fields map[string]json.RawMessage, platform string) (string, error) {
+	name := platformField(platform)
+	for field := range fields {
+		if field != name && strings.EqualFold(field, name) {
+			return "", fmt.Errorf("%q is another spelling of %q, which Bee cannot remove; correct it first", field, name)
+		}
+	}
+	raw, ok := fields[name]
+	if !ok || string(raw) == "null" {
+		return "", nil
+	}
+	var source bytes.Buffer
+	if err := json.Compact(&source, raw); err != nil {
+		return "", err
+	}
+	return source.String(), nil
 }
 
 // platformRecords are platform's records in the desktop app's accounts.json.

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"slices"
 	"strings"
 
 	"github.com/tokhive/bee/beewire"
@@ -108,8 +110,12 @@ func (m *managementMenu) platformMenu(p string) error {
 		m.field("Supply", "供给状态", state)
 	}, func() []menuAction {
 		supplied, problem = m.supplies(p)
+		// Hive may hold the account of a platform no longer supplied here, so
+		// it can be released from either page.
+		remove := menuAction{"Remove and release account · online", "删除并释放账号 · 联网查询", func() error { return m.removeAccount(p) }}
 		if !supplied {
-			return append([]menuAction{{"Start supplying (detects the sign-in here)", "开始供给（检测本机登录）", func() error { return m.startSupplying(p) }}}, checks...)
+			actions := append([]menuAction{{"Start supplying (detects the sign-in here)", "开始供给（检测本机登录）", func() error { return m.startSupplying(p) }}}, checks...)
+			return append(actions, remove)
 		}
 		actions := []menuAction{
 			{"Account and supply status · online", "账号与接单状态 · 联网查询", func() error { return m.platformStatus(p) }},
@@ -117,7 +123,7 @@ func (m *managementMenu) platformMenu(p string) error {
 			{"Confirm account change · online", "确认账号变更 · 联网查询", func() error { return m.confirmAccount(p) }},
 		}
 		actions = append(actions, checks...)
-		return append(actions, menuAction{"Stop supplying from this machine", "停止供给（从本机移除）", func() error { return m.stopSupplying(p) }})
+		return append(actions, menuAction{"Stop supplying from this machine", "停止供给（从本机移除）", func() error { return m.stopSupplying(p) }}, remove)
 	})
 }
 
@@ -201,11 +207,11 @@ func (m *managementMenu) saveProxy(proxy string) error {
 }
 
 // stopSupplying removes platform p from the supply file. Hive keeps the
-// account registered to this Provider; bee remove-account releases it.
+// account registered to this Provider; removeAccount releases it.
 func (m *managementMenu) stopSupplying(p string) error {
 	m.page(m.text("Stop supplying", "停止供给"))
 	summary := fmt.Sprintf(m.text("Stop supplying %s from this machine? Its sign-in stays where it is, and Start supplying adds it again.", "停止从本机供给 %s？官方登录保持不变，之后可用「开始供给」重新加入。"), platformName(p))
-	summary += "\n" + m.text("Hive keeps the account registered to you; to release it for another Provider, run bee remove-account.", "Hive 仍会把这个账号记在你名下；要释放给其他 Provider 使用，请运行 bee remove-account。")
+	summary += "\n" + m.text("Hive keeps the account registered to you; to release it for another Provider, choose Remove and release account instead.", "Hive 仍会把这个账号记在你名下；要释放给其他 Provider 使用，请改用「删除并释放账号」。")
 	ok, err := m.confirm(summary)
 	if err != nil || !ok {
 		return err
@@ -221,6 +227,135 @@ func (m *managementMenu) stopSupplying(p string) error {
 		return err
 	}
 	return m.back()
+}
+
+// removeAccount is bee remove-account for platform p: Hive forgets the
+// account, which lets another Provider register it, and this machine stops
+// supplying it.
+func (m *managementMenu) removeAccount(p string) error {
+	m.page(m.text("Remove and release account", "删除并释放账号"))
+	state, err := m.readDevice()
+	if err != nil {
+		return err
+	}
+	unlock, service, err := m.holdForRemoval()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	read := func() (accountRemoval, error) {
+		// A chosen path that is not there may be a typo, and the real file
+		// would have Bee register the account again.
+		removal, err := readAccountRemoval(m.ctx, state, m.configPath, m.egressPath, p, !m.egressExplicit)
+		if err != nil && m.egressExplicit && !fileExists(m.egressPath) && errors.Is(err, os.ErrNotExist) {
+			err = fmt.Errorf("%s: %w", m.text("the supply file chosen under Settings does not exist, so nothing was removed; correct the path there, or choose Restore default paths", "「设置」中选择的供给配置文件不存在，没有删除任何内容；请在那里改正路径，或选择「恢复默认路径」"), err)
+		}
+		return removal, err
+	}
+	removal, err := read()
+	if err != nil {
+		return err
+	}
+	if removal.nothing() {
+		m.note("Hive holds no "+platformName(p)+" account for this device, and nothing here supplies one; there is nothing to remove.", "Hive 没有登记这台设备的 "+platformName(p)+" 账号，本机也没有供给它，无需删除。")
+		return nil
+	}
+	m.printAccount(removal.account)
+	summary := m.removalSummary(removal)
+	if service {
+		summary += "\n" + m.serviceRestartNote()
+	}
+	ok, err := m.confirm(summary)
+	if err != nil || !ok {
+		return err
+	}
+	return m.removeStopped(service, func() error {
+		// What was confirmed may be out of date: a running service may have
+		// registered another account, and another menu can change the supply
+		// file whether or not Bee runs, as that takes no lock.
+		now, err := read()
+		if err != nil {
+			return err
+		}
+		if !now.sameAs(removal) {
+			return errors.New(m.text("the account or what supplies it here changed while this page was open, so nothing was removed; open it again to see how it stands now", "确认期间账号或本机供给发生了变化，没有删除任何内容；请重新进入此页查看当前情况"))
+		}
+		return m.carryOutRemoval(now)
+	})
+}
+
+// removalSummary says what removing the account does, in Hive and here.
+func (m *managementMenu) removalSummary(r accountRemoval) string {
+	name := platformName(r.platform)
+	lines := []string{fmt.Sprintf(m.text("Remove the %s account?", "删除 %s 账号？"), name)}
+	confirmed, inUse := r.account.AccountFingerprint != "", r.account.Status == "account_in_use"
+	switch {
+	case inUse && confirmed:
+		// Hive still holds the account confirmed before another was signed in.
+		lines = append(lines, fmt.Sprintf(m.text("Hive releases the confirmed account %s, and any Provider may then register it. The account signed in now, %s, is not yours to release and stays as it is.", "Hive 会释放当前账号 %s，之后任何 Provider 都可以登记它。现在登录的账号 %s 不在你名下，归属不变。"), shortFingerprint(r.account.AccountFingerprint), shortFingerprint(r.account.PendingFingerprint)))
+	case inUse && r.account.Released:
+		lines = append(lines, m.text("An administrator already released this account from you; removing it stops this Bee from trying to supply it.", "管理员已将这个账号从你名下释放；删除后，这个 Bee 不再尝试供给它。"))
+	case inUse:
+		lines = append(lines, m.text("It is registered to another Provider: removing it stops this Bee from trying to supply it, but does not release it.", "它归属其他 Provider：删除后，这个 Bee 不再尝试供给它，但不会释放它的归属。"))
+	case r.held():
+		lines = append(lines, m.text("Hive releases it, and any Provider may then register it.", "Hive 会释放它，之后任何 Provider 都可以登记它。"))
+	default:
+		lines = append(lines, m.text("Hive holds no account for this device; only what is on this machine is removed.", "Hive 没有登记这台设备的账号，只会移除本机的配置。"))
+	}
+	if r.inEgress {
+		lines = append(lines, fmt.Sprintf(m.text("This machine stops supplying it (%s).", "本机停止供给它（%s）。"), shownPath(r.egressPath)))
+	} else if r.held() {
+		lines = append(lines, fmt.Sprintf(m.text("%s does not supply it. If Bee runs with another supply file, remove it there too, or Bee registers it again when it starts.", "%s 没有供给它。如果 Bee 使用其他供给配置运行，也需要在那里移除，否则 Bee 启动时会重新登记它。"), shownPath(r.egressPath)))
+	}
+	if len(r.records) > 0 {
+		lines = append(lines, m.text("It is removed from the desktop app's list.", "它会从桌面 App 的账号列表中移除。"))
+	}
+	if slices.ContainsFunc(r.records, ownsDirectory) {
+		lines = append(lines, m.text("The sign-in the desktop app kept for it is deleted and cannot be restored.", "桌面 App 为它保存的登录信息会被删除，无法恢复。"))
+	}
+	return strings.Join(append(lines, m.text("The official client's sign-in stays where it is.", "官方客户端的登录保持不变。")), "\n")
+}
+
+// carryOutRemoval removes the account while no Bee runs. Hive goes first: if
+// it refuses, nothing here has changed.
+func (m *managementMenu) carryOutRemoval(r accountRemoval) error {
+	if r.held() {
+		if err := r.release(m.ctx); err != nil {
+			if errors.Is(err, errAccountRemovalUnsupported) {
+				return errors.New(m.text("this Hive cannot release accounts yet; nothing was changed", "当前 Hive 还不支持释放账号，没有做任何更改"))
+			}
+			if errors.Is(err, errReleaseUnknown) {
+				if added, checked := r.suppliedSince(m.ctx); r.inEgress || added || checked != nil {
+					err = errors.Join(errStayStopped, err)
+				}
+				return fmt.Errorf("%s: %w", m.text("Hive did not answer, so it is unknown whether it released the account; nothing was changed on this machine. Open this page again to finish before starting Bee, or Bee may register the account again", "Hive 没有答复，无法确定账号是否已释放；本机没有做任何更改。请重新进入此页完成删除后再启动 Bee，否则 Bee 可能重新登记它"), err)
+			}
+			return fmt.Errorf("%s: %w", m.text("Hive did not confirm the removal; nothing was changed on this machine", "Hive 未确认删除，本机没有做任何更改"), err)
+		}
+		if added, err := r.suppliedSince(m.ctx); err != nil {
+			return fmt.Errorf("%s: %w", fmt.Sprintf(m.text("Hive released the account, but %s could not be checked again; make sure it does not supply the account before starting Bee, or Bee registers it again", "Hive 已释放账号，但未能再次检查 %s；启动 Bee 前请确认其中没有供给这个账号，否则 Bee 会重新登记它"), r.egressPath), errors.Join(errStayStopped, err))
+		} else if added {
+			return fmt.Errorf("%s: %w", fmt.Sprintf(m.text("Hive released the account, but %s started supplying it meanwhile; choose Stop supplying before starting Bee, or Bee registers it again", "Hive 已释放账号，但 %s 在此期间开始供给它；启动 Bee 前请先用「停止供给」移除，否则 Bee 会重新登记它"), r.egressPath), errStayStopped)
+		}
+	}
+	if r.inEgress {
+		if err := r.stopSupply(); err != nil {
+			if !r.held() {
+				// Hive had nothing to release, so nothing is half done.
+				return fmt.Errorf("%s: %w", fmt.Sprintf(m.text("the account could not be removed from %s; nothing was changed", "未能从 %s 移除账号，没有做任何更改"), r.egressPath), err)
+			}
+			// Bee would register the account again from the entry left behind.
+			where := fmt.Sprintf(m.text("Hive forgot the account, but it could not be removed from %s; remove it with Stop supplying before starting Bee, or Bee registers it again", "Hive 已注销账号，但未能从 %s 移除；启动 Bee 前请先用「停止供给」移除，否则 Bee 会重新登记它"), r.egressPath)
+			return fmt.Errorf("%s: %w", where, errors.Join(errStayStopped, err))
+		}
+	}
+	if len(r.records) > 0 {
+		if err := r.forgetRecords(); err != nil {
+			return fmt.Errorf("%s: %w", m.text("the account was removed, but not from the desktop app's list", "账号已删除，但未能从桌面 App 的账号列表中移除"), err)
+		}
+	}
+	m.ui.status(m.out, "✓", "32", platformName(r.platform)+" account removed.", platformName(r.platform)+" 账号已删除。")
+	return nil
 }
 
 func (m *managementMenu) printAccount(a beewire.PlatformAccount) {

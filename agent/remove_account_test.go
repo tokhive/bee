@@ -163,7 +163,7 @@ func TestRemoveAccountCommandKeepsEgressWhenHiveRefuses(t *testing.T) {
 	if _, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes"); err == nil {
 		t.Fatal("removal Hive refused succeeded")
 	}
-	if fields, _ := removedEgress(t, configPath); deletes.Load() != 1 || fields["antigravity"] == nil {
+	if fields, _ := removedEgress(t, configPath); deletes.Load() != 2 || fields["antigravity"] == nil {
 		t.Fatalf("antigravity removed from egress.json although Hive refused")
 	}
 }
@@ -392,5 +392,224 @@ func TestRemoveAccountCommandRemovingTheLastSource(t *testing.T) {
 	}
 	if !strings.Contains(out, "bee setup") || strings.Contains(out, "other accounts") {
 		t.Errorf("output does not say nothing is left to supply:\n%s", out)
+	}
+}
+
+// The supply file can change while the command waits for the answer, since
+// Start supplying in the menu takes no lock. What was confirmed no longer
+// holds then: releasing the account beside a new entry would have Bee
+// register it again.
+func TestRemoveAccountCommandChangesNothingWhenTheSupplyChangedWhileAsking(t *testing.T) {
+	configPath, deletes := removeAccountFixture(t, confirmedAccount, 200)
+	path := defaultEgressPath(configPath)
+	if err := removeEgressSource(context.Background(), path, "google"); err != nil {
+		t.Fatal(err)
+	}
+	input := setupInput
+	t.Cleanup(func() { setupInput = input })
+	setupInput = &confirmReader{answer: strings.NewReader("y\n"), change: func() {
+		if err := addEgressSource(context.Background(), path, "google", &antigravitySetting{Capabilities: true}); err != nil {
+			t.Error(err)
+		}
+	}}
+	out, err := removeAccount(t, "--config", configPath, "--platform", "google")
+	if err == nil || !strings.Contains(err.Error(), "nothing was changed") {
+		t.Errorf("err = %v\n%s", err, out)
+	}
+	if deletes.Load() != 0 {
+		t.Errorf("Hive removals = %d", deletes.Load())
+	}
+	if fields, _ := removedEgress(t, configPath); fields["antigravity"] == nil {
+		t.Error("the new entry was removed")
+	}
+}
+
+// loseRemovalReply has Hive drop the connection instead of answering the
+// first removals, lost of them. It forgets the account at the first if
+// commits, and answers nothing from then on if down. It answers later ones
+// with then, 200 unless set.
+func loseRemovalReply(t *testing.T, configPath string, lost int32, commits, down bool, then int) (deletes *atomic.Int32) {
+	t.Helper()
+	deletes = &atomic.Int32{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "DELETE" {
+			if deletes.Add(1) <= lost || down {
+				panic(http.ErrAbortHandler)
+			}
+			w.WriteHeader(max(then, 200))
+			w.Write([]byte(`{}`))
+			return
+		}
+		if deletes.Load() > 0 && down {
+			panic(http.ErrAbortHandler)
+		}
+		held := confirmedAccount
+		if deletes.Load() > 0 && commits {
+			held = beewire.PlatformAccount{Status: "not_configured"}
+		}
+		held.Platform = "google"
+		json.NewEncoder(w).Encode(held)
+	}))
+	t.Cleanup(server.Close)
+	state, err := readState(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Hive = server.URL
+	if err := saveState(configPath, state); err != nil {
+		t.Fatal(err)
+	}
+	return deletes
+}
+
+// Hive may have forgotten the account although its answer was lost, or do so
+// yet: removing again settles it, as Hive takes one removal at a time. That
+// Hive still holds the account proves nothing while both are unanswered.
+func TestRemoveAccountCommandWhenTheReplyIsLost(t *testing.T) {
+	for name, test := range map[string]struct {
+		lost          int32
+		commits, down bool
+		then          int
+		want          string
+	}{
+		"once":                    {lost: 1},
+		"twice, released":         {lost: 2, commits: true},
+		"twice, held as yet":      {lost: 2, want: "whether Hive released the account is unknown"},
+		"and nothing is answered": {lost: 2, down: true, want: "whether Hive released the account is unknown"},
+		// A refused retry says nothing of the removal before it.
+		"then 429, released":    {lost: 1, commits: true, then: 429},
+		"then 429, held as yet": {lost: 1, then: 429, want: "whether Hive released the account is unknown"},
+		"then 405, held as yet": {lost: 1, then: 405, want: "whether Hive released the account is unknown"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configPath, _ := removeAccountFixture(t, confirmedAccount, 200)
+			deletes := loseRemovalReply(t, configPath, test.lost, test.commits, test.down, test.then)
+			out, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes")
+			if (err == nil) != (test.want == "") || err != nil && !strings.Contains(err.Error(), test.want) {
+				t.Errorf("err = %v\n%s", err, out)
+			}
+			fields, _ := removedEgress(t, configPath)
+			if deletes.Load() != 2 || (fields["antigravity"] == nil) != (test.want == "") {
+				t.Errorf("removals = %d, antigravity = %s", deletes.Load(), fields["antigravity"])
+			}
+		})
+	}
+}
+
+// whileReleasing runs change as Hive releases the account, before it answers.
+func whileReleasing(t *testing.T, configPath string, change func()) (deletes *atomic.Int32) {
+	t.Helper()
+	deletes = &atomic.Int32{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "DELETE" {
+			change()
+			deletes.Add(1)
+			w.Write([]byte(`{}`))
+			return
+		}
+		held := confirmedAccount
+		held.Platform = "google"
+		json.NewEncoder(w).Encode(held)
+	}))
+	t.Cleanup(server.Close)
+	state, err := readState(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Hive = server.URL
+	if err := saveState(configPath, state); err != nil {
+		t.Fatal(err)
+	}
+	return deletes
+}
+
+// An entry added while Hive was releasing the account would register it
+// again: it was not confirmed, so it stays, and the command says so.
+func TestRemoveAccountCommandReportsASupplyAddedWhileReleasing(t *testing.T) {
+	configPath, _ := removeAccountFixture(t, confirmedAccount, 200)
+	path := defaultEgressPath(configPath)
+	if err := removeEgressSource(context.Background(), path, "google"); err != nil {
+		t.Fatal(err)
+	}
+	deletes := whileReleasing(t, configPath, func() {
+		if err := addEgressSource(context.Background(), path, "google", &antigravitySetting{Capabilities: true}); err != nil {
+			t.Error(err)
+		}
+	})
+	out, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes")
+	if err == nil || !strings.Contains(err.Error(), "started supplying") || deletes.Load() != 1 {
+		t.Errorf("err = %v, removals = %d\n%s", err, deletes.Load(), out)
+	}
+	if fields, _ := removedEgress(t, configPath); fields["antigravity"] == nil {
+		t.Error("the new entry was removed")
+	}
+}
+
+// The entry can also be replaced while Hive releases the account. The new
+// one was not confirmed, so it stays, and Bee must not start with it.
+func TestRemoveAccountCommandKeepsASourceReplacedWhileReleasing(t *testing.T) {
+	configPath, _ := removeAccountFixture(t, confirmedAccount, 200)
+	whileReleasing(t, configPath, func() {
+		if err := addEgressSource(context.Background(), defaultEgressPath(configPath), "google", &antigravitySetting{}); err != nil {
+			t.Error(err)
+		}
+	})
+	out, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes")
+	if !errors.Is(err, errSourceReplaced) {
+		t.Errorf("err = %v\n%s", err, out)
+	}
+	if fields, _ := removedEgress(t, configPath); fields["antigravity"] == nil {
+		t.Error("the replacement was removed")
+	}
+}
+
+// The entry is compared in the fields about to be edited: one replaced after
+// the file was checked, but before it was read for the edit, is seen too.
+func TestEditEgressVerifiesWhatItEdits(t *testing.T) {
+	configPath, _ := removeAccountFixture(t, confirmedAccount, 200)
+	path := defaultEgressPath(configPath)
+	replaceWhileChecking := func() error {
+		return addEgressSource(context.Background(), path, "google", &antigravitySetting{})
+	}
+	var seen string
+	err := editEgressVerified(path, replaceWhileChecking, func(fields map[string]json.RawMessage) (err error) {
+		seen, err = sourceIn(fields, "google")
+		return errors.Join(err, errSourceReplaced)
+	}, func(map[string]json.RawMessage, []string) []string {
+		t.Error("edited although verify refused")
+		return nil
+	})
+	if !errors.Is(err, errSourceReplaced) || seen != `{"capabilities":false}` {
+		t.Errorf("err = %v, seen = %s", err, seen)
+	}
+	if fields, _ := removedEgress(t, configPath); fields["antigravity"] == nil {
+		t.Error("the replacement was removed")
+	}
+}
+
+// Bee runs with a field name in another case but cannot edit it out, so the
+// account must not be released as if the file did not supply it, nor when
+// the usual spelling is there as well and only that would go.
+func TestRemoveAccountCommandRefusesAnEntryItCannotEdit(t *testing.T) {
+	for name, entry := range map[string]string{"alone": `"Antigravity"`, "beside the usual one": `"Antigravity": {"capabilities": true}, "antigravity"`} {
+		t.Run(name, func(t *testing.T) {
+			configPath, deletes := removeAccountFixture(t, confirmedAccount, 200)
+			path := defaultEgressPath(configPath)
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw = bytes.Replace(raw, []byte(`"antigravity"`), []byte(entry), 1)
+			if err := writePrivateFile(path, raw, ".fixture-*"); err != nil {
+				t.Fatal(err)
+			}
+			out, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes")
+			if err == nil || !strings.Contains(err.Error(), "another spelling") || deletes.Load() != 0 {
+				t.Errorf("err = %v, removals = %d\n%s", err, deletes.Load(), out)
+			}
+			if after, err := os.ReadFile(path); err != nil || !bytes.Equal(raw, after) {
+				t.Errorf("the file changed: %v", err)
+			}
+		})
 	}
 }

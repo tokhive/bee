@@ -158,7 +158,7 @@ func TestMenuStartsAndStopsSupplyingOnePlatform(t *testing.T) {
 	if cfg["codex"] == nil || cfg["claude"] != nil {
 		t.Fatal(cfg)
 	}
-	if !strings.Contains(out.String(), "已停止供给 Claude Code") || !strings.Contains(out.String(), "bee remove-account") {
+	if !strings.Contains(out.String(), "已停止供给 Claude Code") || !strings.Contains(out.String(), "「删除并释放账号」") {
 		t.Fatal(out.String())
 	}
 	// Cancelling changes nothing.

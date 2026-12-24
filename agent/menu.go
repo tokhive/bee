@@ -102,7 +102,7 @@ func (m *managementMenu) rawLine(prompt string) (string, error) {
 		return "", m.ctx.Err()
 	case a := <-ch:
 		if a.e != nil {
-			return "", a.e
+			return "", inputError(a.e)
 		}
 		return strings.TrimSuffix(strings.TrimSuffix(a.s, "\n"), "\r"), nil
 	}
@@ -110,6 +110,25 @@ func (m *managementMenu) rawLine(prompt string) (string, error) {
 
 // errMenuQuit leaves the whole menu from any depth: q at any numbered prompt.
 var errMenuQuit = errors.New("menu closed")
+
+// errInputEnded is the end of what the user types, such as Ctrl+D. It is an
+// io.EOF, but an io.EOF need not be it: a connection Hive closes is one too.
+var errInputEnded = fmt.Errorf("input ended: %w", io.EOF)
+
+// inputError marks the end of the menu's input among the errors of reading it.
+func inputError(err error) error {
+	if errors.Is(err, io.EOF) {
+		return errInputEnded
+	}
+	return err
+}
+
+// leaves reports whether err, from an action, ends the menu: its input ended,
+// q was pressed or it was interrupted. Any other failure is shown in it, such
+// as a request that timed out, which is a context.DeadlineExceeded as well.
+func (m *managementMenu) leaves(err error) bool {
+	return err != nil && (m.ctx.Err() != nil || errors.Is(err, errInputEnded) || errors.Is(err, errMenuQuit) || errors.Is(err, context.Canceled))
+}
 
 // parseChoice reads one answer to a numbered prompt. b is the same as 0
 // (back or cancel); q leaves the menu. ok is false for anything else.
@@ -332,10 +351,7 @@ func (m *managementMenu) loopBuilt(title string, header func(), build func() []m
 		}
 		navigation, repaints := m.navigation, m.repaints
 		e := actions[n-1].run()
-		if errors.Is(e, io.EOF) {
-			return io.EOF
-		}
-		if errors.Is(e, errMenuQuit) || errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded) {
+		if m.leaves(e) {
 			return e
 		}
 		if e != nil {
@@ -477,7 +493,7 @@ func runManagement(ctx context.Context, out io.Writer) error {
 		{"Settings", "设置", m.options},
 		{"Help and version", "帮助与版本", m.help},
 	})
-	if errors.Is(e, io.EOF) || errors.Is(e, errMenuQuit) {
+	if errors.Is(e, errInputEnded) || errors.Is(e, errMenuQuit) {
 		return nil
 	}
 	return e

@@ -112,6 +112,13 @@ func (w *reviewWorker) observeQuota(executor string, windows []beewire.QuotaWind
 	}
 }
 
+// forgetAgyQuotaLocked drops the windows seen for agy when it is replaced or
+// stops being ready: it may come back with another account, and the check that
+// finds it ready reads them again. The caller holds w.mu.
+func (w *reviewWorker) forgetAgyQuotaLocked() {
+	delete(w.reporting.quota, beewire.AgentReviewAgy)
+}
+
 // quotaWindowsLocked is an executor's windows that have not reset, and when
 // the oldest of them was observed. The caller holds w.mu.
 func (w *reviewWorker) quotaWindowsLocked(executor string, now time.Time) ([]beewire.QuotaWindow, *time.Time) {

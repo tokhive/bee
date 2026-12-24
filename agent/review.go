@@ -204,7 +204,7 @@ func (w *reviewWorker) locate(ctx context.Context) {
 	if agyChanged {
 		w.agyUnready, w.agyChecked = agyProblem{}, time.Time{}
 		w.agyUsagePauses = nil
-		delete(w.reporting.quota, beewire.AgentReviewAgy)
+		w.forgetAgyQuotaLocked()
 		delete(w.blockedNoted, beewire.AgentReviewAgy)
 	}
 	w.mu.Unlock()

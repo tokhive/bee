@@ -250,6 +250,7 @@ func TestReviewStatusStatesAndReasons(t *testing.T) {
 		}
 	}
 	w.agyUnready = agyProblem{}
+	w.observeQuota(beewire.AgentReviewAgy, []beewire.QuotaWindow{quotaWindow(18000, 5, time.Now().Add(time.Hour))}, time.Now(), true)
 	if got := executorStatus(t, w, beewire.AgentReviewAgy); got.State != beewire.AgentReviewStatePaused || got.PausedUntil == nil || len(got.Windows) != 1 {
 		t.Fatalf("paused = %+v", got)
 	}
@@ -339,6 +340,16 @@ echo '{"event":"init","conversation_id":"` + fakeAgyConversation + `"}'
 	got := executorStatus(t, w, beewire.AgentReviewAgy)
 	if got.State != beewire.AgentReviewStateReady || len(got.Windows) != 1 || *got.Windows[0].UsedPercent != 75 {
 		t.Fatalf("agy = %+v", got)
+	}
+	// The reading dates from the answer, not from the sandbox check after it.
+	if !got.ObservedAt.Before(w.agyChecked) {
+		t.Fatalf("observed at %v, checked at %v", got.ObservedAt, w.agyChecked)
+	}
+	// Signed out, it may come back with another account.
+	w.agyBroke(agyNotSignedIn(""))
+	w.agyUnready = agyProblem{}
+	if got = executorStatus(t, w, beewire.AgentReviewAgy); got.Windows != nil {
+		t.Fatalf("windows outlived the sign-in: %+v", got.Windows)
 	}
 }
 

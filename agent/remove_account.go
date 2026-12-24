@@ -225,6 +225,21 @@ func (r accountRemoval) nothing() bool {
 	return !r.held() && !r.inEgress && len(r.records) == 0
 }
 
+// sameAs reports whether r removes what other does, with the same effect, so
+// that a confirmation of other holds for r. The rest of the account's status
+// is left out: it changes by itself as Bee stops.
+func (r accountRemoval) sameAs(other accountRemoval) bool {
+	inUse := func(a beewire.PlatformAccount) bool { return a.Status == "account_in_use" }
+	return r.account.AccountFingerprint == other.account.AccountFingerprint &&
+		r.account.PendingFingerprint == other.account.PendingFingerprint &&
+		inUse(r.account) == inUse(other.account) &&
+		r.account.Released == other.account.Released &&
+		r.inEgress == other.inEgress &&
+		slices.EqualFunc(r.records, other.records, func(a, b accountRecord) bool {
+			return a.ID == b.ID && ownsDirectory(a) == ownsDirectory(b)
+		})
+}
+
 // release has Hive forget the account.
 func (r accountRemoval) release(ctx context.Context) error {
 	return removePlatformAccount(ctx, httpClient(), r.state, r.platform)

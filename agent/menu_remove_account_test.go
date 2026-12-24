@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -235,10 +238,154 @@ func TestMenuRemoveAccountStopsWhenTheAccountChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := runAsService(t, m, func() { stopped = true })
-	if err := m.removeAccount("google"); err == nil || !strings.Contains(err.Error(), "账号发生了变化") {
+	if err := m.removeAccount("google"); err == nil || !strings.Contains(err.Error(), "没有删除任何内容") {
 		t.Fatalf("err = %v; %s", err, out)
 	}
 	if deletes() != 0 || !suppliesGoogle(t, m) || !slices.Equal(*calls, []string{"stop", "start"}) {
 		t.Fatalf("removals = %d, calls = %v", deletes(), *calls)
+	}
+}
+
+// whileConfirming answers the confirmation with 1, after running change.
+func whileConfirming(m *managementMenu, change func()) {
+	m.in.Reset(&confirmReader{change: change, answer: strings.NewReader("1\n")})
+}
+
+type confirmReader struct {
+	change func()
+	answer io.Reader
+}
+
+func (r *confirmReader) Read(p []byte) (int, error) {
+	if r.change != nil {
+		r.change()
+		r.change = nil
+	}
+	return r.answer.Read(p)
+}
+
+// Another menu can start supplying the platform while the confirmation is
+// open, whether or not the service runs, since that takes no lock. The page
+// did not say that entry would go, and releasing the account beside it would
+// have Bee register it again, so nothing is removed.
+func TestMenuRemoveAccountStopsWhenTheLocalSupplyChanged(t *testing.T) {
+	record := []accountRecord{{ID: "acc_1", Platform: "google", Source: accountSourceOAuth}}
+	for name, change := range map[string]func(t *testing.T, m *managementMenu){
+		"supply added": func(t *testing.T, m *managementMenu) {
+			if err := addEgressSource(m.ctx, m.egressPath, "google", &antigravitySetting{Capabilities: true}); err != nil {
+				t.Error(err)
+			}
+		},
+		"desktop record added": func(t *testing.T, m *managementMenu) {
+			if err := writeAccounts(m.configPath, record); err != nil {
+				t.Error(err)
+			}
+		},
+	} {
+		for _, service := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/service=%v", name, service), func(t *testing.T) {
+				m, out, deletes := menuRemovalFixture(t, confirmedAccount, 200, "")
+				if err := removeEgressSource(m.ctx, m.egressPath, "google"); err != nil {
+					t.Fatal(err)
+				}
+				var calls *[]string
+				if service {
+					calls = runAsService(t, m, nil)
+				}
+				whileConfirming(m, func() { change(t, m) })
+				if err := m.removeAccount("google"); err == nil || !strings.Contains(err.Error(), "没有删除任何内容") {
+					t.Errorf("err = %v; %s", err, out)
+				}
+				if deletes() != 0 {
+					t.Errorf("Hive removals = %d", deletes())
+				}
+				records, err := platformRecords(m.configPath, "google")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if added := name == "supply added"; suppliesGoogle(t, m) != added || (len(records) == 1) == added {
+					t.Errorf("supplied = %v, records = %v", suppliesGoogle(t, m), records)
+				}
+				if service && !slices.Equal(*calls, []string{"stop", "start"}) {
+					t.Errorf("calls = %v", *calls)
+				}
+			})
+		}
+	}
+}
+
+// A supply file that cannot be looked at is not a missing one: Hive must not
+// release the account while the entry may still be there.
+func TestMenuRemoveAccountNeedsToReadTheSupplyFile(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a directory this user cannot search")
+	}
+	for _, when := range []string{"before confirming", "while confirming", "as the service stops"} {
+		t.Run(when, func(t *testing.T) {
+			m, out, deletes := menuRemovalFixture(t, confirmedAccount, 200, "1\n")
+			directory := filepath.Join(filepath.Dir(m.configPath), "supply")
+			if err := os.Mkdir(directory, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(directory, "egress.json")
+			if err := os.Rename(m.egressPath, path); err != nil {
+				t.Fatal(err)
+			}
+			m.egressPath = path
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(directory, 0o700) })
+			hide := func() { os.Chmod(directory, 0) }
+			var calls *[]string
+			switch when {
+			case "before confirming":
+				hide()
+			case "while confirming":
+				whileConfirming(m, hide)
+			default:
+				calls = runAsService(t, m, hide)
+			}
+			if err := m.removeAccount("google"); !errors.Is(err, os.ErrPermission) {
+				t.Errorf("err = %v; %s", err, out)
+			}
+			os.Chmod(directory, 0o700)
+			after, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(before, after) || deletes() != 0 || strings.Contains(out.String(), "账号已删除") {
+				t.Errorf("read = %v, removals = %d; %s", err, deletes(), out)
+			}
+			if calls != nil && !slices.Equal(*calls, []string{"stop", "start"}) {
+				t.Errorf("calls = %v", *calls)
+			}
+		})
+	}
+}
+
+// A confirmation holds only for the removal it described.
+func TestAccountRemovalSameAs(t *testing.T) {
+	base := func() accountRemoval {
+		return accountRemoval{account: confirmedAccount, inEgress: true, records: []accountRecord{{ID: "acc_1", Platform: "google", Source: accountSourceLocal}}}
+	}
+	for name, test := range map[string]struct {
+		change func(*accountRemoval)
+		same   bool
+	}{
+		"unchanged":              {func(*accountRemoval) {}, true},
+		"Bee stopped":            {func(r *accountRemoval) { r.account.Status = "source_unavailable" }, true},
+		"another account":        {func(r *accountRemoval) { r.account.AccountFingerprint = strings.Repeat("cd", 32) }, false},
+		"another pending one":    {func(r *accountRemoval) { r.account.PendingFingerprint = strings.Repeat("cd", 32) }, false},
+		"held by another":        {func(r *accountRemoval) { r.account.Status = "account_in_use" }, false},
+		"released by an admin":   {func(r *accountRemoval) { r.account.Released = true }, false},
+		"no longer supplied":     {func(r *accountRemoval) { r.inEgress = false }, false},
+		"another desktop record": {func(r *accountRemoval) { r.records[0].ID = "acc_2" }, false},
+		"a sign-in to delete":    {func(r *accountRemoval) { r.records[0].Source = accountSourceImport }, false},
+		"no desktop record":      {func(r *accountRemoval) { r.records = nil }, false},
+	} {
+		now := base()
+		test.change(&now)
+		if now.sameAs(base()) != test.same {
+			t.Errorf("%s: sameAs = %v", name, !test.same)
+		}
 	}
 }

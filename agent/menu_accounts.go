@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
@@ -243,7 +244,13 @@ func (m *managementMenu) removeAccount(p string) error {
 	}
 	defer unlock()
 	read := func() (accountRemoval, error) {
-		return readAccountRemoval(m.ctx, state, m.configPath, m.egressPath, p, fileExists(m.egressPath))
+		// Only a missing supply file supplies nothing; one that cannot be
+		// looked at may still name the account.
+		_, err := os.Lstat(m.egressPath)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return accountRemoval{}, err
+		}
+		return readAccountRemoval(m.ctx, state, m.configPath, m.egressPath, p, err == nil)
 	}
 	removal, err := read()
 	if err != nil {
@@ -263,18 +270,17 @@ func (m *managementMenu) removeAccount(p string) error {
 		return err
 	}
 	return m.removeStopped(service, func() error {
-		if service {
-			// Bee ran until now and may have registered another account.
-			now, err := read()
-			if err != nil {
-				return err
-			}
-			if now.account.AccountFingerprint != removal.account.AccountFingerprint || now.account.PendingFingerprint != removal.account.PendingFingerprint {
-				return errors.New(m.text("the account changed while this page was open, so nothing was removed; open it again to see the current one", "确认期间账号发生了变化，没有删除任何内容；请重新进入此页查看当前账号"))
-			}
-			removal = now
+		// What was confirmed may be out of date: a running service may have
+		// registered another account, and another menu can change the supply
+		// file whether or not Bee runs, as that takes no lock.
+		now, err := read()
+		if err != nil {
+			return err
 		}
-		return m.carryOutRemoval(removal)
+		if !now.sameAs(removal) {
+			return errors.New(m.text("the account or what supplies it here changed while this page was open, so nothing was removed; open it again to see how it stands now", "确认期间账号或本机供给发生了变化，没有删除任何内容；请重新进入此页查看当前情况"))
+		}
+		return m.carryOutRemoval(now)
 	})
 }
 

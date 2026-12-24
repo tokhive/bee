@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/tokhive/bee/beewire"
 )
@@ -351,17 +352,23 @@ func egressSource(ctx context.Context, path, platform string) (string, error) {
 		return "", err
 	}
 	source, err := sourceIn(fields, platform)
-	if err == nil && source == "" {
-		// Bee reads field names in any case, but edits only its own spelling.
-		err = fmt.Errorf("%s supplies %s under another spelling of %q; correct it first", path, platform, platformField(platform))
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
 	}
-	return source, err
+	return source, nil
 }
 
 // sourceIn is platform's entry in an egress file's fields as compact JSON,
-// empty when there is none.
+// empty when there is none. Bee reads field names in any case, but edits only
+// its own spelling, so another one is an error: it would stay behind.
 func sourceIn(fields map[string]json.RawMessage, platform string) (string, error) {
-	raw, ok := fields[platformField(platform)]
+	name := platformField(platform)
+	for field := range fields {
+		if field != name && strings.EqualFold(field, name) {
+			return "", fmt.Errorf("%q is another spelling of %q, which Bee cannot remove; correct it first", field, name)
+		}
+	}
+	raw, ok := fields[name]
 	if !ok || string(raw) == "null" {
 		return "", nil
 	}

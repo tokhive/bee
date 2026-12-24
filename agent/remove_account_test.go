@@ -588,19 +588,28 @@ func TestEditEgressVerifiesWhatItEdits(t *testing.T) {
 }
 
 // Bee runs with a field name in another case but cannot edit it out, so the
-// account must not be released as if the file did not supply it.
+// account must not be released as if the file did not supply it, nor when
+// the usual spelling is there as well and only that would go.
 func TestRemoveAccountCommandRefusesAnEntryItCannotEdit(t *testing.T) {
-	configPath, deletes := removeAccountFixture(t, confirmedAccount, 200)
-	path := defaultEgressPath(configPath)
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writePrivateFile(path, bytes.Replace(raw, []byte(`"antigravity"`), []byte(`"Antigravity"`), 1), ".fixture-*"); err != nil {
-		t.Fatal(err)
-	}
-	out, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes")
-	if err == nil || !strings.Contains(err.Error(), "another spelling") || deletes.Load() != 0 {
-		t.Errorf("err = %v, removals = %d\n%s", err, deletes.Load(), out)
+	for name, entry := range map[string]string{"alone": `"Antigravity"`, "beside the usual one": `"Antigravity": {"capabilities": true}, "antigravity"`} {
+		t.Run(name, func(t *testing.T) {
+			configPath, deletes := removeAccountFixture(t, confirmedAccount, 200)
+			path := defaultEgressPath(configPath)
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw = bytes.Replace(raw, []byte(`"antigravity"`), []byte(entry), 1)
+			if err := writePrivateFile(path, raw, ".fixture-*"); err != nil {
+				t.Fatal(err)
+			}
+			out, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes")
+			if err == nil || !strings.Contains(err.Error(), "another spelling") || deletes.Load() != 0 {
+				t.Errorf("err = %v, removals = %d\n%s", err, deletes.Load(), out)
+			}
+			if after, err := os.ReadFile(path); err != nil || !bytes.Equal(raw, after) {
+				t.Errorf("the file changed: %v", err)
+			}
+		})
 	}
 }

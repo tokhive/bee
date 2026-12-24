@@ -640,7 +640,7 @@ func TestClaudeAccountGenGuardCoordinatorCacheAndRefusalDiagnostic(t *testing.T)
 
 	util := 0.99
 	w.observeClaudeRateLimitFor(&reviewRateLimit{Status: "rejected", RateLimitType: "five_hour", ResetsAt: now.Add(time.Hour).Unix(), Utilization: &util}, genA)
-	w.limitedFor(now.Add(time.Hour), genA)
+	w.limitedFor(now.Add(time.Hour), genA, false)
 	if why := w.claudeLimited(); why != "" {
 		t.Fatalf("stale account-A process paused account B: %q", why)
 	}
@@ -654,7 +654,7 @@ func TestClaudeAccountGenGuardCoordinatorCacheAndRefusalDiagnostic(t *testing.T)
 
 	// Current generation updates succeed; unchanged token on transient error keeps state.
 	w.observeClaudeRateLimitFor(&reviewRateLimit{Status: "rejected", RateLimitType: "five_hour", ResetsAt: now.Add(time.Hour).Unix()}, genB)
-	w.limitedFor(now.Add(time.Hour), genB)
+	w.limitedFor(now.Add(time.Hour), genB, false)
 	if why := w.claudeLimited(); why == "" {
 		t.Fatal("current generation pause was not applied")
 	}
@@ -685,7 +685,7 @@ func TestClaudeAccountGenGuardCoordinatorCacheAndRefusalDiagnostic(t *testing.T)
 	if !holdReleased || genCAfterConfirm != genC || w.claudeLimited() != "" {
 		t.Fatalf("confirming different account acct-c did not release hold: released=%v gen %d->%d limited=%q", holdReleased, genC, genCAfterConfirm, w.claudeLimited())
 	}
-	w.limitedFor(now.Add(time.Hour), genC)
+	w.limitedFor(now.Add(time.Hour), genC, false)
 	if w.claudeLimited() == "" {
 		t.Fatal("acct-c own pause after confirmation was not applied")
 	}
@@ -694,7 +694,7 @@ func TestClaudeAccountGenGuardCoordinatorCacheAndRefusalDiagnostic(t *testing.T)
 	if why := w.claudeLimited(); why != "" {
 		t.Fatalf("clearClaudeAccount did not clear pause: %q", why)
 	}
-	w.limitedFor(now.Add(time.Hour), genC)
+	w.limitedFor(now.Add(time.Hour), genC, false)
 	if why := w.claudeLimited(); why != "" {
 		t.Fatalf("pre-signout generation paused after clearClaudeAccount: %q", why)
 	}
@@ -796,7 +796,7 @@ func TestClaudeAccountGenGuardCoordinatorCacheAndRefusalDiagnostic(t *testing.T)
 	if claudeRep == nil || claudeRep.State != beewire.AgentReviewStateBlocked || !strings.Contains(claudeRep.Fix, "restart Bee") {
 		t.Fatalf("refused claude telemetry diagnostic = %+v", claudeRep)
 	}
-	reason, fix := safeReviewTelemetryDiagnostic(beewire.AgentReviewAgy, beewire.AgentReviewStateBlocked, false, agyProblem{}, nil)
+	reason, fix := safeReviewTelemetryDiagnostic(beewire.AgentReviewAgy, beewire.AgentReviewStateBlocked, false, agyProblem{}, nil, false)
 	if reason == "" || strings.Contains(fix, "restart Bee") {
 		t.Fatalf("static blocked diagnostic = %q / %q", reason, fix)
 	}
@@ -822,7 +822,7 @@ func TestClaudeReconciliationIdentityRevDuplicateAgyBucketsAndWindowCap(t *testi
 	// Already-running review from genA1 hits a limit while tok-a2 is still unconfirmed.
 	// Admission is temporarily held without promoting the pause to claudePausedUntil or leaking old windows.
 	pauseAt := now.Add(90 * time.Minute)
-	w.limitedFor(pauseAt, genA1)
+	w.limitedFor(pauseAt, genA1, false)
 	if why := w.claudeLimited(); !strings.Contains(why, "holding claims while confirming account") {
 		t.Fatalf("expected temporary admission hold during unconfirmed rotation, got %q", why)
 	}
@@ -834,11 +834,11 @@ func TestClaudeReconciliationIdentityRevDuplicateAgyBucketsAndWindowCap(t *testi
 		t.Fatalf("reconciling same-account refresh lost buffered pause: changed=%v limited=%q", pauseChanged, w.claudeLimited())
 	}
 	laterPause := now.Add(3 * time.Hour)
-	w.limitedFor(laterPause, genA1)
+	w.limitedFor(laterPause, genA1, false)
 	if why := w.claudeLimited(); !strings.Contains(why, laterPause.Format(time.RFC3339)) {
 		t.Fatalf("reconciled genA1 ignored on subsequent rejection: %q", why)
 	}
-	w.limitedFor(now.Add(4*time.Hour), genA2)
+	w.limitedFor(now.Add(4*time.Hour), genA2, false)
 	if why := w.claudeLimited(); !strings.Contains(why, now.Add(4*time.Hour).Format(time.RFC3339)) {
 		t.Fatalf("genA2 not active after reconciliation: %q", why)
 	}
@@ -850,7 +850,7 @@ func TestClaudeReconciliationIdentityRevDuplicateAgyBucketsAndWindowCap(t *testi
 	w2.isolateUnconfirmedClaudeTokenLocked("tok-b")
 	genB := w2.claudeAccountGen
 	w2.mu.Unlock()
-	w2.limitedFor(now.Add(time.Hour), genB)
+	w2.limitedFor(now.Add(time.Hour), genB, false)
 	w2.isolateUnconfirmedClaudeTokenIfRev("tok-a", initialRev, now.Add(time.Minute))
 	if w2.claudeLimited() == "" {
 		t.Fatal("stale profile failure revision cleared newer tok-b pause")
@@ -983,7 +983,7 @@ func TestClaudeReconciliationIdentityRevDuplicateAgyBucketsAndWindowCap(t *testi
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "env-token-alpha")
 	wEnv := &reviewWorker{claude: "/opt/claude", version: "2.1.300"}
 	genEnv1 := wEnv.captureClaudeLaunchGen(context.Background())
-	wEnv.limitedFor(now.Add(time.Hour), genEnv1)
+	wEnv.limitedFor(now.Add(time.Hour), genEnv1, false)
 	wEnv.refreshClaudeQuota(context.Background())
 	if wEnv.claudeLimited() == "" {
 		t.Fatal("refreshClaudeQuota cleared pause for CLAUDE_CODE_OAUTH_TOKEN without local store")
@@ -1148,7 +1148,7 @@ func TestClaudeReconciliationIdentityRevDuplicateAgyBucketsAndWindowCap(t *testi
 	wAB.mu.Lock()
 	genB1 := wAB.claudeAccountGen
 	wAB.mu.Unlock()
-	wAB.limitedFor(now.Add(2*time.Hour), genB1)
+	wAB.limitedFor(now.Add(2*time.Hour), genB1, false)
 	wAB.isolateUnconfirmedClaudeToken("tok-b2")
 	wAB.mu.Lock()
 	wAB.switchClaudeAccountLocked("acct-b", "tok-b2")
@@ -1167,7 +1167,7 @@ func TestClaudeReconciliationIdentityRevDuplicateAgyBucketsAndWindowCap(t *testi
 	genInit := wLate.claudeAccountGen
 	wLate.mu.Unlock()
 	wLate.isolateUnconfirmedClaudeToken("tok-refreshed")
-	wLate.limitedFor(now.Add(90*time.Minute), genInit)
+	wLate.limitedFor(now.Add(90*time.Minute), genInit, false)
 	if !strings.Contains(wLate.claudeLimited(), "holding claims while confirming account") {
 		t.Fatalf("late rejection from unresolved-token generation did not hold claims: %q", wLate.claudeLimited())
 	}
@@ -1570,6 +1570,72 @@ func TestClaudeReconciliationIdentityRevDuplicateAgyBucketsAndWindowCap(t *testi
 	w37.observeClaudeRateLimit(&reviewRateLimit{RateLimitType: "seven_day", Status: "rejected", ResetsAt: time.Now().Add(time.Hour).Unix()})
 	if *w37.claudeWindows[0].window.UsedPercent != 100 {
 		t.Fatalf("rejected event = %d, want explicit 100", ptrVal(w37.claudeWindows[0].window.UsedPercent))
+	}
+	// 0.29*100 is 28.999999999999996 in float64 and must still read as 29.
+	util29 := 0.29
+	w37.observeClaudeRateLimit(&reviewRateLimit{RateLimitType: "seven_day", Utilization: &util29, ResetsAt: time.Now().Add(time.Hour).Unix()})
+	if got := ptrVal(w37.claudeWindows[0].window.UsedPercent); got != 29 {
+		t.Fatalf("0.29 utilization = %d, want 29", got)
+	}
+
+	// 38. An expired runtime pause must not mask a later usage pause clearing.
+	w38 := &reviewWorker{
+		wakeup:        make(chan struct{}, 1),
+		telemetryWake: make(chan struct{}, 1),
+		// A runtime pause that expired an hour ago; IsZero() is false but the
+		// executor is not actually paused.
+		agyPausedUntil: now.Add(-time.Hour),
+	}
+	if !w38.agyPauseClearedLockedForTest() {
+		t.Fatalf("expired runtime pause should read as cleared")
+	}
+	w38.afterAgyPauseChange(true, w38.agyPauseClearedLockedForTest())
+	select {
+	case <-w38.wakeup:
+	default:
+		t.Fatalf("clearing a usage pause under an expired runtime pause did not wake claims")
+	}
+	w38.agyUsagePauses = map[string]agyBucketPause{"gemini-weekly": {until: now.Add(time.Hour)}}
+	if w38.agyPauseClearedLockedForTest() {
+		t.Fatalf("active usage pause should not read as cleared")
+	}
+
+	// 39. Claude reports exhaustion only for a rejected request; an
+	// allowed_warning pause uses a neutral reason.
+	w39 := &reviewWorker{claude: "/opt/claude", version: "2.1.300", telemetryWake: make(chan struct{}, 1)}
+	w39.limited(now.Add(time.Hour))
+	w39.mu.Lock()
+	until39, _ := w39.claudeEffectivePauseLocked(now)
+	w39.mu.Unlock()
+	if r, _ := safeReviewTelemetryDiagnostic(beewire.AgentReviewClaude, beewire.AgentReviewStatePaused, false, agyProblem{}, &until39, false); r != "claude review claims are paused until "+until39.UTC().Format(time.RFC3339) {
+		t.Fatalf("allowed_warning pause reason = %q", r)
+	}
+	if r, _ := safeReviewTelemetryDiagnostic(beewire.AgentReviewClaude, beewire.AgentReviewStatePaused, false, agyProblem{}, &until39, true); r != "claude is at its usage limit until "+until39.UTC().Format(time.RFC3339) {
+		t.Fatalf("rejected pause reason = %q", r)
+	}
+	var rep39 *beewire.AgentReviewExecutorStatus
+	for i := range w39.statusReport().Executors {
+		if w39.statusReport().Executors[i].Executor == beewire.AgentReviewClaude {
+			rep39 = &w39.statusReport().Executors[i]
+		}
+	}
+	if rep39 == nil || rep39.State != beewire.AgentReviewStatePaused || !strings.HasPrefix(rep39.Reason, "claude review claims are paused until") {
+		t.Fatalf("allowed_warning report = %+v", rep39)
+	}
+
+	// 40. agy caps a positive remaining fraction at 99% used.
+	for _, tc := range []struct {
+		raw  string
+		want int
+	}{{"0.004", 99}, {"0", 100}} {
+		var capAnswer agyUsageAnswer
+		if err := json.Unmarshal([]byte(`{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":`+tc.raw+`,"reset_time":"2026-12-29T02:14:09Z"}]}]}}}`), &capAnswer); err != nil {
+			t.Fatal(err)
+		}
+		capWins := agyUsageQuotaWindows(capAnswer, now)
+		if len(capWins) != 1 || ptrVal(capWins[0].UsedPercent) != tc.want {
+			t.Fatalf("remaining_fraction %s = %+v, want %d%% used", tc.raw, capWins, tc.want)
+		}
 	}
 }
 

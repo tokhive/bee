@@ -477,6 +477,12 @@ func agyUsageQuotaWindows(answer agyUsageAnswer, now time.Time) []beewire.QuotaW
 				remPtr = &rem
 				used := int(math.Round((1 - *bucket.RemainingFraction) * 100))
 				used = max(0, min(100, used))
+				if *bucket.RemainingFraction > 0 {
+					// agyUsageBucketObservations still treats a positive
+					// remaining fraction as available, so reserve 100% for
+					// an exhausted bucket.
+					used = min(used, 99)
+				}
 				usedPtr = &used
 			}
 			cand := agyWindowCandidate{
@@ -834,7 +840,7 @@ func (w *reviewWorker) refreshAgy(ctx context.Context) {
 	if res.problem.Why == "" && was.Why != "" {
 		delete(w.blockedNoted, beewire.AgentReviewAgy)
 	}
-	pauseCleared := pauseChanged && w.agyEffectivePauseLocked().IsZero() && !w.agyPendingRecheckLocked()
+	pauseCleared := pauseChanged && w.agyPauseClearedLocked()
 	w.mu.Unlock()
 	w.afterAgyPauseChange(pauseChanged, pauseCleared)
 	if res.problem.Why == "" && was.Why != "" {
@@ -894,7 +900,7 @@ func (w *reviewWorker) refreshAgyQuota(ctx context.Context) {
 			return
 		}
 		pauseChanged := w.applyAgyUsageObservationLocked(nil, false, checkedAt)
-		pauseCleared := pauseChanged && w.agyEffectivePauseLocked().IsZero() && !w.agyPendingRecheckLocked()
+		pauseCleared := pauseChanged && w.agyPauseClearedLocked()
 		w.mu.Unlock()
 		slog.Debug("agy usage probe inconclusive; keeping executor ready", "module", "review", "reason", res.problem.Why)
 		w.afterAgyPauseChange(pauseChanged, pauseCleared)
@@ -902,23 +908,31 @@ func (w *reviewWorker) refreshAgyQuota(ctx context.Context) {
 	}
 	if !res.confirmed {
 		pauseChanged := w.applyAgyUsageObservationLocked(nil, false, checkedAt)
-		pauseCleared := pauseChanged && w.agyEffectivePauseLocked().IsZero() && !w.agyPendingRecheckLocked()
+		pauseCleared := pauseChanged && w.agyPauseClearedLocked()
 		w.mu.Unlock()
 		w.afterAgyPauseChange(pauseChanged, pauseCleared)
 		return
 	}
 	w.mergeAgyWindowsLocked(res.windows, res.buckets, checkedAt)
 	pauseChanged := w.applyAgyUsageObservationLocked(res.buckets, res.creditsEnabled, checkedAt)
-	pauseCleared := pauseChanged && w.agyEffectivePauseLocked().IsZero() && !w.agyPendingRecheckLocked()
+	pauseCleared := pauseChanged && w.agyPauseClearedLocked()
 	w.mu.Unlock()
 	w.afterAgyPauseChange(pauseChanged, pauseCleared)
 }
 
-// agyPendingRecheckLocked reports whether a fallback pause has expired and agy
-// is held out of claims until the next usage recheck. The caller holds w.mu.
-func (w *reviewWorker) agyPendingRecheckLocked() bool {
-	_, pending := w.agyEffectivePauseStateLocked(time.Now())
-	return pending
+// agyPauseClearedLocked reports whether agy has no active pause and no
+// pending recheck right now, using the same test as agyLimitedReason so an
+// expired deadline does not count as an active pause. The caller holds w.mu.
+func (w *reviewWorker) agyPauseClearedLockedForTest() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.agyPauseClearedLocked()
+}
+
+func (w *reviewWorker) agyPauseClearedLocked() bool {
+	now := time.Now()
+	until, pending := w.agyEffectivePauseStateLocked(now)
+	return !now.Before(until) && !pending
 }
 
 // afterAgyPauseChange publishes a pause change and, when the effective pause

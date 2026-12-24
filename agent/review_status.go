@@ -378,7 +378,10 @@ type claudePriorState struct {
 	accountKey  string
 	gens        map[uint64]bool
 	pausedUntil time.Time
-	windows     []observedQuotaWindow
+	// pausedExhausted records whether pausedUntil came from a rejected
+	// request rather than an allowed_warning.
+	pausedExhausted bool
+	windows         []observedQuotaWindow
 }
 
 func (p *claudePriorState) matchesGen(gen uint64) bool {
@@ -465,6 +468,7 @@ func (w *reviewWorker) resetClaudeStateLocked() bool {
 	w.claudeQuotaChecked = time.Time{}
 	w.claudeQuotaRetryAt = time.Time{}
 	w.claudePausedUntil = time.Time{}
+	w.claudePausedExhausted = false
 	return wasPaused
 }
 
@@ -526,6 +530,7 @@ func (w *reviewWorker) switchClaudeAccountLocked(accountKey, tokenDigest string)
 		}
 		if prior.pausedUntil.After(w.claudePausedUntil) {
 			w.claudePausedUntil = prior.pausedUntil
+			w.claudePausedExhausted = prior.pausedExhausted
 			if now.Before(w.claudePausedUntil) {
 				pauseChanged = true
 			}
@@ -582,10 +587,11 @@ func (w *reviewWorker) isolateUnconfirmedClaudeTokenLocked(tokenDigest string) (
 			gens[g] = true
 		}
 		prior = &claudePriorState{
-			accountKey:  w.claudeAccountKey,
-			gens:        gens,
-			pausedUntil: w.claudePausedUntil,
-			windows:     slices.Clone(w.claudeWindows),
+			accountKey:      w.claudeAccountKey,
+			gens:            gens,
+			pausedUntil:     w.claudePausedUntil,
+			pausedExhausted: w.claudePausedExhausted,
+			windows:         slices.Clone(w.claudeWindows),
 		}
 	} else {
 		if w.claudePausedUntil.After(pendingHold) {
@@ -1172,6 +1178,9 @@ func (w *reviewWorker) observeClaudeRateLimitWithGen(info *reviewRateLimit, acco
 		raw := *info.Utilization
 		if raw <= 1 {
 			raw *= 100
+			// 0.29*100 is 28.999999999999996 in float64; nudge by one ULP
+			// so flooring reports 29 while 0.996 still floors to 99.
+			raw = math.Nextafter(raw, math.Inf(1))
 		}
 		// Floor like parseClaudeQuota, so a 0.996 utilization from a live
 		// event does not read as exhausted while the OAuth parser reports 99%.
@@ -1236,7 +1245,7 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 // safeReviewTelemetryDiagnostic maps local CLI/sandbox/settings failures to
 // fixed, non-sensitive descriptions for Hive telemetry, keeping raw stderr,
 // local paths, and sandbox logs strictly in the local control interface.
-func safeReviewTelemetryDiagnostic(executor, state string, refused bool, agyUnready agyProblem, pausedUntil *time.Time) (reason, fix string) {
+func safeReviewTelemetryDiagnostic(executor, state string, refused bool, agyUnready agyProblem, pausedUntil *time.Time, exhausted bool) (reason, fix string) {
 	switch state {
 	case beewire.AgentReviewStateReady, beewire.AgentReviewStateUnchecked:
 		return "", ""
@@ -1249,7 +1258,12 @@ func safeReviewTelemetryDiagnostic(executor, state string, refused bool, agyUnre
 		return "third-party API setting blocks review tasks", "remove third-party API settings for this CLI"
 	case beewire.AgentReviewStatePaused:
 		if pausedUntil != nil {
-			return executor + " is at its usage limit until " + pausedUntil.UTC().Format(time.RFC3339), ""
+			if exhausted {
+				return executor + " is at its usage limit until " + pausedUntil.UTC().Format(time.RFC3339), ""
+			}
+			// Claude also pauses on an allowed_warning near the limit and
+			// during account verification, while quota may remain.
+			return executor + " review claims are paused until " + pausedUntil.UTC().Format(time.RFC3339), ""
 		}
 		return executor + " is waiting for a usage recheck before resuming", ""
 	case beewire.AgentReviewStateNotReady:
@@ -1335,7 +1349,7 @@ func (w *reviewWorker) statusReport() beewire.AgentReviewStatusReport {
 		if len(e.Windows) > 0 {
 			windows, obsAt = boundObservedWindows(snap.entries[e.Executor], reviewStatusMaxWindows, now)
 		}
-		reason, fix := safeReviewTelemetryDiagnostic(e.Executor, state, snap.refused[e.Executor], snap.agyUnready, e.PausedUntil)
+		reason, fix := safeReviewTelemetryDiagnostic(e.Executor, state, snap.refused[e.Executor], snap.agyUnready, e.PausedUntil, e.Exhausted)
 		executors = append(executors, beewire.AgentReviewExecutorStatus{
 			Executor:    e.Executor,
 			State:       state,

@@ -116,6 +116,10 @@ type controlReviewExecutor struct {
 	// expired and the worker is withholding claims until a usage recheck runs.
 	PausedUntil    *time.Time `json:"paused_until,omitempty"`
 	PendingRecheck bool       `json:"pending_recheck,omitempty"`
+	// Exhausted is true when PausedUntil came from a rejected request rather
+	// than an allowed_warning or a temporary hold during account verification.
+	// It is not serialised; statusReport uses it to pick a reason.
+	Exhausted bool `json:"-"`
 	// Windows are the executor's latest observed quota windows.
 	Windows    []beewire.QuotaWindow `json:"windows,omitempty"`
 	ObservedAt *time.Time            `json:"observed_at,omitempty"`
@@ -184,6 +188,7 @@ func (w *reviewWorker) reviewSnapshot() reviewSnapshot {
 			} else {
 				if until, _ := w.claudeEffectivePauseLocked(now); now.Before(until) {
 					e.PausedUntil = &until
+					e.Exhausted = w.claudePausedExhausted && now.Before(w.claudePausedUntil) && !until.After(w.claudePausedUntil)
 				}
 				if !w.claudeWindowsHidden {
 					e.Windows, e.ObservedAt = w.claudeQuotaSnapshotLocked(now)

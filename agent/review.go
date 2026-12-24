@@ -105,6 +105,9 @@ type reviewWorker struct {
 	// claudePausedUntil keeps claude out of claims while its usage limit is
 	// near or reached (limited); agy is still offered meanwhile.
 	claudePausedUntil time.Time
+	// claudePausedExhausted is true when claudePausedUntil came from a
+	// rejected request, as opposed to an allowed_warning near the limit.
+	claudePausedExhausted bool
 	// agyPausedUntil keeps agy out of claims after a review hits a quota error
 	// (agyLimited), while agyUsagePauses tracks per-bucket proactive pauses
 	// from `agy usage` so partial responses never clear another bucket's
@@ -756,14 +759,14 @@ func (w *reviewWorker) progress(ctx context.Context, task beewire.AgentReviewTas
 // agy runs on a separate account and quota, so this Bee goes on taking agy
 // tasks.
 func (w *reviewWorker) limited(until time.Time) {
-	w.limitedWithGen(until, 0, false)
+	w.limitedWithGen(until, 0, false, false)
 }
 
-func (w *reviewWorker) limitedFor(until time.Time, accountGen uint64) {
-	w.limitedWithGen(until, accountGen, true)
+func (w *reviewWorker) limitedFor(until time.Time, accountGen uint64, exhausted bool) {
+	w.limitedWithGen(until, accountGen, true, exhausted)
 }
 
-func (w *reviewWorker) limitedWithGen(until time.Time, accountGen uint64, checkGen bool) {
+func (w *reviewWorker) limitedWithGen(until time.Time, accountGen uint64, checkGen, exhausted bool) {
 	w.mu.Lock()
 	if checkGen && !w.claudeGenActiveLocked(accountGen) {
 		if w.claudePrior != nil && w.claudePrior.matchesGen(accountGen) {
@@ -771,6 +774,7 @@ func (w *reviewWorker) limitedWithGen(until time.Time, accountGen uint64, checkG
 			prevEff, _ := w.claudeEffectivePauseLocked(now)
 			if until.After(w.claudePrior.pausedUntil) {
 				w.claudePrior.pausedUntil = until
+				w.claudePrior.pausedExhausted = exhausted
 			}
 			nextEff, _ := w.claudeEffectivePauseLocked(now)
 			w.mu.Unlock()
@@ -798,6 +802,7 @@ func (w *reviewWorker) limitedWithGen(until time.Time, accountGen uint64, checkG
 	later := until.After(w.claudePausedUntil)
 	if later {
 		w.claudePausedUntil = until
+		w.claudePausedExhausted = exhausted
 	}
 	w.mu.Unlock()
 	if later {

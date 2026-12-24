@@ -393,7 +393,7 @@ func (w *reviewWorker) runClaude(ctx context.Context, run *reviewRun, task beewi
 		case "rate_limit_event":
 			w.observeClaudeRateLimitFor(event.RateLimit, claudeGen)
 			if info := event.RateLimit; info.pausesClaude() {
-				w.limitedFor(time.Unix(info.ResetsAt, 0), claudeGen)
+				w.limitedFor(time.Unix(info.ResetsAt, 0), claudeGen, info.Status == "rejected")
 			}
 		case "result":
 			result := reviewResultEvent{}

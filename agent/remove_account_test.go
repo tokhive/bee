@@ -423,3 +423,62 @@ func TestRemoveAccountCommandChangesNothingWhenTheSupplyChangedWhileAsking(t *te
 		t.Error("the new entry was removed")
 	}
 }
+
+// loseRemovalReply has Hive drop the connection instead of answering the
+// removal. It forgets the account first if commits, and answers nothing from
+// then on if down.
+func loseRemovalReply(t *testing.T, configPath string, commits, down bool) (deletes *atomic.Int32) {
+	t.Helper()
+	deletes = &atomic.Int32{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "DELETE" {
+			deletes.Add(1)
+			panic(http.ErrAbortHandler)
+		}
+		if deletes.Load() > 0 && down {
+			panic(http.ErrAbortHandler)
+		}
+		held := confirmedAccount
+		if deletes.Load() > 0 && commits {
+			held = beewire.PlatformAccount{Status: "not_configured"}
+		}
+		held.Platform = "google"
+		json.NewEncoder(w).Encode(held)
+	}))
+	t.Cleanup(server.Close)
+	state, err := readState(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Hive = server.URL
+	if err := saveState(configPath, state); err != nil {
+		t.Fatal(err)
+	}
+	return deletes
+}
+
+// Hive may have forgotten the account although its answer was lost: the
+// command asks what it holds now, and goes by that.
+func TestRemoveAccountCommandWhenTheReplyIsLost(t *testing.T) {
+	for name, test := range map[string]struct {
+		commits, down bool
+		want          string
+	}{
+		"released":     {commits: true},
+		"not released": {want: "nothing was changed"},
+		"unknown":      {commits: true, down: true, want: "whether Hive released the account is unknown"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configPath, _ := removeAccountFixture(t, confirmedAccount, 200)
+			deletes := loseRemovalReply(t, configPath, test.commits, test.down)
+			out, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes")
+			if (err == nil) != (test.want == "") || err != nil && !strings.Contains(err.Error(), test.want) {
+				t.Errorf("err = %v\n%s", err, out)
+			}
+			fields, _ := removedEgress(t, configPath)
+			if deletes.Load() != 1 || (fields["antigravity"] == nil) != (test.want == "") {
+				t.Errorf("removals = %d, antigravity = %s", deletes.Load(), fields["antigravity"])
+			}
+		})
+	}
+}

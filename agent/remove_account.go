@@ -1,12 +1,15 @@
 package bee
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"slices"
 
@@ -161,6 +164,9 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 			if errors.Is(err, errAccountRemovalUnsupported) {
 				return errors.New("this Hive cannot release accounts yet; nothing was changed")
 			}
+			if errors.Is(err, errReleaseUnknown) {
+				return fmt.Errorf("nothing was changed on this machine; run this command again before starting Bee, or Bee may register the account again: %w", err)
+			}
 			return fmt.Errorf("Hive did not confirm the removal, so nothing was changed: %w", err)
 		}
 		fmt.Fprintln(out, released)
@@ -195,7 +201,9 @@ type accountRemoval struct {
 	configPath, egressPath, platform string
 	account                          beewire.PlatformAccount
 	inEgress                         bool
-	records                          []accountRecord
+	// source is the platform's entry in the egress file, as compact JSON.
+	source  string
+	records []accountRecord
 }
 
 // readAccountRemoval reads all of it, so that it can be described before
@@ -213,9 +221,10 @@ func readAccountRemoval(ctx context.Context, state localState, configPath, egres
 		return r, err
 	}
 	if haveEgress {
-		if r.inEgress, err = egressSupplies(ctx, egressPath, platform); err != nil {
+		if r.source, err = egressSource(ctx, egressPath, platform); err != nil {
 			return r, err
 		}
+		r.inEgress = r.source != ""
 	}
 	// The desktop app keeps its accounts beside the default egress.json.
 	if egressPath == defaultEgressPath(configPath) {
@@ -245,15 +254,36 @@ func (r accountRemoval) sameAs(other accountRemoval) bool {
 		r.account.PendingFingerprint == other.account.PendingFingerprint &&
 		inUse(r.account) == inUse(other.account) &&
 		r.account.Released == other.account.Released &&
-		r.inEgress == other.inEgress &&
+		r.source == other.source &&
 		slices.EqualFunc(r.records, other.records, func(a, b accountRecord) bool {
 			return a.ID == b.ID && ownsDirectory(a) == ownsDirectory(b)
 		})
 }
 
-// release has Hive forget the account.
+// errReleaseUnknown is a release Hive did not answer, and that asking it
+// again did not settle.
+var errReleaseUnknown = errors.New("whether Hive released the account is unknown")
+
+// release has Hive forget the account. Without a clear answer, such as a
+// connection lost after Hive acted, it asks what Hive holds now: a Bee that
+// went on supplying a released account would register it again.
 func (r accountRemoval) release(ctx context.Context) error {
-	return removePlatformAccount(ctx, httpClient(), r.state, r.platform)
+	err := removePlatformAccount(ctx, httpClient(), r.state, r.platform)
+	if err == nil || errors.Is(err, errAccountRemovalUnsupported) {
+		return err
+	}
+	if failure, ok := errors.AsType[*apiFailure](err); ok && failure.Status < http.StatusInternalServerError {
+		return err
+	}
+	now := accountRemoval{}
+	var asked error
+	if now.account, asked = readPlatformAccount(ctx, r.state, r.platform); asked != nil {
+		return fmt.Errorf("%w: %w", errReleaseUnknown, err)
+	}
+	if !now.held() {
+		return nil
+	}
+	return err
 }
 
 // stopSupply removes the platform from the egress file.
@@ -266,15 +296,28 @@ func (r accountRemoval) forgetRecords() error {
 	return forgetDesktopRecords(r.configPath, r.platform)
 }
 
-// egressSupplies reports whether the egress file supplies platform's
-// subscription account. It reads the file as bee run does, so a file Bee
-// would refuse fails here, before Hive is asked to forget anything.
-func egressSupplies(ctx context.Context, path, platform string) (bool, error) {
+// egressSource is the egress file's entry for platform's subscription
+// account as compact JSON, empty when the file does not supply it. It reads
+// the file as bee run does, so a file Bee would refuse fails here, before
+// Hive is asked to forget anything.
+func egressSource(ctx context.Context, path, platform string) (string, error) {
 	cfg, err := readEgress(ctx, path)
-	if err != nil {
-		return false, err
+	if err != nil || !cfg.configures(platformField(platform)) {
+		return "", err
 	}
-	return cfg.configures(map[string]string{"openai": "codex", "claude": "claude", beewire.GooglePlatform: "antigravity"}[platform]), nil
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return "", err
+	}
+	var source bytes.Buffer
+	if err := json.Compact(&source, fields[platformField(platform)]); err != nil {
+		return "", err
+	}
+	return source.String(), nil
 }
 
 // platformRecords are platform's records in the desktop app's accounts.json.

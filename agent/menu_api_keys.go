@@ -360,7 +360,7 @@ func (m *managementMenu) serviceRestartNote() string {
 
 // errStayStopped wraps a removal's failure after which Bee must not start
 // again, since it would undo the part that was done.
-var errStayStopped = errors.New("the background service stays stopped")
+var errStayStopped = errors.New("Bee must stay stopped until this is settled")
 
 // removeStopped runs remove under the lock holdForRemoval took, or, when
 // the background service holds it, with that service stopped around it.
@@ -380,6 +380,7 @@ func (m *managementMenu) removeStopped(service bool, remove func() error) error 
 		return remove()
 	}()
 	if errors.Is(removed, errStayStopped) {
+		m.note("The background service stays stopped.", "后台服务保持停止。")
 		return removed
 	}
 	// The service was running, so it starts again whether or not the

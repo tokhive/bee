@@ -365,7 +365,7 @@ func TestMenuRemoveAccountNeedsToReadTheSupplyFile(t *testing.T) {
 // A confirmation holds only for the removal it described.
 func TestAccountRemovalSameAs(t *testing.T) {
 	base := func() accountRemoval {
-		return accountRemoval{account: confirmedAccount, inEgress: true, records: []accountRecord{{ID: "acc_1", Platform: "google", Source: accountSourceLocal}}}
+		return accountRemoval{account: confirmedAccount, inEgress: true, source: `{"capabilities":true}`, records: []accountRecord{{ID: "acc_1", Platform: "google", Source: accountSourceLocal}}}
 	}
 	for name, test := range map[string]struct {
 		change func(*accountRemoval)
@@ -377,7 +377,8 @@ func TestAccountRemovalSameAs(t *testing.T) {
 		"another pending one":    {func(r *accountRemoval) { r.account.PendingFingerprint = strings.Repeat("cd", 32) }, false},
 		"held by another":        {func(r *accountRemoval) { r.account.Status = "account_in_use" }, false},
 		"released by an admin":   {func(r *accountRemoval) { r.account.Released = true }, false},
-		"no longer supplied":     {func(r *accountRemoval) { r.inEgress = false }, false},
+		"no longer supplied":     {func(r *accountRemoval) { r.inEgress, r.source = false, "" }, false},
+		"another source":         {func(r *accountRemoval) { r.source = `{}` }, false},
 		"another desktop record": {func(r *accountRemoval) { r.records[0].ID = "acc_2" }, false},
 		"a sign-in to delete":    {func(r *accountRemoval) { r.records[0].Source = accountSourceImport }, false},
 		"no desktop record":      {func(r *accountRemoval) { r.records = nil }, false},
@@ -387,5 +388,71 @@ func TestAccountRemovalSameAs(t *testing.T) {
 		if now.sameAs(base()) != test.same {
 			t.Errorf("%s: sameAs = %v", name, !test.same)
 		}
+	}
+}
+
+// Restarted with the entry still in the supply file, Bee would register an
+// account Hive did release, so a lost answer is looked into first.
+func TestMenuRemoveAccountWhenTheReplyIsLost(t *testing.T) {
+	for name, test := range map[string]struct {
+		commits, down bool
+		want          string
+		calls         []string
+	}{
+		"released":     {commits: true, calls: []string{"stop", "start"}},
+		"not released": {want: "本机没有做任何更改", calls: []string{"stop", "start"}},
+		"unknown":      {commits: true, down: true, want: "无法确定", calls: []string{"stop"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, out, _ := menuRemovalFixture(t, confirmedAccount, 200, "1\n")
+			loseRemovalReply(t, m.configPath, test.commits, test.down)
+			calls := runAsService(t, m, nil)
+			err := m.removeAccount("google")
+			if (err == nil) != (test.want == "") || err != nil && !strings.Contains(err.Error(), test.want) {
+				t.Errorf("err = %v; %s", err, out)
+			}
+			if suppliesGoogle(t, m) != (test.want != "") || !slices.Equal(*calls, test.calls) {
+				t.Errorf("supplied = %v, calls = %v", suppliesGoogle(t, m), *calls)
+			}
+			if stays := strings.Contains(out.String(), "后台服务保持停止"); stays != test.down {
+				t.Errorf("says the service stays stopped = %v; %s", stays, out)
+			}
+		})
+	}
+}
+
+// With no account in Hive nothing was released, so a supply file that cannot
+// be written changes nothing, and the service goes on with the rest.
+func TestMenuRestartsTheServiceWhenOnlyTheSupplyFileFails(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a directory this user cannot write")
+	}
+	m, out, deletes := menuRemovalFixture(t, beewire.PlatformAccount{Status: "not_configured"}, 200, "1\n")
+	directory := filepath.Dir(m.egressPath)
+	t.Cleanup(func() { os.Chmod(directory, 0o700) })
+	calls := runAsService(t, m, func() { os.Chmod(directory, 0o500) })
+	err := m.removeAccount("google")
+	if err == nil || errors.Is(err, errStayStopped) || strings.Contains(err.Error(), "已注销") || deletes() != 0 {
+		t.Errorf("err = %v, removals = %d; %s", err, deletes(), out)
+	}
+	if !slices.Equal(*calls, []string{"stop", "start"}) {
+		t.Errorf("calls = %v", *calls)
+	}
+}
+
+// The platform's entry can be replaced by one for another sign-in while the
+// confirmation is open; that one was not confirmed.
+func TestMenuRemoveAccountStopsWhenTheSourceWasReplaced(t *testing.T) {
+	m, out, deletes := menuRemovalFixture(t, confirmedAccount, 200, "")
+	whileConfirming(m, func() {
+		if err := addEgressSource(m.ctx, m.egressPath, "google", &antigravitySetting{}); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := m.removeAccount("google"); err == nil || !strings.Contains(err.Error(), "没有删除任何内容") {
+		t.Errorf("err = %v; %s", err, out)
+	}
+	if deletes() != 0 || !suppliesGoogle(t, m) {
+		t.Errorf("removals = %d, supplied = %v", deletes(), suppliesGoogle(t, m))
 	}
 }

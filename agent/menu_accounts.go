@@ -317,11 +317,21 @@ func (m *managementMenu) carryOutRemoval(r accountRemoval) error {
 			if errors.Is(err, errAccountRemovalUnsupported) {
 				return errors.New(m.text("this Hive cannot release accounts yet; nothing was changed", "当前 Hive 还不支持释放账号，没有做任何更改"))
 			}
+			if errors.Is(err, errReleaseUnknown) {
+				if r.inEgress {
+					err = errors.Join(errStayStopped, err)
+				}
+				return fmt.Errorf("%s: %w", m.text("Hive did not answer, so it is unknown whether it released the account; nothing was changed on this machine. Open this page again to finish before starting Bee, or Bee may register the account again", "Hive 没有答复，无法确定账号是否已释放；本机没有做任何更改。请重新进入此页完成删除后再启动 Bee，否则 Bee 可能重新登记它"), err)
+			}
 			return fmt.Errorf("%s: %w", m.text("Hive did not confirm the removal; nothing was changed on this machine", "Hive 未确认删除，本机没有做任何更改"), err)
 		}
 	}
 	if r.inEgress {
 		if err := r.stopSupply(m.ctx); err != nil {
+			if !r.held() {
+				// Hive had nothing to release, so nothing is half done.
+				return fmt.Errorf("%s: %w", fmt.Sprintf(m.text("the account could not be removed from %s; nothing was changed", "未能从 %s 移除账号，没有做任何更改"), r.egressPath), err)
+			}
 			// Bee would register the account again from the entry left behind.
 			where := fmt.Sprintf(m.text("Hive forgot the account, but it could not be removed from %s; remove it with Stop supplying before starting Bee, or Bee registers it again", "Hive 已注销账号，但未能从 %s 移除；启动 Bee 前请先用「停止供给」移除，否则 Bee 会重新登记它"), r.egressPath)
 			return fmt.Errorf("%s: %w", where, errors.Join(errStayStopped, err))

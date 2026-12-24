@@ -170,6 +170,11 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 			return fmt.Errorf("Hive did not confirm the removal, so nothing was changed: %w", err)
 		}
 		fmt.Fprintln(out, released)
+		if added, err := removal.suppliedSince(ctx); err != nil {
+			return fmt.Errorf("could not check that %s still does not supply %s; make sure of it before starting Bee, or Bee registers the account again: %w", *egressPath, *platform, err)
+		} else if added {
+			return fmt.Errorf("%s started supplying %s meanwhile; run this command again before starting Bee, or Bee registers the account again", *egressPath, *platform)
+		}
 	}
 	if inEgress {
 		if err := removal.stopSupply(ctx); err != nil {
@@ -284,6 +289,20 @@ func (r accountRemoval) release(ctx context.Context) error {
 		return nil
 	}
 	return err
+}
+
+// suppliedSince reports whether the egress file supplies the platform now
+// though it did not when r was read. Another menu can add it at any time, as
+// that takes no lock, and Bee would register a released account from it.
+func (r accountRemoval) suppliedSince(ctx context.Context) (bool, error) {
+	if r.inEgress {
+		return false, nil
+	}
+	if _, err := os.Lstat(r.egressPath); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	source, err := egressSource(ctx, r.egressPath, r.platform)
+	return source != "", err
 }
 
 // stopSupply removes the platform from the egress file.

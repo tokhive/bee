@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
@@ -243,7 +244,13 @@ func (m *managementMenu) removeAccount(p string) error {
 	}
 	defer unlock()
 	read := func() (accountRemoval, error) {
-		return readAccountRemoval(m.ctx, state, m.configPath, m.egressPath, p, true)
+		// A chosen path that is not there may be a typo, and the real file
+		// would have Bee register the account again.
+		removal, err := readAccountRemoval(m.ctx, state, m.configPath, m.egressPath, p, !m.egressExplicit)
+		if err != nil && m.egressExplicit && !fileExists(m.egressPath) && errors.Is(err, os.ErrNotExist) {
+			err = fmt.Errorf("%s: %w", m.text("the supply file chosen under Settings does not exist, so nothing was removed; correct the path there, or choose Restore default paths", "「设置」中选择的供给配置文件不存在，没有删除任何内容；请在那里改正路径，或选择「恢复默认路径」"), err)
+		}
+		return removal, err
 	}
 	removal, err := read()
 	if err != nil {
@@ -318,12 +325,17 @@ func (m *managementMenu) carryOutRemoval(r accountRemoval) error {
 				return errors.New(m.text("this Hive cannot release accounts yet; nothing was changed", "当前 Hive 还不支持释放账号，没有做任何更改"))
 			}
 			if errors.Is(err, errReleaseUnknown) {
-				if r.inEgress {
+				if added, checked := r.suppliedSince(m.ctx); r.inEgress || added || checked != nil {
 					err = errors.Join(errStayStopped, err)
 				}
 				return fmt.Errorf("%s: %w", m.text("Hive did not answer, so it is unknown whether it released the account; nothing was changed on this machine. Open this page again to finish before starting Bee, or Bee may register the account again", "Hive 没有答复，无法确定账号是否已释放；本机没有做任何更改。请重新进入此页完成删除后再启动 Bee，否则 Bee 可能重新登记它"), err)
 			}
 			return fmt.Errorf("%s: %w", m.text("Hive did not confirm the removal; nothing was changed on this machine", "Hive 未确认删除，本机没有做任何更改"), err)
+		}
+		if added, err := r.suppliedSince(m.ctx); err != nil {
+			return fmt.Errorf("%s: %w", fmt.Sprintf(m.text("Hive released the account, but %s could not be checked again; make sure it does not supply the account before starting Bee, or Bee registers it again", "Hive 已释放账号，但未能再次检查 %s；启动 Bee 前请确认其中没有供给这个账号，否则 Bee 会重新登记它"), r.egressPath), errors.Join(errStayStopped, err))
+		} else if added {
+			return fmt.Errorf("%s: %w", fmt.Sprintf(m.text("Hive released the account, but %s started supplying it meanwhile; choose Stop supplying before starting Bee, or Bee registers it again", "Hive 已释放账号，但 %s 在此期间开始供给它；启动 Bee 前请先用「停止供给」移除，否则 Bee 会重新登记它"), r.egressPath), errStayStopped)
 		}
 	}
 	if r.inEgress {

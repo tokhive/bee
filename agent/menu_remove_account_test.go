@@ -456,3 +456,46 @@ func TestMenuRemoveAccountStopsWhenTheSourceWasReplaced(t *testing.T) {
 		t.Errorf("removals = %d, supplied = %v", deletes(), suppliesGoogle(t, m))
 	}
 }
+
+// An entry another menu adds while Hive is releasing the account would have
+// a restarted Bee register it again.
+func TestMenuKeepsTheServiceStoppedWhenSupplyWasAddedWhileReleasing(t *testing.T) {
+	m, out, _ := menuRemovalFixture(t, confirmedAccount, 200, "1\n")
+	if err := removeEgressSource(m.ctx, m.egressPath, "google"); err != nil {
+		t.Fatal(err)
+	}
+	deletes := whileReleasing(t, m.configPath, func() {
+		if err := addEgressSource(m.ctx, m.egressPath, "google", &antigravitySetting{Capabilities: true}); err != nil {
+			t.Error(err)
+		}
+	})
+	calls := runAsService(t, m, nil)
+	err := m.removeAccount("google")
+	if !errors.Is(err, errStayStopped) || !strings.Contains(err.Error(), "期间开始供给") || deletes.Load() != 1 {
+		t.Errorf("err = %v, removals = %d; %s", err, deletes.Load(), out)
+	}
+	if !suppliesGoogle(t, m) || !slices.Equal(*calls, []string{"stop"}) {
+		t.Errorf("supplied = %v, calls = %v", suppliesGoogle(t, m), *calls)
+	}
+}
+
+// A supply path chosen under Settings that is not there may be a typo, and
+// the real file would register the account again; the default one may be
+// missing, as bee remove-account has it.
+func TestMenuRemoveAccountNeedsAChosenSupplyFile(t *testing.T) {
+	for _, chosen := range []bool{true, false} {
+		m, out, deletes := menuRemovalFixture(t, confirmedAccount, 200, "1\n")
+		if chosen {
+			m.egressPath, m.egressExplicit = filepath.Join(filepath.Dir(m.configPath), "typo.json"), true
+		} else if err := os.Remove(m.egressPath); err != nil {
+			t.Fatal(err)
+		}
+		err := m.removeAccount("google")
+		if chosen && (!errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "恢复默认路径") || deletes() != 0) {
+			t.Errorf("chosen path: err = %v, removals = %d; %s", err, deletes(), out)
+		}
+		if !chosen && (err != nil || deletes() != 1) {
+			t.Errorf("default path: err = %v, removals = %d; %s", err, deletes(), out)
+		}
+	}
+}

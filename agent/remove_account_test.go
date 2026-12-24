@@ -482,3 +482,52 @@ func TestRemoveAccountCommandWhenTheReplyIsLost(t *testing.T) {
 		})
 	}
 }
+
+// whileReleasing runs change as Hive releases the account, before it answers.
+func whileReleasing(t *testing.T, configPath string, change func()) (deletes *atomic.Int32) {
+	t.Helper()
+	deletes = &atomic.Int32{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "DELETE" {
+			change()
+			deletes.Add(1)
+			w.Write([]byte(`{}`))
+			return
+		}
+		held := confirmedAccount
+		held.Platform = "google"
+		json.NewEncoder(w).Encode(held)
+	}))
+	t.Cleanup(server.Close)
+	state, err := readState(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Hive = server.URL
+	if err := saveState(configPath, state); err != nil {
+		t.Fatal(err)
+	}
+	return deletes
+}
+
+// An entry added while Hive was releasing the account would register it
+// again: it was not confirmed, so it stays, and the command says so.
+func TestRemoveAccountCommandReportsASupplyAddedWhileReleasing(t *testing.T) {
+	configPath, _ := removeAccountFixture(t, confirmedAccount, 200)
+	path := defaultEgressPath(configPath)
+	if err := removeEgressSource(context.Background(), path, "google"); err != nil {
+		t.Fatal(err)
+	}
+	deletes := whileReleasing(t, configPath, func() {
+		if err := addEgressSource(context.Background(), path, "google", &antigravitySetting{Capabilities: true}); err != nil {
+			t.Error(err)
+		}
+	})
+	out, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes")
+	if err == nil || !strings.Contains(err.Error(), "started supplying") || deletes.Load() != 1 {
+		t.Errorf("err = %v, removals = %d\n%s", err, deletes.Load(), out)
+	}
+	if fields, _ := removedEgress(t, configPath); fields["antigravity"] == nil {
+		t.Error("the new entry was removed")
+	}
+}

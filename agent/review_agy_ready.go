@@ -146,8 +146,9 @@ type agyUsageAnswer struct {
 }
 
 // decodeAgyUsageCommand decodes `agy usage`'s optional command payload
-// defensively: an unexpected field type in one bucket skips only that bucket
-// instead of invalidating sign-in recognition or sibling Gemini buckets.
+// defensively: an unexpected field type in one bucket or group skips only that
+// bucket or group instead of invalidating sign-in recognition or sibling
+// Gemini groups.
 func decodeAgyUsageCommand(raw json.RawMessage) *agyUsageCommand {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
@@ -155,17 +156,21 @@ func decodeAgyUsageCommand(raw json.RawMessage) *agyUsageCommand {
 	}
 	var shape struct {
 		Data struct {
-			Groups []struct {
-				Name    string            `json:"name"`
-				Buckets []json.RawMessage `json:"buckets"`
-			} `json:"groups"`
+			Groups []json.RawMessage `json:"groups"`
 		} `json:"data"`
 	}
 	if json.Unmarshal(raw, &shape) != nil {
 		return nil
 	}
 	cmd := &agyUsageCommand{}
-	for _, g := range shape.Data.Groups {
+	for _, rawGroup := range shape.Data.Groups {
+		var g struct {
+			Name    string            `json:"name"`
+			Buckets []json.RawMessage `json:"buckets"`
+		}
+		if json.Unmarshal(rawGroup, &g) != nil {
+			continue
+		}
 		group := agyUsageGroup{Name: g.Name}
 		for _, rawBucket := range g.Buckets {
 			var b agyUsageBucket

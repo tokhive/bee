@@ -127,8 +127,12 @@ type reviewWorker struct {
 	agyExecGen uint64
 	// agyWindows and claudeWindows hold the latest observed quota windows for
 	// each headless review CLI, reported to Hive for administrator visibility.
-	agyWindows             []observedQuotaWindow
-	agyQuotaChecked        time.Time
+	agyWindows      []observedQuotaWindow
+	agyQuotaChecked time.Time
+	// agyWindowsHidden drops cached agy windows from reports while a
+	// third-party API setting blocks agy, until the next successful probe
+	// after unblocking replaces them.
+	agyWindowsHidden       bool
 	claudeWindows          []observedQuotaWindow
 	claudeWindowRev        uint64
 	claudeAccountKey       string
@@ -206,6 +210,14 @@ func (w *reviewWorker) start(ctx context.Context, state localState) {
 		w.switchRev++
 		w.cancelTelemetryLocked()
 		w.resetStatusCacheLocked()
+	}
+	if deviceChanged {
+		// A new Hive pairing must not receive the previous Claude account's
+		// windows before the current identity has been checked.
+		w.claudeNeedsRevalidate = true
+		w.claudeWindowsHidden = true
+		w.claudeIdentityChecked = time.Time{}
+		w.claudeCredRetryAt = time.Time{}
 	}
 	w.state = state
 	if newLoop {
@@ -832,11 +844,11 @@ func (w *reviewWorker) claudeEffectivePauseLocked(now time.Time) (until time.Tim
 	}
 	if w.claudePrior != nil && now.Before(w.claudePrior.pausedUntil) && w.claudePrior.pausedUntil.After(until) {
 		until = w.claudePrior.pausedUntil
-		holding = !now.Before(w.claudePausedUntil)
+		holding = true
 	}
 	if now.Before(w.claudePendingHoldUntil) && w.claudePendingHoldUntil.After(until) {
 		until = w.claudePendingHoldUntil
-		holding = !now.Before(w.claudePausedUntil)
+		holding = true
 	}
 	return until, holding
 }

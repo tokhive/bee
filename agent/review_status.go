@@ -92,7 +92,19 @@ func windowExpired(w beewire.QuotaWindow, now time.Time) bool {
 // the retained windows alongside the oldest observation timestamp among them.
 func (w *reviewWorker) agyQuotaSnapshotLocked(now time.Time) ([]beewire.QuotaWindow, *time.Time) {
 	w.agyWindows = pruneObservedWindows(w.agyWindows, now)
+	if w.agyWindowsHidden {
+		return nil, nil
+	}
 	return snapshotObservedWindows(w.agyWindows)
+}
+
+// hideAgyWindowsLocked drops agy's cached windows from reports while keeping
+// admission pauses intact, for when a third-party API setting blocks agy.
+// It reports whether anything changed. The caller holds w.mu.
+func (w *reviewWorker) hideAgyWindowsLocked() bool {
+	changed := !w.agyWindowsHidden
+	w.agyWindowsHidden = true
+	return changed
 }
 
 // mergeAgyWindowsLocked merges freshly observed Gemini windows by (Seconds,
@@ -100,6 +112,9 @@ func (w *reviewWorker) agyQuotaSnapshotLocked(now time.Time) ([]beewire.QuotaWin
 // observation timestamps while invalidating cached windows for buckets that
 // were observed in this response without a usable future reset_time.
 func (w *reviewWorker) mergeAgyWindowsLocked(incoming []beewire.QuotaWindow, observedBuckets []agyBucketObservation, observedAt time.Time) {
+	// A confirmed observation replaces whatever an earlier account or
+	// configuration left behind, so the windows are visible again.
+	w.agyWindowsHidden = false
 	merged := make(map[quotaWindowKey]observedQuotaWindow, len(w.agyWindows)+len(incoming))
 	for _, existing := range w.agyWindows {
 		if windowExpired(existing.window, observedAt) {
@@ -529,12 +544,8 @@ func (w *reviewWorker) switchClaudeAccountLocked(accountKey, tokenDigest string)
 		for g := range prior.gens {
 			w.claudeValidGens[g] = true
 		}
-		if prior.pausedUntil.After(w.claudePausedUntil) {
-			w.claudePausedUntil = prior.pausedUntil
-			w.claudePausedExhausted = prior.pausedExhausted
-			if now.Before(w.claudePausedUntil) {
-				pauseChanged = true
-			}
+		if w.recordClaudePauseLocked(&w.claudePausedUntil, &w.claudePausedExhausted, prior.pausedUntil, prior.pausedExhausted) && now.Before(w.claudePausedUntil) {
+			pauseChanged = true
 		}
 		w.claudeWindows = mergeObservedWindowSlices(w.claudeWindows, prior.windows, now)
 	} else if prior != nil && now.Before(prior.pausedUntil) {

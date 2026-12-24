@@ -1723,6 +1723,149 @@ func TestClaudeReconciliationIdentityRevDuplicateAgyBucketsAndWindowCap(t *testi
 	if rep.code != http.StatusConflict || !bytes.Contains(rep.body, []byte(`"device_changed"`)) {
 		t.Fatalf("pairing change during Hive PUT = %d %s, want 409 device_changed", rep.code, rep.body)
 	}
+
+	// 44. start() on a device change hides the previous Claude account's
+	// windows until the identity is checked again.
+	w44 := &reviewWorker{
+		claude:                "/opt/claude",
+		version:               "2.1.300",
+		claudeWindows:         []observedQuotaWindow{{window: beewire.QuotaWindow{Seconds: 5 * 3600, UsedPercent: &usedLow, ResetAt: now.Add(time.Hour)}, observedAt: now}},
+		claudeIdentityChecked: time.Now(),
+		claudeQuotaChecked:    time.Now(),
+	}
+	old44 := localState{Hive: "https://old.example", Credential: "bee_old"}
+	new44 := localState{Hive: "https://new.example", Credential: "bee_new"}
+	w44.mu.Lock()
+	w44.state = old44
+	w44.mu.Unlock()
+	// A stub Hive so the worker's loops can run without a network.
+	hive44 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeControlJSON(w, http.StatusOK, beewire.AgentReviewSwitch{})
+	}))
+	t.Cleanup(hive44.Close)
+	w44.client = hive44.Client()
+	w44.status = newRunStatus()
+	ctx44, cancel44 := context.WithCancel(context.Background())
+	defer cancel44()
+	w44.start(ctx44, new44)
+	w44.mu.Lock()
+	hidden44, revalidate44, checked44 := w44.claudeWindowsHidden, w44.claudeNeedsRevalidate, w44.claudeIdentityChecked
+	w44.mu.Unlock()
+	if !hidden44 || !revalidate44 || !checked44.IsZero() {
+		t.Fatalf("device change kept stale Claude identity: hidden=%v revalidate=%v checked=%v", hidden44, revalidate44, checked44)
+	}
+	for _, e := range w44.snapshot().Executors {
+		if e.Executor == beewire.AgentReviewClaude && (len(e.Windows) != 0 || e.ObservedAt != nil) {
+			t.Fatalf("device change leaked previous account's windows: %+v", e)
+		}
+	}
+
+	// 45. A malformed agy group skips only that group, not its siblings.
+	malformed45 := decodeAgyUsageCommand([]byte(`{"data":{"groups":[{"name":"Third-party","buckets":"not-an-array"},{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2026-12-29T02:14:09Z"}]}]}}`))
+	if malformed45 == nil || len(malformed45.Data.Groups) != 1 || len(malformed45.Data.Groups[0].Buckets) != 1 {
+		t.Fatalf("malformed group discarded valid sibling: %+v", malformed45)
+	}
+
+	// 46. GET /v1/review refuses with review_state_changed when the pairing
+	// moves while Hive answers.
+	var hiveGets46 atomic.Int32
+	block46 := make(chan struct{})
+	hive46 := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/bee/agent-review" {
+			hiveGets46.Add(1)
+			<-block46
+			writeControlJSON(w, http.StatusOK, beewire.AgentReviewSwitch{Enabled: true})
+			return
+		}
+		writeControlError(w, http.StatusNotFound, "not_found", "unexpected "+r.Method+" "+r.URL.Path)
+	})
+	_, c46, _ := statsControl(t, hive46)
+	getReplies := make(chan reply43, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		c46.review(rec, httptest.NewRequest(http.MethodGet, "/v1/review", nil))
+		getReplies <- reply43{rec.Code, rec.Body.Bytes()}
+	}()
+	deadline46 := time.Now().Add(5 * time.Second)
+	for hiveGets46.Load() == 0 && time.Now().Before(deadline46) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if hiveGets46.Load() == 0 {
+		t.Fatalf("GET never reached Hive")
+	}
+	c46.status.setDevice(localState{Hive: "https://other.example", Credential: "bee_other_account", Identity: &beewire.Identity{ID: "dev_2", OwnerID: "u2"}}, bindingPaired)
+	close(block46)
+	getRep := <-getReplies
+	if getRep.code != http.StatusConflict || !bytes.Contains(getRep.body, []byte(`"review_state_changed"`)) {
+		t.Fatalf("pairing change during Hive GET = %d %s, want 409 review_state_changed", getRep.code, getRep.body)
+	}
+
+	// 47. Blocked agy hides its windows until the next confirmed probe.
+	w47 := &reviewWorker{
+		agy:        "/opt/agy",
+		agyChecked: now,
+		agyWindows: []observedQuotaWindow{{window: beewire.QuotaWindow{Seconds: 7 * 24 * 3600, UsedPercent: &usedHigh, ResetAt: now.Add(24 * time.Hour)}, observedAt: now}},
+	}
+	w47.refuse(beewire.AgentReviewAgy, "third-party relay")
+	for _, e := range w47.snapshot().Executors {
+		if e.Executor == beewire.AgentReviewAgy && (len(e.Windows) != 0 || e.ObservedAt != nil) {
+			t.Fatalf("blocked agy still exposed cached windows: %+v", e)
+		}
+	}
+	w47.mu.Lock()
+	delete(w47.refused, beewire.AgentReviewAgy)
+	// Still hidden before the next probe, and the admission pause is intact.
+	until47 := now.Add(time.Hour)
+	w47.agyUsagePauses = map[string]agyBucketPause{"gemini-weekly": {until: until47}}
+	w47.mu.Unlock()
+	// refreshAgyQuota skips usage probes while blocked, so the windows only
+	// come back with a confirmed merge.
+	w47.mu.Lock()
+	w47.mergeAgyWindowsLocked([]beewire.QuotaWindow{{Seconds: 5 * 3600, UsedPercent: &usedLow, ResetAt: now.Add(time.Hour)}}, nil, now)
+	w47.mu.Unlock()
+	hiddenSnap := false
+	for _, e := range w47.snapshot().Executors {
+		if e.Executor == beewire.AgentReviewAgy {
+			hiddenSnap = len(e.Windows) != 0 && e.ObservedAt != nil
+			if e.PausedUntil == nil || !e.PausedUntil.Equal(until47) {
+				t.Fatalf("hiding windows dropped the admission pause: %+v", e)
+			}
+		}
+	}
+	if !hiddenSnap {
+		t.Fatalf("confirmed probe after unblocking did not restore windows")
+	}
+
+	// 48. A prior rejection and a new-generation warning with the same reset
+	// merge into confirmed exhaustion.
+	w48 := &reviewWorker{telemetryWake: make(chan struct{}, 1), claudeAccountGen: 1, claudeAccountKey: "acct-a", claudeTokenDigest: "tok-a"}
+	w48.limitedWithGen(now.Add(time.Hour), 1, false, true)
+	w48.isolateUnconfirmedClaudeTokenLocked("tok-b")
+	// The isolated state carries a pending hold from the old rejection; a
+	// live warning for the new generation must not downgrade it on return.
+	w48.limitedWithGen(now.Add(time.Hour), w48.claudeAccountGen, false, false)
+	if w48.claudePausedExhausted {
+		t.Fatalf("warning pause should not read as exhausted")
+	}
+	// Confirm the original account again; the prior rejection wins.
+	w48.switchClaudeAccountLocked("acct-a", "tok-a")
+	if !w48.claudePausedExhausted {
+		t.Fatalf("returning to the prior account lost the confirmed exhaustion: until=%v exhausted=%v", w48.claudePausedUntil, w48.claudePausedExhausted)
+	}
+
+	// 49. claudeEffectivePauseLocked reports holding when a prior or pending
+	// hold wins over the active pause.
+	w49 := &reviewWorker{claudePausedUntil: now.Add(time.Minute), claudePrior: &claudePriorState{pausedUntil: now.Add(time.Hour)}}
+	if until, holding := w49.claudeEffectivePauseLocked(now); !holding || !until.Equal(now.Add(time.Hour)) {
+		t.Fatalf("prior hold = %v holding=%v", until, holding)
+	}
+	w49b := &reviewWorker{claudePausedUntil: now.Add(time.Minute), claudePendingHoldUntil: now.Add(time.Hour)}
+	if until, holding := w49b.claudeEffectivePauseLocked(now); !holding || !until.Equal(now.Add(time.Hour)) {
+		t.Fatalf("pending hold = %v holding=%v", until, holding)
+	}
+	if _, holding := (&reviewWorker{claudePausedUntil: now.Add(time.Hour)}).claudeEffectivePauseLocked(now); holding {
+		t.Fatalf("an active pause alone should not read as a hold")
+	}
 }
 
 func ptrVal(p *int) int {

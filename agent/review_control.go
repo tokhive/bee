@@ -196,6 +196,9 @@ func (w *reviewWorker) reviewSnapshot() reviewSnapshot {
 			}
 		} else {
 			e.Version = w.agyRelease
+			if path == "" || blocked != "" {
+				w.hideAgyWindowsLocked()
+			}
 			until, pending := w.agyEffectivePauseStateLocked(now)
 			if now.Before(until) {
 				e.PausedUntil = &until
@@ -344,6 +347,12 @@ func (c *controlServer) review(w http.ResponseWriter, r *http.Request) {
 	if err := callState(ctx, c.client, state, "/api/bee/agent-review", http.MethodGet, nil, &current); err != nil {
 		review.Problem = &controlProblem{Code: "hive_unavailable", Message: err.Error()}
 	} else {
+		// The pairing can move while Hive answers, before the worker's own
+		// state catches up in start; never apply the old account's switch.
+		if currentDevice, currentBinding := c.status.device(); currentBinding != bindingPaired || currentDevice.Identity == nil || reviewDeviceDigest(currentDevice) != reviewDeviceDigest(state) {
+			writeControlError(w, http.StatusConflict, "review_state_changed", "this Bee's device pairing changed while checking Hive; retry")
+			return
+		}
 		if worker != nil && !worker.heard(current.Enabled, startRev, seq, startAnnounce, state) {
 			writeControlError(w, http.StatusConflict, "review_state_changed", "review switch or device pairing changed while checking Hive; retry")
 			return

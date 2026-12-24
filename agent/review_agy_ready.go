@@ -583,7 +583,7 @@ func (w *reviewWorker) refreshAgy(ctx context.Context) {
 		w.agyChecked = checkedAt
 		w.mu.Unlock()
 		w.applyAgyUsageObservation(res.buckets, res.creditsEnabled, checkedAt)
-		w.observeQuota(beewire.AgentReviewAgy, res.windows, checkedAt, true)
+		w.observeQuota(beewire.AgentReviewAgy, res.windows, checkedAt, false)
 		return
 	}
 	var res agySignInCheckResult
@@ -601,7 +601,7 @@ func (w *reviewWorker) refreshAgy(ctx context.Context) {
 	checkedAt := time.Now()
 	if res.problem.Why == "" {
 		w.applyAgyUsageObservation(res.buckets, res.creditsEnabled, checkedAt)
-		w.observeQuota(beewire.AgentReviewAgy, res.windows, checkedAt, true)
+		w.observeQuota(beewire.AgentReviewAgy, res.windows, checkedAt, false)
 	}
 	w.mu.Lock()
 	w.agyUnready, w.agyChecked = res.problem, checkedAt

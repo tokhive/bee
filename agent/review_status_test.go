@@ -175,6 +175,16 @@ func TestReviewStatusStartsOverForANewPairing(t *testing.T) {
 	if len(w.reporting.quota) != 0 || !w.agyChecked.IsZero() {
 		t.Fatal("the old pairing's observations were kept")
 	}
+	// The supply may still hand over what it read before the new pairing.
+	w.observeQuota(beewire.AgentReviewClaude, []beewire.QuotaWindow{quotaWindow(18000, 40, time.Now().Add(time.Hour))}, time.Now().Add(-time.Minute), true)
+	if len(w.reporting.quota) != 0 {
+		t.Fatal("took an observation from before the pairing")
+	}
+	// Nor does a late answer for the old pairing confirm the new one.
+	w.confirmPairing(localState{Hive: first.URL, Credential: "bee_test"})
+	if w.reporting.confirmed != "" {
+		t.Fatal("the old pairing confirmed the new one")
+	}
 	if w.switchOn(live) {
 		t.Fatal("the new pairing's switch was not read")
 	}
@@ -282,6 +292,8 @@ func TestAgyUsageWindows(t *testing.T) {
 		{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.9,"reset_time":"` + soon + `"},
 		{"id":"gemini-flash-5h","remaining_fraction":0.71,"reset_time":"` + soon + `"},
 		{"id":"gemini-pro-5h","remaining_fraction":0.5,"reset_time":"` + past + `"},
+		{"id":"gemini-pro-5h","remaining_fraction":0.8,"reset_time":"` + soon + `"},
+		{"id":"gemini-old-5h","remaining_fraction":0.5,"reset_time":"` + past + `"},
 		{"id":"gemini-lite-5h","reset_time":"` + soon + `"}]},
 		{"name":"Claude","buckets":[{"id":"claude-5h","remaining_fraction":0.5,"reset_time":"` + soon + `"}]}]}}}`
 	if err := json.Unmarshal([]byte(raw), &answer); err != nil {
@@ -289,9 +301,12 @@ func TestAgyUsageWindows(t *testing.T) {
 	}
 	got := map[reviewQuotaKey]int{}
 	for _, window := range agyUsageWindows(answer, now) {
+		if window.Scope == "old" && !window.ResetAt.IsZero() {
+			t.Errorf("a past reset was kept: %+v", window)
+		}
 		got[reviewQuotaKey{window.Seconds, window.Scope}] = *window.UsedPercent
 	}
-	want := map[reviewQuotaKey]int{{18000, ""}: 99, {604800, ""}: 100, {18000, "flash"}: 29}
+	want := map[reviewQuotaKey]int{{18000, ""}: 99, {604800, ""}: 100, {18000, "flash"}: 29, {18000, "pro"}: 20, {18000, "old"}: 50}
 	if len(got) != len(want) {
 		t.Fatalf("windows = %v", got)
 	}
@@ -324,6 +339,31 @@ echo '{"event":"init","conversation_id":"` + fakeAgyConversation + `"}'
 	got := executorStatus(t, w, beewire.AgentReviewAgy)
 	if got.State != beewire.AgentReviewStateReady || len(got.Windows) != 1 || *got.Windows[0].UsedPercent != 75 {
 		t.Fatalf("agy = %+v", got)
+	}
+}
+
+// A bucket the answer says nothing of keeps its window; one that answers
+// without a coming reset loses it.
+func TestAgyPartialUsageUpdatesOnlyItsBuckets(t *testing.T) {
+	w := statusWorker(t, newStatusHive(t))
+	w.agy, w.agyChecked = "/opt/agy-is-never-run", time.Now()
+	soon := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	observe := func(buckets string) []beewire.QuotaWindow {
+		t.Helper()
+		var answer agyUsageAnswer
+		if err := json.Unmarshal([]byte(`{"command":{"data":{"groups":[{"buckets":[`+buckets+`]}]}}}`), &answer); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now()
+		w.observeQuota(beewire.AgentReviewAgy, agyUsageWindows(answer, now), now, false)
+		return executorStatus(t, w, beewire.AgentReviewAgy).Windows
+	}
+	observe(`{"id":"gemini-5h","remaining_fraction":0,"reset_time":"` + soon + `"},{"id":"gemini-weekly","remaining_fraction":0,"reset_time":"` + soon + `"}`)
+	if got := observe(`{"id":"gemini-5h","remaining_fraction":1,"reset_time":"` + soon + `"},{"id":"gemini-weekly","reset_time":"` + soon + `"}`); len(got) != 2 || *got[0].UsedPercent != 0 || *got[1].UsedPercent != 100 {
+		t.Fatalf("partial = %+v", got)
+	}
+	if got := observe(`{"id":"gemini-weekly","remaining_fraction":1}`); len(got) != 1 || got[0].Seconds != 18000 {
+		t.Fatalf("recovered without a reset = %+v", got)
 	}
 }
 

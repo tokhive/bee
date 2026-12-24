@@ -50,6 +50,9 @@ type reviewStatusState struct {
 	// confirmed is the pairing (reviewPairing) Hive last answered the review
 	// switch for. Nothing is reported to any other.
 	confirmed string
+	// since is when the pairing began: what was seen before it is not for its
+	// Hive, though the Claude supply may still hold it.
+	since time.Time
 	// quota holds the windows seen, per executor.
 	quota map[string]map[reviewQuotaKey]reviewQuotaEntry
 	// sending is true while a report is on its way; next is when one is due
@@ -64,6 +67,16 @@ func reviewPairing(state localState) string {
 	return state.Hive + "\x00" + state.Credential
 }
 
+// confirmPairing notes that Hive answered the review switch for the device in
+// state, unless the Bee has paired anew since.
+func (w *reviewWorker) confirmPairing(state localState) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if reviewPairing(w.state) == reviewPairing(state) {
+		w.reporting.confirmed = reviewPairing(state)
+	}
+}
+
 // observeQuota records usage windows of an executor's account as seen at at.
 // whole says they are all the account has, so older ones not among them go.
 func (w *reviewWorker) observeQuota(executor string, windows []beewire.QuotaWindow, at time.Time, whole bool) {
@@ -72,6 +85,9 @@ func (w *reviewWorker) observeQuota(executor string, windows []beewire.QuotaWind
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if at.Before(w.reporting.since) {
+		return
+	}
 	if w.reporting.quota == nil {
 		w.reporting.quota = map[string]map[reviewQuotaKey]reviewQuotaEntry{}
 	}
@@ -185,8 +201,10 @@ func (w *reviewWorker) observeSupplyQuota(source *claudeSource, snapshot beewire
 }
 
 // agyUsageWindows are the Gemini usage windows in an `agy usage` answer. A
-// bucket without a known length, a share left or a coming reset is left out;
-// of two for the same window, the fuller counts.
+// bucket without a known length or share left says nothing and is left out, so
+// what was seen of it before stands. One without a coming reset is kept: it
+// replaces what was seen before and is itself not reported. Of two for the
+// same window, one still to reset counts first, then the fuller.
 func agyUsageWindows(answer agyUsageAnswer, now time.Time) []beewire.QuotaWindow {
 	if answer.Command == nil {
 		return nil
@@ -219,7 +237,10 @@ func agyUsageWindows(answer agyUsageAnswer, now time.Time) []beewire.QuotaWindow
 				continue
 			}
 			reset, err := time.Parse(time.RFC3339, bucket.ResetTime)
-			if err != nil || !reset.After(now) || len(scope) > 64 {
+			if err != nil || !reset.After(now) {
+				reset = time.Time{}
+			}
+			if len(scope) > 64 {
 				continue
 			}
 			used := usedPercent(1 - *bucket.RemainingFraction)
@@ -229,7 +250,14 @@ func agyUsageWindows(answer agyUsageAnswer, now time.Time) []beewire.QuotaWindow
 			})
 			if same < 0 {
 				out = append(out, window)
-			} else if used > *out[same].UsedPercent {
+				continue
+			}
+			current := out[same]
+			if current.ResetAt.IsZero() != reset.IsZero() {
+				if current.ResetAt.IsZero() {
+					out[same] = window
+				}
+			} else if used > *current.UsedPercent {
 				out[same] = window
 			}
 		}

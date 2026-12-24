@@ -150,7 +150,7 @@ func (w *reviewWorker) start(ctx context.Context, state localState) {
 	if reviewPairing(w.state) != reviewPairing(state) {
 		// A new pairing hears nothing seen for the old one: ask it for its
 		// switch, and check agy again, before reporting to it.
-		w.reporting = reviewStatusState{sending: w.reporting.sending}
+		w.reporting = reviewStatusState{since: time.Now(), sending: w.reporting.sending}
 		w.switchChecked, w.agyChecked = time.Time{}, time.Time{}
 	}
 	w.state = state
@@ -398,11 +398,13 @@ func (w *reviewWorker) switchOn(ctx context.Context) bool {
 	var current beewire.AgentReviewSwitch
 	device := w.device()
 	err := callState(ctx, w.client, device, "/api/bee/agent-review", http.MethodGet, nil, &current)
+	if err == nil {
+		w.confirmPairing(device)
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err == nil {
 		w.enabled = current.Enabled
-		w.reporting.confirmed = reviewPairing(device)
 	}
 	w.switchChecked = time.Now()
 	return w.enabled

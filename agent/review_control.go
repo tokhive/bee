@@ -247,6 +247,7 @@ func (c *controlServer) review(w http.ResponseWriter, r *http.Request) {
 	} else {
 		review.Enabled = &current.Enabled
 		if worker != nil {
+			worker.confirmPairing(state)
 			worker.heard(current.Enabled)
 		}
 	}
@@ -278,6 +279,7 @@ func (c *controlServer) setReview(w http.ResponseWriter, r *http.Request) {
 	}
 	review := controlReview{Executors: []controlReviewExecutor{}, Running: []controlReviewTask{}, Concurrency: beewire.AgentReviewConcurrency}
 	if worker := c.reviewWorker(); worker != nil {
+		worker.confirmPairing(state)
 		worker.setEnabled(result.Enabled)
 		review = worker.snapshot()
 	}

@@ -138,7 +138,7 @@ func TestReviewStatusDoesNotBlockTheCaller(t *testing.T) {
 	defer hive.Close()
 	cleanAgyEnvironment(t)
 	w := &reviewWorker{state: localState{Hive: hive.URL, Credential: "bee_test"}, client: httpClient(), claude: "/opt/claude-is-never-run", enabled: true}
-	w.reporting.confirmed = reviewPairing(w.state)
+	w.confirmPairing(w.state, true)
 	done := make(chan struct{})
 	go func() {
 		w.reportStatus(context.Background())
@@ -181,7 +181,7 @@ func TestReviewStatusStartsOverForANewPairing(t *testing.T) {
 		t.Fatal("took an observation from before the pairing")
 	}
 	// Nor does a late answer for the old pairing confirm the new one.
-	w.confirmPairing(localState{Hive: first.URL, Credential: "bee_test"})
+	w.confirmPairing(localState{Hive: first.URL, Credential: "bee_test"}, true)
 	if w.reporting.confirmed != "" {
 		t.Fatal("the old pairing confirmed the new one")
 	}
@@ -191,6 +191,19 @@ func TestReviewStatusStartsOverForANewPairing(t *testing.T) {
 	w.reportAndWait()
 	if second.count() != 0 {
 		t.Fatal("reported to a new pairing with reviews off")
+	}
+	// Nor on a late "on" from the old pairing's Hive.
+	w.confirmPairing(localState{Hive: first.URL, Credential: "bee_test"}, true)
+	w.heard(true)
+	w.reportAndWait()
+	if second.count() != 0 {
+		t.Fatal("the old pairing's answer had reports sent to the new one")
+	}
+	// Its own "on" starts them.
+	w.confirmPairing(w.device(), true)
+	w.reportAndWait()
+	if second.count() != 1 {
+		t.Fatal("not reported once the new pairing was on")
 	}
 
 	// Reconnecting with the same pairing keeps what was seen.

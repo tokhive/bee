@@ -48,8 +48,10 @@ type reviewQuotaEntry struct {
 // guards it.
 type reviewStatusState struct {
 	// confirmed is the pairing (reviewPairing) Hive last answered the review
-	// switch for. Nothing is reported to any other.
+	// switch for, and on what it answered. Nothing is reported to any other
+	// pairing, nor on the word of another's Hive.
 	confirmed string
+	on        bool
 	// since is when the pairing began: what was seen before it is not for its
 	// Hive, though the Claude supply may still hold it.
 	since time.Time
@@ -67,13 +69,13 @@ func reviewPairing(state localState) string {
 	return state.Hive + "\x00" + state.Credential
 }
 
-// confirmPairing notes that Hive answered the review switch for the device in
-// state, unless the Bee has paired anew since.
-func (w *reviewWorker) confirmPairing(state localState) {
+// confirmPairing notes what Hive answered for the review switch of the device
+// in state, unless the Bee has paired anew since.
+func (w *reviewWorker) confirmPairing(state localState, enabled bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if reviewPairing(w.state) == reviewPairing(state) {
-		w.reporting.confirmed = reviewPairing(state)
+		w.reporting.confirmed, w.reporting.on = reviewPairing(state), enabled
 	}
 }
 
@@ -340,7 +342,7 @@ func (w *reviewWorker) reportStatus(ctx context.Context) {
 	defer w.mu.Unlock()
 	state, s := w.state, &w.reporting
 	changed := s.sent != "" && s.sent != content
-	if !w.enabled || s.sending || s.confirmed != reviewPairing(state) || now.Before(s.next) && !changed {
+	if !w.enabled || !s.on || s.sending || s.confirmed != reviewPairing(state) || now.Before(s.next) && !changed {
 		return
 	}
 	s.sending = true

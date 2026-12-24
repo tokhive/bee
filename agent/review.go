@@ -399,7 +399,7 @@ func (w *reviewWorker) switchOn(ctx context.Context) bool {
 	device := w.device()
 	err := callState(ctx, w.client, device, "/api/bee/agent-review", http.MethodGet, nil, &current)
 	if err == nil {
-		w.confirmPairing(device)
+		w.confirmPairing(device, current.Enabled)
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()

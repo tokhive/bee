@@ -191,7 +191,13 @@ func addEgressSource(ctx context.Context, path, platform string, source any) err
 
 // removeEgressSource drops a platform's account source and its upstream.
 func removeEgressSource(ctx context.Context, path, platform string) error {
-	return editEgress(ctx, path, func(fields map[string]json.RawMessage, targets []string) []string {
+	return removeEgressSourceChecked(path, platform, func() error { _, err := readEgressKeysLater(path); return err })
+}
+
+// removeEgressSourceChecked is removeEgressSource with check deciding, right
+// before the edit, whether the configuration there now may be rewritten.
+func removeEgressSourceChecked(path, platform string, check func() error) error {
+	return editEgressChecked(path, check, func(fields map[string]json.RawMessage, targets []string) []string {
 		switch platform {
 		case "openai":
 			delete(fields, "codex")

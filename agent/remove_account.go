@@ -265,30 +265,36 @@ func (r accountRemoval) sameAs(other accountRemoval) bool {
 		})
 }
 
-// errReleaseUnknown is a release Hive did not answer, and that asking it
-// again did not settle.
+// errReleaseUnknown is a release Hive did not clearly answer, and that
+// asking for it again did not settle.
 var errReleaseUnknown = errors.New("whether Hive released the account is unknown")
 
 // release has Hive forget the account. Without a clear answer, such as a
-// connection lost after Hive acted, it asks what Hive holds now: a Bee that
-// went on supplying a released account would register it again.
+// connection lost after Hive acted, it asks again: Hive takes one removal of
+// an account at a time, and removing one it no longer holds succeeds. Failing
+// that too, an account Hive no longer holds was released, but one it still
+// holds may yet be, and a Bee supplying it then would register it again.
 func (r accountRemoval) release(ctx context.Context) error {
+	unclear := func(err error) bool {
+		if err == nil || errors.Is(err, errAccountRemovalUnsupported) {
+			return false
+		}
+		failure, ok := errors.AsType[*apiFailure](err)
+		return !ok || failure.Status >= http.StatusInternalServerError
+	}
 	err := removePlatformAccount(ctx, httpClient(), r.state, r.platform)
-	if err == nil || errors.Is(err, errAccountRemovalUnsupported) {
+	if unclear(err) {
+		err = removePlatformAccount(ctx, httpClient(), r.state, r.platform)
+	}
+	if !unclear(err) {
 		return err
 	}
-	if failure, ok := errors.AsType[*apiFailure](err); ok && failure.Status < http.StatusInternalServerError {
-		return err
-	}
-	now := accountRemoval{}
+	var now accountRemoval
 	var asked error
-	if now.account, asked = readPlatformAccount(ctx, r.state, r.platform); asked != nil {
-		return fmt.Errorf("%w: %w", errReleaseUnknown, err)
-	}
-	if !now.held() {
+	if now.account, asked = readPlatformAccount(ctx, r.state, r.platform); asked == nil && !now.held() {
 		return nil
 	}
-	return err
+	return fmt.Errorf("%w: %w", errReleaseUnknown, err)
 }
 
 // suppliedSince reports whether the egress file supplies the platform now
@@ -305,9 +311,20 @@ func (r accountRemoval) suppliedSince(ctx context.Context) (bool, error) {
 	return source != "", err
 }
 
-// stopSupply removes the platform from the egress file.
+// errSourceReplaced is a platform's entry in the egress file that is no
+// longer the one whose removal was confirmed.
+var errSourceReplaced = errors.New("the supply file's entry was replaced meanwhile, so it was kept")
+
+// stopSupply removes the platform from the egress file, unless its entry is
+// no longer the one r describes: another menu can replace it at any time.
 func (r accountRemoval) stopSupply(ctx context.Context) error {
-	return removeEgressSource(ctx, r.egressPath, r.platform)
+	return removeEgressSourceChecked(r.egressPath, r.platform, func() error {
+		source, err := egressSource(ctx, r.egressPath, r.platform)
+		if err == nil && source != "" && source != r.source {
+			err = errSourceReplaced
+		}
+		return err
+	})
 }
 
 // forgetRecords drops the platform from the desktop app's list.

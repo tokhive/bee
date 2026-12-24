@@ -152,7 +152,7 @@ func TestMenuRemoveAccountIsOnBothPages(t *testing.T) {
 
 // Hive refusing leaves this machine as it is, and the service runs again.
 func TestMenuRemoveAccountHiveRefuses(t *testing.T) {
-	for status, want := range map[int]string{500: "本机没有做任何更改", 405: "还不支持释放账号"} {
+	for status, want := range map[int]string{409: "本机没有做任何更改", 405: "还不支持释放账号"} {
 		m, out, _ := menuRemovalFixture(t, confirmedAccount, status, "1\n")
 		calls := runAsService(t, m, nil)
 		err := m.removeAccount("google")
@@ -395,17 +395,19 @@ func TestAccountRemovalSameAs(t *testing.T) {
 // account Hive did release, so a lost answer is looked into first.
 func TestMenuRemoveAccountWhenTheReplyIsLost(t *testing.T) {
 	for name, test := range map[string]struct {
+		lost          int32
 		commits, down bool
 		want          string
 		calls         []string
 	}{
-		"released":     {commits: true, calls: []string{"stop", "start"}},
-		"not released": {want: "本机没有做任何更改", calls: []string{"stop", "start"}},
-		"unknown":      {commits: true, down: true, want: "无法确定", calls: []string{"stop"}},
+		"once":                    {lost: 1, calls: []string{"stop", "start"}},
+		"twice, released":         {lost: 2, commits: true, calls: []string{"stop", "start"}},
+		"twice, held as yet":      {lost: 2, want: "无法确定", calls: []string{"stop"}},
+		"and nothing is answered": {lost: 2, down: true, want: "无法确定", calls: []string{"stop"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, out, _ := menuRemovalFixture(t, confirmedAccount, 200, "1\n")
-			loseRemovalReply(t, m.configPath, test.commits, test.down)
+			loseRemovalReply(t, m.configPath, test.lost, test.commits, test.down)
 			calls := runAsService(t, m, nil)
 			err := m.removeAccount("google")
 			if (err == nil) != (test.want == "") || err != nil && !strings.Contains(err.Error(), test.want) {
@@ -414,7 +416,7 @@ func TestMenuRemoveAccountWhenTheReplyIsLost(t *testing.T) {
 			if suppliesGoogle(t, m) != (test.want != "") || !slices.Equal(*calls, test.calls) {
 				t.Errorf("supplied = %v, calls = %v", suppliesGoogle(t, m), *calls)
 			}
-			if stays := strings.Contains(out.String(), "后台服务保持停止"); stays != test.down {
+			if stays := strings.Contains(out.String(), "后台服务保持停止"); stays != (test.want != "") {
 				t.Errorf("says the service stays stopped = %v; %s", stays, out)
 			}
 		})
@@ -497,5 +499,21 @@ func TestMenuRemoveAccountNeedsAChosenSupplyFile(t *testing.T) {
 		if !chosen && (err != nil || deletes() != 1) {
 			t.Errorf("default path: err = %v, removals = %d; %s", err, deletes(), out)
 		}
+	}
+}
+
+func TestMenuKeepsTheServiceStoppedWhenTheSourceWasReplacedWhileReleasing(t *testing.T) {
+	m, out, _ := menuRemovalFixture(t, confirmedAccount, 200, "1\n")
+	whileReleasing(t, m.configPath, func() {
+		if err := addEgressSource(m.ctx, m.egressPath, "google", &antigravitySetting{}); err != nil {
+			t.Error(err)
+		}
+	})
+	calls := runAsService(t, m, nil)
+	if err := m.removeAccount("google"); !errors.Is(err, errStayStopped) || !errors.Is(err, errSourceReplaced) {
+		t.Errorf("err = %v; %s", err, out)
+	}
+	if !suppliesGoogle(t, m) || !slices.Equal(*calls, []string{"stop"}) {
+		t.Errorf("supplied = %v, calls = %v", suppliesGoogle(t, m), *calls)
 	}
 }

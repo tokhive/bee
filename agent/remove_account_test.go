@@ -163,7 +163,7 @@ func TestRemoveAccountCommandKeepsEgressWhenHiveRefuses(t *testing.T) {
 	if _, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes"); err == nil {
 		t.Fatal("removal Hive refused succeeded")
 	}
-	if fields, _ := removedEgress(t, configPath); deletes.Load() != 1 || fields["antigravity"] == nil {
+	if fields, _ := removedEgress(t, configPath); deletes.Load() != 2 || fields["antigravity"] == nil {
 		t.Fatalf("antigravity removed from egress.json although Hive refused")
 	}
 }
@@ -425,15 +425,18 @@ func TestRemoveAccountCommandChangesNothingWhenTheSupplyChangedWhileAsking(t *te
 }
 
 // loseRemovalReply has Hive drop the connection instead of answering the
-// removal. It forgets the account first if commits, and answers nothing from
-// then on if down.
-func loseRemovalReply(t *testing.T, configPath string, commits, down bool) (deletes *atomic.Int32) {
+// first removals, lost of them. It forgets the account at the first if
+// commits, and answers nothing from then on if down.
+func loseRemovalReply(t *testing.T, configPath string, lost int32, commits, down bool) (deletes *atomic.Int32) {
 	t.Helper()
 	deletes = &atomic.Int32{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "DELETE" {
-			deletes.Add(1)
-			panic(http.ErrAbortHandler)
+			if deletes.Add(1) <= lost || down {
+				panic(http.ErrAbortHandler)
+			}
+			w.Write([]byte(`{}`))
+			return
 		}
 		if deletes.Load() > 0 && down {
 			panic(http.ErrAbortHandler)
@@ -457,26 +460,29 @@ func loseRemovalReply(t *testing.T, configPath string, commits, down bool) (dele
 	return deletes
 }
 
-// Hive may have forgotten the account although its answer was lost: the
-// command asks what it holds now, and goes by that.
+// Hive may have forgotten the account although its answer was lost, or do so
+// yet: removing again settles it, as Hive takes one removal at a time. That
+// Hive still holds the account proves nothing while both are unanswered.
 func TestRemoveAccountCommandWhenTheReplyIsLost(t *testing.T) {
 	for name, test := range map[string]struct {
+		lost          int32
 		commits, down bool
 		want          string
 	}{
-		"released":     {commits: true},
-		"not released": {want: "nothing was changed"},
-		"unknown":      {commits: true, down: true, want: "whether Hive released the account is unknown"},
+		"once":                    {lost: 1},
+		"twice, released":         {lost: 2, commits: true},
+		"twice, held as yet":      {lost: 2, want: "whether Hive released the account is unknown"},
+		"and nothing is answered": {lost: 2, down: true, want: "whether Hive released the account is unknown"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			configPath, _ := removeAccountFixture(t, confirmedAccount, 200)
-			deletes := loseRemovalReply(t, configPath, test.commits, test.down)
+			deletes := loseRemovalReply(t, configPath, test.lost, test.commits, test.down)
 			out, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes")
 			if (err == nil) != (test.want == "") || err != nil && !strings.Contains(err.Error(), test.want) {
 				t.Errorf("err = %v\n%s", err, out)
 			}
 			fields, _ := removedEgress(t, configPath)
-			if deletes.Load() != 1 || (fields["antigravity"] == nil) != (test.want == "") {
+			if deletes.Load() != 2 || (fields["antigravity"] == nil) != (test.want == "") {
 				t.Errorf("removals = %d, antigravity = %s", deletes.Load(), fields["antigravity"])
 			}
 		})
@@ -529,5 +535,23 @@ func TestRemoveAccountCommandReportsASupplyAddedWhileReleasing(t *testing.T) {
 	}
 	if fields, _ := removedEgress(t, configPath); fields["antigravity"] == nil {
 		t.Error("the new entry was removed")
+	}
+}
+
+// The entry can also be replaced while Hive releases the account. The new
+// one was not confirmed, so it stays, and Bee must not start with it.
+func TestRemoveAccountCommandKeepsASourceReplacedWhileReleasing(t *testing.T) {
+	configPath, _ := removeAccountFixture(t, confirmedAccount, 200)
+	whileReleasing(t, configPath, func() {
+		if err := addEgressSource(context.Background(), defaultEgressPath(configPath), "google", &antigravitySetting{}); err != nil {
+			t.Error(err)
+		}
+	})
+	out, err := removeAccount(t, "--config", configPath, "--platform", "google", "--yes")
+	if !errors.Is(err, errSourceReplaced) {
+		t.Errorf("err = %v\n%s", err, out)
+	}
+	if fields, _ := removedEgress(t, configPath); fields["antigravity"] == nil {
+		t.Error("the replacement was removed")
 	}
 }

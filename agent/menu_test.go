@@ -258,3 +258,38 @@ func TestMenuLanguageIsRememberedOrTakenFromLocale(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// A connection Hive closes and a request that times out carry io.EOF and
+// context.DeadlineExceeded, which must not pass for the end of the menu's
+// own input or time: the failure is shown and the menu goes on.
+func TestMenuShowsNetworkFailuresInsteadOfLeaving(t *testing.T) {
+	for name, cause := range map[string]error{"closed": io.EOF, "timed out": context.DeadlineExceeded} {
+		t.Run(name, func(t *testing.T) {
+			m, out := menuFixture(t, "1\n2\n0\n")
+			next := false
+			err := m.loop("", []menuAction{
+				{"Ask Hive", "查询 Hive", func() error {
+					return &connectionRequestFailure{cause: cause, origin: "https://hive.example", path: "/api/bee"}
+				}},
+				{"Next", "下一项", func() error { next = true; return nil }},
+			})
+			if err != nil || !next || !strings.Contains(out.String(), "本次操作未完成") {
+				t.Errorf("err = %v, menu went on = %v; %s", err, next, out)
+			}
+		})
+	}
+}
+
+// Ctrl+D leaves the menu, also when an action's own question ends that way.
+func TestMenuLeavesWhenAnActionsInputEnds(t *testing.T) {
+	m, out := menuFixture(t, "1\n2\n0\n")
+	ended := make(chan string)
+	close(ended)
+	err := m.loop("", []menuAction{
+		{"Sign in", "登录", func() error { _, err := nextLine(m.ctx, ended); return fmt.Errorf("sign in: %w", err) }},
+		{"Next", "下一项", func() error { t.Error("the menu went on"); return nil }},
+	})
+	if !errors.Is(err, errInputEnded) {
+		t.Errorf("err = %v; %s", err, out)
+	}
+}

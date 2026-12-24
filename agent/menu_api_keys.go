@@ -426,7 +426,7 @@ func (m *managementMenu) secret(prompt string) (string, error) {
 		fmt.Fprint(m.out, prompt)
 		value, err := readHidden(m.ctx, m.terminalIn)
 		fmt.Fprintln(m.out)
-		return value, err
+		return value, inputError(err)
 	}
 	return m.line(prompt)
 }

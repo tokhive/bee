@@ -347,7 +347,7 @@ func nextLine(ctx context.Context, lines <-chan string) (string, error) {
 	select {
 	case line, open := <-lines:
 		if !open {
-			return "", io.EOF
+			return "", errInputEnded
 		}
 		return line, nil
 	case <-ctx.Done():

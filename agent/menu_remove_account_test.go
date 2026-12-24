@@ -521,3 +521,17 @@ func TestMenuKeepsTheServiceStoppedWhenTheSourceWasReplacedWhileReleasing(t *tes
 		t.Errorf("supplied = %v, calls = %v", suppliesGoogle(t, m), *calls)
 	}
 }
+
+// What to do about an unknown release is shown in the menu itself, which
+// used to take the connection Hive closed for the end of its input.
+func TestMenuShowsHowToSettleAnUnknownRelease(t *testing.T) {
+	m, out, _ := menuRemovalFixture(t, confirmedAccount, 200, "10\n1\n0\n")
+	loseRemovalReply(t, m.configPath, 2, false, true, 0)
+	calls := runAsService(t, m, nil)
+	if err := m.platformMenu("google"); err != nil {
+		t.Errorf("err = %v", err)
+	}
+	if !strings.Contains(out.String(), "无法确定账号是否已释放") || !strings.Contains(out.String(), "后台服务保持停止") || !slices.Equal(*calls, []string{"stop"}) {
+		t.Errorf("calls = %v; %s", *calls, out)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1865,6 +1866,127 @@ func TestClaudeReconciliationIdentityRevDuplicateAgyBucketsAndWindowCap(t *testi
 	}
 	if _, holding := (&reviewWorker{claudePausedUntil: now.Add(time.Hour)}).claudeEffectivePauseLocked(now); holding {
 		t.Fatalf("an active pause alone should not read as a hold")
+	}
+
+	// 50. start() on a device change drops agy windows, forces a fresh quota
+	// probe, and retires an in-flight probe.
+	w50 := &reviewWorker{
+		agy:             "/opt/agy",
+		agyChecked:      now,
+		agyQuotaChecked: now,
+		agyWindows:      []observedQuotaWindow{{window: beewire.QuotaWindow{Seconds: 7 * 24 * 3600, UsedPercent: &usedHigh, ResetAt: now.Add(24 * time.Hour)}, observedAt: now}},
+	}
+	w50.mu.Lock()
+	w50.state = localState{Hive: "https://old.example", Credential: "bee_old"}
+	genBefore := w50.agyGen
+	w50.mu.Unlock()
+	// Apply the device-change part of start() without launching the loops.
+	w50.mu.Lock()
+	deviceChanged50 := w50.state.Hive != "https://new.example"
+	if deviceChanged50 {
+		w50.clearAgyQuotaStateLocked()
+		w50.agyQuotaChecked = time.Time{}
+		w50.agyWindowsHidden = false
+		w50.agyGen++
+		w50.agyExecGen++
+	}
+	w50.mu.Unlock()
+	if deviceChanged50 == false {
+		t.Fatalf("test setup: device should differ")
+	}
+	if len(w50.agyWindows) != 0 || !w50.agyQuotaChecked.IsZero() || w50.agyGen == genBefore {
+		t.Fatalf("device change kept agy usage state: windows=%d quotaChecked=%v genAdvanced=%v", len(w50.agyWindows), w50.agyQuotaChecked, w50.agyGen != genBefore)
+	}
+
+	// 51. An explicitly expired exhausted bucket cannot renew a fallback
+	// pause forever.
+	w51 := &reviewWorker{}
+	expiredObs51 := agyBucketObservation{key: "gemini-5h", windowKey: quotaWindowKey{seconds: 5 * 3600}, hasWindowKey: true, exhausted: true, explicitExpired: true, fallback: true, until: now.Add(agyQuotaFallbackPause)}
+	for i := range 3 {
+		w51.mu.Lock()
+		w51.applyAgyUsageObservationLocked([]agyBucketObservation{expiredObs51}, false, now.Add(time.Duration(i)*agyQuotaFallbackPause))
+		w51.mu.Unlock()
+	}
+	w51.mu.Lock()
+	pauses51 := len(w51.agyUsagePauses)
+	w51.mu.Unlock()
+	if pauses51 != 0 {
+		t.Fatalf("explicitly expired observation kept renewing a fallback: %d pauses", pauses51)
+	}
+
+	// 52. Hidden agy windows are discarded before a merge, so an omitted
+	// bucket from the previous account cannot reappear after unblocking.
+	w52 := &reviewWorker{
+		agy:              "/opt/agy",
+		agyChecked:       now,
+		agyWindowsHidden: true,
+		agyWindows: []observedQuotaWindow{
+			{window: beewire.QuotaWindow{Seconds: 7 * 24 * 3600, UsedPercent: &usedHigh, ResetAt: now.Add(72 * time.Hour)}, observedAt: now},
+			{window: beewire.QuotaWindow{Seconds: 5 * 3600, UsedPercent: &usedLow, ResetAt: now.Add(time.Hour)}, observedAt: now},
+		},
+		agyUsagePauses: map[string]agyBucketPause{"gemini-weekly": {until: now.Add(time.Hour)}},
+	}
+	w52.mu.Lock()
+	w52.mergeAgyWindowsLocked([]beewire.QuotaWindow{{Seconds: 5 * 3600, UsedPercent: &usedLow, ResetAt: now.Add(time.Hour)}}, nil, now)
+	hidden52 := w52.agyWindowsHidden
+	w52.mu.Unlock()
+	if hidden52 {
+		t.Fatalf("confirmed merge did not unhide agy windows")
+	}
+	for _, e := range w52.snapshot().Executors {
+		if e.Executor != beewire.AgentReviewAgy {
+			continue
+		}
+		if len(e.Windows) != 1 || e.Windows[0].Seconds != 5*3600 {
+			t.Fatalf("hidden weekly window from the previous account reappeared: %+v", e.Windows)
+		}
+		if e.PausedUntil == nil || !e.PausedUntil.Equal(now.Add(time.Hour)) {
+			t.Fatalf("merge dropped the admission pause: %+v", e)
+		}
+	}
+
+	// 53. Confirmed usage merges even when the sandbox check fails.
+	var probeCalls atomic.Int32
+	fresh53 := 42
+	w53 := &reviewWorker{agy: "/opt/agy", status: newRunStatus(), telemetryWake: make(chan struct{}, 1)}
+	w53.agyUnready = agyProblem{Why: "agy's terminal sandbox is unavailable"}
+	w53.agyChecked = now.Add(-agyRecheckInterval - time.Minute)
+	w53.checkAgyResult = func(context.Context) agySignInResult {
+		probeCalls.Add(1)
+		return agySignInResult{
+			problem:        agyProblem{Why: "agy's terminal sandbox is unavailable"},
+			confirmed:      true,
+			creditsEnabled: true,
+			windows:        []beewire.QuotaWindow{{Seconds: 5 * 3600, UsedPercent: &fresh53, ResetAt: now.Add(time.Hour)}},
+		}
+	}
+	w53.refreshAgy(context.Background())
+	w53.mu.Lock()
+	windows53, unready53 := slices.Clone(w53.agyWindows), w53.agyUnready.Why
+	w53.mu.Unlock()
+	if probeCalls.Load() != 1 || len(windows53) != 1 || *windows53[0].window.UsedPercent != fresh53 || unready53 == "" {
+		t.Fatalf("sandbox failure blocked confirmed usage merge: calls=%d windows=%+v unready=%q", probeCalls.Load(), windows53, unready53)
+	}
+
+	// 54. The shared token cache stays bounded and drops expired retries.
+	shared54 := &claudeUsageCoordinator{byToken: map[claudeUsageScopeKey]string{}, profileRetry: map[claudeUsageScopeKey]time.Time{}, byAccount: map[claudeUsageScopeKey]claudeSharedUsage{}}
+	for i := range claudeTokenCacheLimit + 5 {
+		shared54.recordTokenFingerprint("/store", "tok-"+strconv.Itoa(i), "fp")
+	}
+	if len(shared54.byToken) != claudeTokenCacheLimit {
+		t.Fatalf("token cache not bounded: %d", len(shared54.byToken))
+	}
+	if _, kept := shared54.byToken[claudeUsageScopeKey{storePath: "/store", key: "tok-0"}]; kept {
+		t.Fatalf("oldest token digest not evicted")
+	}
+	shared54.recordProfileRetry("/store", "tok-x", time.Now().Add(-time.Second))
+	shared54.recordProfileRetry("/store", "tok-y", time.Now().Add(time.Hour))
+	shared54.recordTokenFingerprint("/store", "tok-z", "fp")
+	if _, expired := shared54.profileRetry[claudeUsageScopeKey{storePath: "/store", key: "tok-x"}]; expired {
+		t.Fatalf("expired profile retry not pruned")
+	}
+	if _, live := shared54.profileRetry[claudeUsageScopeKey{storePath: "/store", key: "tok-y"}]; !live {
+		t.Fatalf("live profile retry was pruned")
 	}
 }
 

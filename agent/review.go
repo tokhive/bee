@@ -154,7 +154,9 @@ type reviewWorker struct {
 	claudeQuotaRetryAt time.Time
 	claudeCooldown     cooldownStore
 	// checkAgy and fetchClaudeQuota are replaced by tests.
-	checkAgy         func(context.Context) agyProblem
+	checkAgy func(context.Context) agyProblem
+	// checkAgyResult replaces the full agyCheck result for tests.
+	checkAgyResult   func(context.Context) agySignInResult
 	fetchClaudeQuota func(context.Context) ([]beewire.QuotaWindow, time.Time, bool)
 	// statusTarget, statusReportedAt, statusDigest, statusNextAttempt,
 	// statusFailures and telemetryCancel track periodic
@@ -218,6 +220,13 @@ func (w *reviewWorker) start(ctx context.Context, state localState) {
 		w.claudeWindowsHidden = true
 		w.claudeIdentityChecked = time.Time{}
 		w.claudeCredRetryAt = time.Time{}
+		// agy usage belongs to the Hive pairing too: drop its windows, force a
+		// fresh quota probe, and retire any probe still in flight.
+		w.clearAgyQuotaStateLocked()
+		w.agyQuotaChecked = time.Time{}
+		w.agyWindowsHidden = false
+		w.agyGen++
+		w.agyExecGen++
 	}
 	w.state = state
 	if newLoop {
@@ -934,6 +943,13 @@ func (w *reviewWorker) applyAgyUsageObservationLocked(buckets []agyBucketObserva
 	} else {
 		observed := make(map[string]bool, len(buckets))
 		for _, b := range buckets {
+			if b.explicitExpired {
+				// The bucket reports a past reset time, so the reading is
+				// stale. Do not let it confirm or renew a pause here; the
+				// renewal logic below bounds a fallback for an unobserved
+				// bucket to one more interval.
+				continue
+			}
 			observed[b.key] = true
 			if b.exhausted {
 				if w.agyUsagePauses == nil {

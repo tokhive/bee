@@ -112,9 +112,14 @@ func (w *reviewWorker) hideAgyWindowsLocked() bool {
 // observation timestamps while invalidating cached windows for buckets that
 // were observed in this response without a usable future reset_time.
 func (w *reviewWorker) mergeAgyWindowsLocked(incoming []beewire.QuotaWindow, observedBuckets []agyBucketObservation, observedAt time.Time) {
-	// A confirmed observation replaces whatever an earlier account or
-	// configuration left behind, so the windows are visible again.
-	w.agyWindowsHidden = false
+	// A successful usage probe confirms sign-in, not that the account is the
+	// same one whose windows were hidden while probes were blocked. Drop the
+	// hidden windows first so an omitted bucket from the previous account
+	// cannot reappear; admission pauses are kept separately.
+	if w.agyWindowsHidden {
+		w.agyWindows = nil
+		w.agyWindowsHidden = false
+	}
 	merged := make(map[quotaWindowKey]observedQuotaWindow, len(w.agyWindows)+len(incoming))
 	for _, existing := range w.agyWindows {
 		if windowExpired(existing.window, observedAt) {
@@ -196,6 +201,30 @@ type claudeUsageCoordinator struct {
 	profileRetry map[claudeUsageScopeKey]time.Time
 	byAccount    map[claudeUsageScopeKey]claudeSharedUsage
 	accountLocks map[claudeUsageScopeKey]chan struct{}
+	// tokenOrder is the insertion order of byToken keys, oldest first, so
+	// the cache can be bounded when token refreshes add new digests.
+	tokenOrder []claudeUsageScopeKey
+}
+
+// claudeTokenCacheLimit bounds resolved token digests kept in memory. A token
+// refresh adds a digest per account; this is far more than active credentials
+// need while keeping the map from growing with every past rotation.
+const claudeTokenCacheLimit = 64
+
+// pruneLocked drops the oldest token digests beyond claudeTokenCacheLimit and
+// profile retry entries that have already expired. The caller holds c.mu.
+func (c *claudeUsageCoordinator) pruneLocked(now time.Time) {
+	for len(c.tokenOrder) > claudeTokenCacheLimit {
+		oldest := c.tokenOrder[0]
+		c.tokenOrder = c.tokenOrder[1:]
+		delete(c.byToken, oldest)
+		delete(c.profileRetry, oldest)
+	}
+	for k, until := range c.profileRetry {
+		if !until.After(now) {
+			delete(c.profileRetry, k)
+		}
+	}
 }
 
 type claudeUsageScopeKey struct {
@@ -245,8 +274,12 @@ func (c *claudeUsageCoordinator) recordTokenFingerprint(storePath, tokenDigest, 
 	}
 	k := claudeUsageScopeKey{storePath: storePath, key: tokenDigest}
 	c.mu.Lock()
+	if _, exists := c.byToken[k]; !exists {
+		c.tokenOrder = append(c.tokenOrder, k)
+	}
 	c.byToken[k] = fingerprint
 	delete(c.profileRetry, k)
+	c.pruneLocked(time.Now())
 	c.mu.Unlock()
 }
 
@@ -275,6 +308,7 @@ func (c *claudeUsageCoordinator) recordProfileRetry(storePath, tokenDigest strin
 	}
 	k := claudeUsageScopeKey{storePath: storePath, key: tokenDigest}
 	c.mu.Lock()
+	c.pruneLocked(time.Now())
 	if until.After(c.profileRetry[k]) {
 		c.profileRetry[k] = until
 	}

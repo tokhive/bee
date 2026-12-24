@@ -813,9 +813,12 @@ func (w *reviewWorker) refreshAgy(ctx context.Context) {
 		return
 	}
 	var res agySignInResult
-	if w.checkAgy != nil {
+	switch {
+	case w.checkAgyResult != nil:
+		res = w.checkAgyResult(ctx)
+	case w.checkAgy != nil:
 		res.problem = w.checkAgy(ctx)
-	} else {
+	default:
 		res = agyCheck(ctx, agy, w.proxy)
 	}
 	if ctx.Err() != nil {
@@ -830,17 +833,20 @@ func (w *reviewWorker) refreshAgy(ctx context.Context) {
 	w.agyUnready, w.agyChecked = res.problem, checkedAt
 	w.agyGen++
 	pauseChanged := false
-	if res.problem.Why == "" {
-		w.agyQuotaChecked = checkedAt
+	if res.confirmedAuthLoss {
+		w.agyExecGen++
+		pauseChanged = w.clearAgyQuotaStateLocked()
+	} else {
+		// Usage is confirmed by `agy usage` succeeding, which is independent
+		// of the sandbox check that follows: a sandbox failure must not keep
+		// Hive on stale windows until the next readiness retry.
 		if res.confirmed || len(res.windows) > 0 {
+			w.agyQuotaChecked = checkedAt
 			w.mergeAgyWindowsLocked(res.windows, res.buckets, checkedAt)
 		}
 		if res.confirmed {
 			pauseChanged = w.applyAgyUsageObservationLocked(res.buckets, res.creditsEnabled, checkedAt)
 		}
-	} else if res.confirmedAuthLoss {
-		w.agyExecGen++
-		pauseChanged = w.clearAgyQuotaStateLocked()
 	}
 	if res.problem.Why == "" && was.Why != "" {
 		delete(w.blockedNoted, beewire.AgentReviewAgy)

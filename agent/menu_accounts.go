@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 
@@ -244,13 +243,7 @@ func (m *managementMenu) removeAccount(p string) error {
 	}
 	defer unlock()
 	read := func() (accountRemoval, error) {
-		// Only a missing supply file supplies nothing; one that cannot be
-		// looked at may still name the account.
-		_, err := os.Lstat(m.egressPath)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return accountRemoval{}, err
-		}
-		return readAccountRemoval(m.ctx, state, m.configPath, m.egressPath, p, err == nil)
+		return readAccountRemoval(m.ctx, state, m.configPath, m.egressPath, p, true)
 	}
 	removal, err := read()
 	if err != nil {

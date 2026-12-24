@@ -62,13 +62,6 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 		return err
 	}
 	defer unlock()
-	// Checked before Hive forgets anything, so a typo changes nothing.
-	haveEgress := true
-	if _, err := os.Lstat(*egressPath); errors.Is(err, os.ErrNotExist) && !egressExplicit {
-		haveEgress = false
-	} else if err != nil {
-		return err
-	}
 	state, err := readState(*configPath)
 	if err != nil {
 		return err
@@ -79,7 +72,10 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 	if state.Hive, err = hiveOrigin(state.Hive); err != nil {
 		return err
 	}
-	removal, err := readAccountRemoval(ctx, state, *configPath, *egressPath, *platform, haveEgress)
+	read := func() (accountRemoval, error) {
+		return readAccountRemoval(ctx, state, *configPath, *egressPath, *platform, !egressExplicit)
+	}
+	removal, err := read()
 	if err != nil {
 		return err
 	}
@@ -150,6 +146,15 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 			fmt.Fprintln(out, "Nothing was changed.")
 			return nil
 		}
+		// The menu can change the egress file while this waits for the
+		// answer, as that takes no lock.
+		now, err := read()
+		if err != nil {
+			return err
+		}
+		if !now.sameAs(removal) {
+			return errors.New("the account or what supplies it here changed while waiting for the answer, so nothing was changed; run the command again to see how it stands now")
+		}
 	}
 	if held {
 		if err := removal.release(ctx); err != nil {
@@ -194,10 +199,16 @@ type accountRemoval struct {
 }
 
 // readAccountRemoval reads all of it, so that it can be described before
-// asking and a file Bee cannot read fails before Hive forgets anything.
-func readAccountRemoval(ctx context.Context, state localState, configPath, egressPath, platform string, haveEgress bool) (accountRemoval, error) {
+// asking and a file Bee cannot read fails before Hive forgets anything. A
+// missing egress file supplies nothing if mayBeMissing, else it is an error;
+// one that cannot be looked at always is, as it may still name the account.
+func readAccountRemoval(ctx context.Context, state localState, configPath, egressPath, platform string, mayBeMissing bool) (accountRemoval, error) {
 	r := accountRemoval{state: state, configPath: configPath, egressPath: egressPath, platform: platform}
-	var err error
+	_, err := os.Lstat(egressPath)
+	haveEgress := err == nil
+	if err != nil && !(mayBeMissing && errors.Is(err, os.ErrNotExist)) {
+		return r, err
+	}
 	if r.account, err = readPlatformAccount(ctx, state, platform); err != nil {
 		return r, err
 	}

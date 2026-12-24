@@ -394,3 +394,32 @@ func TestRemoveAccountCommandRemovingTheLastSource(t *testing.T) {
 		t.Errorf("output does not say nothing is left to supply:\n%s", out)
 	}
 }
+
+// The supply file can change while the command waits for the answer, since
+// Start supplying in the menu takes no lock. What was confirmed no longer
+// holds then: releasing the account beside a new entry would have Bee
+// register it again.
+func TestRemoveAccountCommandChangesNothingWhenTheSupplyChangedWhileAsking(t *testing.T) {
+	configPath, deletes := removeAccountFixture(t, confirmedAccount, 200)
+	path := defaultEgressPath(configPath)
+	if err := removeEgressSource(context.Background(), path, "google"); err != nil {
+		t.Fatal(err)
+	}
+	input := setupInput
+	t.Cleanup(func() { setupInput = input })
+	setupInput = &confirmReader{answer: strings.NewReader("y\n"), change: func() {
+		if err := addEgressSource(context.Background(), path, "google", &antigravitySetting{Capabilities: true}); err != nil {
+			t.Error(err)
+		}
+	}}
+	out, err := removeAccount(t, "--config", configPath, "--platform", "google")
+	if err == nil || !strings.Contains(err.Error(), "nothing was changed") {
+		t.Errorf("err = %v\n%s", err, out)
+	}
+	if deletes.Load() != 0 {
+		t.Errorf("Hive removals = %d", deletes.Load())
+	}
+	if fields, _ := removedEgress(t, configPath); fields["antigravity"] == nil {
+		t.Error("the new entry was removed")
+	}
+}

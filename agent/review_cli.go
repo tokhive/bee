@@ -78,6 +78,14 @@ func reviewCommand(ctx context.Context, args []string, out io.Writer) error {
 			result.Enabled, err = applied, ctrlErr
 		} else {
 			err = callState(ctx, httpClient(), state, "/api/bee/agent-review", http.MethodPut, beewire.AgentReviewSwitch{Enabled: enabled}, &result)
+			if err == nil && errors.Is(ctrlErr, legacyBee) {
+				// The Hive switch changed; make sure the older local worker
+				// follows it instead of probing and claiming until its next
+				// switch refresh.
+				if syncErr := syncLiveReviewSwitch(ctx, *configPath); syncErr != nil {
+					err = fmt.Errorf("Hive switched PR review tasks, but the running Bee has not confirmed the change: %w", syncErr)
+				}
+			}
 		}
 	}
 	if err != nil {
@@ -131,6 +139,33 @@ func reviewDeviceDigest(state localState) string {
 // immediately. reached is false only when no Bee is listening on the socket or
 // the running Bee is paired with a different device, so post-connect failures
 // are propagated instead of silently bypassing the running worker.
+// legacyBee reports that the running Bee predates expected_device_digest and
+// must be told about a Hive switch change through GET /v1/review.
+var legacyBee = errors.New("running Bee predates the guarded review switch")
+
+// syncLiveReviewSwitch asks an older running Bee to refresh its review switch
+// from Hive. Its GET handler applies the switch to the local worker.
+func syncLiveReviewSwitch(ctx context.Context, configPath string) error {
+	socket := controlSocketPath(configPath)
+	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	transport := &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dialControl(dctx, socket) }}
+	defer transport.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://bee/v1/review", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := (&http.Client{Transport: transport}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("local Bee returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
 func setLiveReviewSwitch(ctx context.Context, configPath string, state localState, enabled bool) (applied, reached bool, err error) {
 	if configPath == "" {
 		return false, false, nil
@@ -184,9 +219,14 @@ func setLiveReviewSwitch(ctx context.Context, configPath string, state localStat
 			} `json:"error"`
 		}
 		if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&failure) == nil {
-			if (resp.StatusCode == http.StatusConflict && (failure.Error.Code == "device_mismatch" || failure.Error.Code == "not_paired")) ||
-				(resp.StatusCode == http.StatusBadRequest && failure.Error.Code == "invalid_request") {
+			if resp.StatusCode == http.StatusConflict && (failure.Error.Code == "device_mismatch" || failure.Error.Code == "not_paired") {
 				return false, false, nil
+			}
+			if resp.StatusCode == http.StatusBadRequest && failure.Error.Code == "invalid_request" {
+				// An older Bee rejects expected_device_digest as an unknown
+				// field. Fall back to Hive, then let its handler pull the
+				// switch from Hive so the running worker applies it at once.
+				return false, false, legacyBee
 			}
 			if failure.Error.Message != "" {
 				return false, true, errors.New(failure.Error.Message)

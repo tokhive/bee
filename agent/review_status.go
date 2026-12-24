@@ -438,7 +438,16 @@ func (p *claudePriorState) matchesGen(gen uint64) bool {
 }
 
 func (w *reviewWorker) claudeGenActiveLocked(gen uint64) bool {
-	return gen == w.claudeAccountGen || w.claudeValidGens[gen]
+	return !w.claudeUnverifiedGens[gen] && (gen == w.claudeAccountGen || w.claudeValidGens[gen])
+}
+
+// markClaudeLaunchUnverifiedLocked records a launch whose credential could not
+// be read, so its events are not attributed to the last known account.
+func (w *reviewWorker) markClaudeLaunchUnverifiedLocked(gen uint64) {
+	if w.claudeUnverifiedGens == nil {
+		w.claudeUnverifiedGens = map[uint64]bool{}
+	}
+	w.claudeUnverifiedGens[gen] = true
 }
 
 func isClaudeCredentialMissing(err error) bool {
@@ -511,6 +520,7 @@ func (w *reviewWorker) resetClaudeStateLocked() bool {
 	w.claudeCredRetryAt = time.Time{}
 	w.claudeWindowsHidden = false
 	w.claudeValidGens = nil
+	w.claudeUnverifiedGens = nil
 	w.claudePrior = nil
 	w.claudePendingHoldUntil = time.Time{}
 	w.claudePendingHoldGens = nil
@@ -735,17 +745,28 @@ func (w *reviewWorker) captureClaudeLaunchGen(ctx context.Context) uint64 {
 			return gen
 		}
 		store, err := resolveClaudeStore(defaultClaudeStore(), nil)
-		if err != nil {
+		if err != nil || ctx.Err() != nil {
+			w.mu.Lock()
+			w.markClaudeLaunchUnverifiedLocked(gen)
+			w.mu.Unlock()
 			return gen
 		}
 		cred, err := store.read(ctx)
 		if ctx.Err() != nil {
 			w.mu.Lock()
+			w.markClaudeLaunchUnverifiedLocked(gen)
 			gen = w.claudeAccountGen
 			w.mu.Unlock()
 			return gen
 		}
 		if err != nil {
+			if !isClaudeCredentialMissing(err) {
+				// A transient read failure must not bind this launch to the
+				// last known account.
+				w.mu.Lock()
+				w.markClaudeLaunchUnverifiedLocked(gen)
+				w.mu.Unlock()
+			}
 			if isClaudeCredentialMissing(err) {
 				w.mu.Lock()
 				if w.claudeIdentityRev != idRev {
@@ -911,6 +932,9 @@ func (w *reviewWorker) refreshClaudeQuota(ctx context.Context) {
 		fingerprint string
 		haveCred    bool
 	)
+	// readAt is when the identity underlying this refresh was read. The
+	// fetcher path has no credential to read and uses the refresh time.
+	readAt := now
 	if fetcher == nil {
 		if envToken := claudeReviewEnvToken(); envToken != "" {
 			// CLAUDE_CODE_OAUTH_TOKEN overrides the local credential store for
@@ -944,17 +968,29 @@ func (w *reviewWorker) refreshClaudeQuota(ctx context.Context) {
 		}
 		cred, err = store.read(ctx)
 		if ctx.Err() != nil {
+			// A cancelled read proves nothing about the credential; leave
+			// revalidation pending.
 			return
 		}
-		readAt := time.Now()
+		if err != nil && !isClaudeCredentialMissing(err) {
+			// A transient read failure (for example a Keychain helper
+			// timeout) must not count as a completed identity check.
+			w.deferClaudeCredCheckIfRev(idRev, time.Now().Add(claudeIdentityCheckInterval))
+			return
+		}
+		readAt = time.Now()
 		nextCredCheck := readAt.Add(claudeIdentityCheckInterval)
-		w.mu.Lock()
-		w.claudeIdentityChecked = readAt
-		w.mu.Unlock()
+		// claudeIdentityChecked is committed only after the token has been
+		// reconciled below, so a cancellation during profile resolution
+		// leaves revalidation pending instead of marking the stale identity
+		// as checked.
 		if err != nil {
 			if isClaudeCredentialMissing(err) {
 				w.clearClaudeAccountIfRev(idRev, nextCredCheck)
 				w.mu.Lock()
+				if w.claudeIdentityRev == idRev {
+					w.claudeIdentityChecked = readAt
+				}
 				if w.claudeAccountKey == "" && w.claudeTokenDigest == "" {
 					w.claudeNeedsRevalidate = false
 					w.claudeWindowsHidden = false
@@ -968,6 +1004,9 @@ func (w *reviewWorker) refreshClaudeQuota(ctx context.Context) {
 		if cred.secret.Token == "" {
 			w.clearClaudeAccountIfRev(idRev, nextCredCheck)
 			w.mu.Lock()
+			if w.claudeIdentityRev == idRev {
+				w.claudeIdentityChecked = readAt
+			}
 			if w.claudeAccountKey == "" && w.claudeTokenDigest == "" {
 				w.claudeNeedsRevalidate = false
 				w.claudeWindowsHidden = false
@@ -1027,9 +1066,11 @@ func (w *reviewWorker) refreshClaudeQuota(ctx context.Context) {
 		w.claudeCredRetryAt = time.Time{}
 		w.claudeNeedsRevalidate = false
 		w.claudeWindowsHidden = false
+		w.claudeIdentityChecked = readAt
 	} else if fetcher != nil {
 		w.claudeNeedsRevalidate = false
 		w.claudeWindowsHidden = false
+		w.claudeIdentityChecked = readAt
 	}
 	// networkDue gates a new usage request. A cached observation from the
 	// supply poller is still accepted while the review worker itself is

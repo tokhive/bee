@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1333,7 +1335,13 @@ func TestClaudeReconciliationIdentityRevDuplicateAgyBucketsAndWindowCap(t *testi
 	var respErrCode atomic.Value
 	respCode.Store(http.StatusConflict)
 	respErrCode.Store("device_mismatch")
+	var gets atomic.Int32
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			gets.Add(1)
+			writeControlJSON(w, http.StatusOK, controlReview{})
+			return
+		}
 		writeControlError(w, int(respCode.Load()), respErrCode.Load().(string), "pre-PUT rejection")
 	})}
 	go func() { _ = srv.Serve(ln) }()
@@ -1341,17 +1349,24 @@ func TestClaudeReconciliationIdentityRevDuplicateAgyBucketsAndWindowCap(t *testi
 	for _, tc := range []struct {
 		status int
 		code   string
+		legacy bool
 	}{
-		{http.StatusConflict, "device_mismatch"},
-		{http.StatusConflict, "not_paired"},
-		{http.StatusBadRequest, "invalid_request"},
+		{http.StatusConflict, "device_mismatch", false},
+		{http.StatusConflict, "not_paired", false},
+		// An older Bee rejects expected_device_digest; the caller must then
+		// follow the Hive PUT with a local GET so the worker applies it.
+		{http.StatusBadRequest, "invalid_request", true},
 	} {
 		respCode.Store(int32(tc.status))
 		respErrCode.Store(tc.code)
 		_, reached, swErr := setLiveReviewSwitch(context.Background(), cfgPath, localState{Hive: "https://hive.example", Credential: "bee_other"}, false)
-		if reached || swErr != nil {
+		if reached || (swErr != nil) != tc.legacy || (tc.legacy && !errors.Is(swErr, legacyBee)) {
 			t.Fatalf("%d/%s should fall back cleanly: reached=%v err=%v", tc.status, tc.code, reached, swErr)
 		}
+	}
+	// The legacy follow-up reaches the older Bee's GET handler.
+	if err := syncLiveReviewSwitch(context.Background(), cfgPath); err != nil || gets.Load() != 1 {
+		t.Fatalf("legacy sync: err=%v gets=%d", err, gets.Load())
 	}
 
 	// 29. Overlong Unix socket path falls back directly instead of failing with EINVAL.
@@ -1988,6 +2003,92 @@ func TestClaudeReconciliationIdentityRevDuplicateAgyBucketsAndWindowCap(t *testi
 	if _, live := shared54.profileRetry[claudeUsageScopeKey{storePath: "/store", key: "tok-y"}]; !live {
 		t.Fatalf("live profile retry was pruned")
 	}
+
+	// 55. agyUsageQuotaPauseState ignores an exhausted bucket whose reset time
+	// is already past; only a missing or invalid reset earns a fallback.
+	var staleAnswer agyUsageAnswer
+	if err := json.Unmarshal([]byte(`{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0,"reset_time":"2020-01-01T00:00:00Z"}]}]}}}`), &staleAnswer); err != nil {
+		t.Fatal(err)
+	}
+	if until55, fallback55 := agyUsageQuotaPauseState(staleAnswer, "", now); !until55.IsZero() || fallback55 {
+		t.Fatalf("explicitly expired bucket still paused: until=%v fallback=%v", until55, fallback55)
+	}
+	var noReset agyUsageAnswer
+	if err := json.Unmarshal([]byte(`{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0}]}]}}}`), &noReset); err != nil {
+		t.Fatal(err)
+	}
+	if _, fallback55 := agyUsageQuotaPauseState(noReset, "", now); !fallback55 {
+		t.Fatalf("missing reset time should still earn a fallback pause")
+	}
+
+	// 56. A device change resets agyChecked so the new pairing runs the
+	// initial readiness check before offering agy.
+	w56 := &reviewWorker{agy: "/opt/agy", agyChecked: now, agyUnready: agyProblem{}, status: newRunStatus(), client: &http.Client{Transport: stubTransport{}}}
+	w56.mu.Lock()
+	w56.state = localState{Hive: "https://old.example", Credential: "bee_old"}
+	w56.mu.Unlock()
+	w56.start(context.Background(), localState{Hive: "https://new.example", Credential: "bee_new"})
+	w56.mu.Lock()
+	checked56 := w56.agyChecked
+	w56.mu.Unlock()
+	cancel56 := w56.loop
+	if cancel56 == nil {
+		t.Fatalf("start did not create a loop")
+	}
+	if !checked56.IsZero() {
+		t.Fatalf("device change kept agyChecked=%v", checked56)
+	}
+
+	// 57. A launch whose credential read failed is unverified: its events do
+	// not update the confirmed account's windows, but may extend a hold.
+	w57 := &reviewWorker{claudeAccountGen: 3, claudeAccountKey: "acct-a", claudeTokenDigest: "tok-a", telemetryWake: make(chan struct{}, 1)}
+	w57.mu.Lock()
+	w57.markClaudeLaunchUnverifiedLocked(4)
+	w57.mu.Unlock()
+	util57 := 80.0
+	w57.observeClaudeRateLimitFor(&reviewRateLimit{RateLimitType: "five_hour", Utilization: &util57, ResetsAt: time.Now().Add(time.Hour).Unix()}, 4)
+	if len(w57.claudeWindows) != 0 {
+		t.Fatalf("unverified launch updated confirmed windows: %+v", w57.claudeWindows)
+	}
+	w57.limitedFor(now.Add(time.Hour), 4, true)
+	w57.mu.Lock()
+	paused57, exhausted57, holdGens57 := w57.claudePausedUntil, w57.claudePausedExhausted, len(w57.claudePendingHoldGens)
+	w57.mu.Unlock()
+	if !paused57.IsZero() || exhausted57 || holdGens57 != 0 {
+		t.Fatalf("unverified launch changed confirmed pause state: paused=%v exhausted=%v holdGens=%d", paused57, exhausted57, holdGens57)
+	}
+
+	// 58. refreshClaudeQuota commits claudeIdentityChecked only after the
+	// token is reconciled; a cancelled or transiently failed read leaves it
+	// pending, while a confirmed missing credential completes the check.
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+	os.Unsetenv("CLAUDE_CODE_OAUTH_TOKEN")
+	w58 := &reviewWorker{claude: "/opt/claude", version: "2.1.300", claudeNeedsRevalidate: true}
+	cancelled58, cancel58 := context.WithCancel(context.Background())
+	cancel58()
+	w58.refreshClaudeQuota(cancelled58)
+	w58.mu.Lock()
+	checked58 := w58.claudeIdentityChecked
+	w58.mu.Unlock()
+	if !checked58.IsZero() {
+		t.Fatalf("cancelled identity check was committed: %v", checked58)
+	}
+	// A live read of the real store (missing in the test environment) does
+	// complete the check.
+	w58.refreshClaudeQuota(context.Background())
+	w58.mu.Lock()
+	checked58 = w58.claudeIdentityChecked
+	w58.mu.Unlock()
+	if checked58.IsZero() {
+		t.Fatalf("a conclusive credential read did not commit the identity check")
+	}
+}
+
+// stubTransport answers every request with an empty JSON object.
+type stubTransport struct{}
+
+func (stubTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{}`)), Header: http.Header{}}, nil
 }
 
 func ptrVal(p *int) int {

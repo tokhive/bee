@@ -541,6 +541,11 @@ func agyUsageQuotaPauseState(answer agyUsageAnswer, home string, now time.Time) 
 		if !obs.exhausted {
 			continue
 		}
+		if obs.explicitExpired {
+			// A past reset time makes the reading stale; only missing or
+			// invalid reset times earn a fallback pause.
+			continue
+		}
 		if obs.fallback {
 			exhaustedWithoutReset = true
 			continue

@@ -132,18 +132,23 @@ type reviewWorker struct {
 	// agyWindowsHidden drops cached agy windows from reports while a
 	// third-party API setting blocks agy, until the next successful probe
 	// after unblocking replaces them.
-	agyWindowsHidden       bool
-	claudeWindows          []observedQuotaWindow
-	claudeWindowRev        uint64
-	claudeAccountKey       string
-	claudeTokenDigest      string
-	claudeAccountGen       uint64
-	claudeIdentityRev      uint64
-	claudeIdentityChecked  time.Time
-	claudeCredRetryAt      time.Time
-	claudeNeedsRevalidate  bool
-	claudeWindowsHidden    bool
-	claudeValidGens        map[uint64]bool
+	agyWindowsHidden      bool
+	claudeWindows         []observedQuotaWindow
+	claudeWindowRev       uint64
+	claudeAccountKey      string
+	claudeTokenDigest     string
+	claudeAccountGen      uint64
+	claudeIdentityRev     uint64
+	claudeIdentityChecked time.Time
+	claudeCredRetryAt     time.Time
+	claudeNeedsRevalidate bool
+	claudeWindowsHidden   bool
+	claudeValidGens       map[uint64]bool
+	// claudeUnverifiedGens holds launches whose credential could not be read,
+	// so their rate-limit events neither update a confirmed account's windows
+	// nor pause it until the identity is reconciled; only a temporary
+	// admission hold may be extended for them.
+	claudeUnverifiedGens   map[uint64]bool
 	claudePrior            *claudePriorState
 	claudePendingHoldUntil time.Time
 	claudePendingHoldGens  map[uint64]bool
@@ -223,6 +228,9 @@ func (w *reviewWorker) start(ctx context.Context, state localState) {
 		// agy usage belongs to the Hive pairing too: drop its windows, force a
 		// fresh quota probe, and retire any probe still in flight.
 		w.clearAgyQuotaStateLocked()
+		// Run the initial readiness and usage check again before offering
+		// agy to the new pairing.
+		w.agyChecked = time.Time{}
 		w.agyQuotaChecked = time.Time{}
 		w.agyWindowsHidden = false
 		w.agyGen++
@@ -802,7 +810,7 @@ func (w *reviewWorker) limitedWithGen(until time.Time, accountGen uint64, checkG
 			}
 			return
 		}
-		if w.claudePendingHoldGens[accountGen] {
+		if w.claudePendingHoldGens[accountGen] || w.claudeUnverifiedGens[accountGen] {
 			laterHold := until.After(w.claudePendingHoldUntil)
 			if laterHold {
 				w.claudePendingHoldUntil = until

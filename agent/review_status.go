@@ -469,6 +469,7 @@ func (w *reviewWorker) resetClaudeStateLocked() bool {
 	w.claudeQuotaRetryAt = time.Time{}
 	w.claudePausedUntil = time.Time{}
 	w.claudePausedExhausted = false
+	w.lastSharedObsAt = time.Time{}
 	return wasPaused
 }
 

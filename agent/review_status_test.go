@@ -1637,6 +1637,92 @@ func TestClaudeReconciliationIdentityRevDuplicateAgyBucketsAndWindowCap(t *testi
 			t.Fatalf("remaining_fraction %s = %+v, want %d%% used", tc.raw, capWins, tc.want)
 		}
 	}
+
+	// 41. A rejection for the same deadline upgrades an allowed_warning pause
+	// to exhaustion, and a later warning for that deadline keeps it.
+	w41 := &reviewWorker{telemetryWake: make(chan struct{}, 1)}
+	reset41 := now.Add(time.Hour)
+	w41.limitedWithGen(reset41, 0, false, false)
+	if w41.claudePausedExhausted {
+		t.Fatalf("warning pause should not read as exhausted")
+	}
+	if !w41.recordClaudePauseLocked(&w41.claudePausedUntil, &w41.claudePausedExhausted, reset41, true) || !w41.claudePausedExhausted {
+		t.Fatalf("equal-deadline rejection did not upgrade to exhaustion")
+	}
+	w41.recordClaudePauseLocked(&w41.claudePausedUntil, &w41.claudePausedExhausted, reset41, false)
+	if !w41.claudePausedExhausted {
+		t.Fatalf("later warning downgraded an exhausted pause")
+	}
+	// Same through the active branch and the claudePrior branch.
+	w41b := &reviewWorker{telemetryWake: make(chan struct{}, 1)}
+	w41b.limitedWithGen(reset41, 0, false, false)
+	w41b.limitedFor(reset41, 0, true)
+	if !w41b.claudePausedExhausted {
+		t.Fatalf("limitedFor rejection did not upgrade active pause: %+v", w41b.claudePausedExhausted)
+	}
+	w41p := &reviewWorker{telemetryWake: make(chan struct{}, 1), claudeAccountGen: 7, claudeAccountKey: "acct-a", claudeTokenDigest: "tok-a"}
+	w41p.limitedWithGen(reset41, 7, false, false)
+	// A new token that cannot be confirmed yet isolates the old account and
+	// parks generation 7 in claudePrior.
+	w41p.isolateUnconfirmedClaudeTokenLocked("tok-b")
+	if w41p.claudePrior == nil || w41p.claudePrior.pausedExhausted {
+		t.Fatalf("prior state not captured or already exhausted: %+v", w41p.claudePrior)
+	}
+	w41p.limitedFor(reset41, 7, true)
+	if w41p.claudePrior == nil || !w41p.claudePrior.pausedExhausted {
+		t.Fatalf("prior branch rejection did not upgrade: %+v", w41p.claudePrior)
+	}
+
+	// 42. lastSharedObsAt resets with the account, so a destination account's
+	// fresh cached observation is not rejected against the old watermark.
+	w42 := &reviewWorker{telemetryWake: make(chan struct{}, 1)}
+	w42.lastSharedObsAt = time.Now().Add(time.Hour)
+	w42.mu.Lock()
+	w42.resetClaudeStateLocked()
+	w42.mu.Unlock()
+	if !w42.lastSharedObsAt.IsZero() {
+		t.Fatalf("clearClaudeAccountLocked left lastSharedObsAt = %v", w42.lastSharedObsAt)
+	}
+
+	// 43. PUT /v1/review refuses with device_changed when the pairing moves
+	// while Hive is answering, even when there is no review worker.
+	var hivePuts43 atomic.Int32
+	block43 := make(chan struct{})
+	hive43 := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && r.URL.Path == "/api/bee/agent-review" {
+			hivePuts43.Add(1)
+			<-block43
+			writeControlJSON(w, http.StatusOK, beewire.AgentReviewSwitch{Enabled: true})
+			return
+		}
+		writeControlError(w, http.StatusNotFound, "not_found", "unexpected "+r.Method+" "+r.URL.Path)
+	})
+	_, c43, _ := statsControl(t, hive43)
+	type reply43 struct {
+		code int
+		body []byte
+	}
+	replies := make(chan reply43, 1)
+	go func() {
+		body, _ := json.Marshal(map[string]bool{"enabled": true})
+		rec := httptest.NewRecorder()
+		c43.setReview(rec, httptest.NewRequest(http.MethodPut, "/v1/review", bytes.NewReader(body)))
+		replies <- reply43{rec.Code, rec.Body.Bytes()}
+	}()
+	// Wait for the PUT to reach Hive, then move the pairing before Hive answers.
+	deadline := time.Now().Add(5 * time.Second)
+	for hivePuts43.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if hivePuts43.Load() == 0 {
+		t.Fatalf("PUT never reached Hive")
+	}
+	c43.status.setDevice(localState{Hive: "https://other.example", Credential: "bee_other_account", Identity: &beewire.Identity{ID: "dev_2", OwnerID: "u2"}}, bindingPaired)
+	close(block43)
+	rep := <-replies
+	if rep.code != http.StatusConflict || !bytes.Contains(rep.body, []byte(`"device_changed"`)) {
+		t.Fatalf("pairing change during Hive PUT = %d %s, want 409 device_changed", rep.code, rep.body)
+	}
 }
 
 func ptrVal(p *int) int {

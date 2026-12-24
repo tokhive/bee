@@ -390,6 +390,13 @@ func (c *controlServer) setReview(w http.ResponseWriter, r *http.Request) {
 		writeControlError(w, http.StatusBadGateway, "review_unconfirmed", fmt.Sprintf("Hive did not confirm the change: %v", err))
 		return
 	}
+	// The pairing can move while Hive answers: the runner adopts the new device
+	// at once while the review worker keeps the old one until it reconnects,
+	// so check the binding before applying or publishing anything.
+	if current, currentBinding := c.status.device(); currentBinding != bindingPaired || current.Identity == nil || reviewDeviceDigest(current) != reviewDeviceDigest(state) {
+		writeControlError(w, http.StatusConflict, "device_changed", "this Bee's device pairing changed while Hive confirmed the change; refresh and retry")
+		return
+	}
 	review := controlReview{Executors: []controlReviewExecutor{}, Running: []controlReviewTask{}, Concurrency: beewire.AgentReviewConcurrency}
 	if worker := c.reviewWorker(); worker != nil {
 		if !worker.setEnabledFor(result.Enabled, state) {

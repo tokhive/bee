@@ -772,13 +772,10 @@ func (w *reviewWorker) limitedWithGen(until time.Time, accountGen uint64, checkG
 		if w.claudePrior != nil && w.claudePrior.matchesGen(accountGen) {
 			now := time.Now()
 			prevEff, _ := w.claudeEffectivePauseLocked(now)
-			if until.After(w.claudePrior.pausedUntil) {
-				w.claudePrior.pausedUntil = until
-				w.claudePrior.pausedExhausted = exhausted
-			}
+			classified := w.recordClaudePauseLocked(&w.claudePrior.pausedUntil, &w.claudePrior.pausedExhausted, until, exhausted)
 			nextEff, _ := w.claudeEffectivePauseLocked(now)
 			w.mu.Unlock()
-			if nextEff.After(prevEff) {
+			if nextEff.After(prevEff) || classified {
 				w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
 				w.wakeTelemetry()
 			}
@@ -799,16 +796,31 @@ func (w *reviewWorker) limitedWithGen(until time.Time, accountGen uint64, checkG
 		w.mu.Unlock()
 		return
 	}
-	later := until.After(w.claudePausedUntil)
-	if later {
-		w.claudePausedUntil = until
-		w.claudePausedExhausted = exhausted
-	}
+	changed := w.recordClaudePauseLocked(&w.claudePausedUntil, &w.claudePausedExhausted, until, exhausted)
 	w.mu.Unlock()
-	if later {
+	if changed {
 		w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "paused"}})
 		w.wakeTelemetry()
 	}
+}
+
+// recordClaudePauseLocked advances a pause deadline and records whether it is
+// confirmed exhaustion. A later deadline replaces the current one with its own
+// classification, a rejection for the same deadline upgrades a warning to
+// exhaustion, and a later warning for the same deadline leaves the
+// classification alone. It reports whether telemetry should be refreshed.
+// The caller holds w.mu.
+func (w *reviewWorker) recordClaudePauseLocked(until *time.Time, exhaustedFlag *bool, next time.Time, exhausted bool) bool {
+	if next.After(*until) {
+		*until = next
+		*exhaustedFlag = exhausted
+		return true
+	}
+	if exhausted && !*exhaustedFlag && next.Equal(*until) {
+		*exhaustedFlag = true
+		return true
+	}
+	return false
 }
 
 // claudeEffectivePauseLocked returns the active Claude pause deadline (either

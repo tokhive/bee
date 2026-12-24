@@ -272,7 +272,7 @@ func (m *managementMenu) removeAccount(p string) error {
 	return m.removeStopped(service, func() error {
 		// What was confirmed may be out of date: a running service may have
 		// registered another account, and another menu can change the supply
-		// file whether or not Bee runs, as that takes no lock.
+		// file whether or not Bee runs, as that needs no device lock.
 		now, err := read()
 		if err != nil {
 			return err

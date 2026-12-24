@@ -307,11 +307,12 @@ func (r *desktopRunner) addAPIKey(ctx context.Context, request apiKeyRequest) (a
 }
 
 // writeKeyEntry sets kind's entry in the egress configuration, or with nil
-// removes it, adding or dropping the key's upstream with it.
+// removes it, adding or dropping the key's upstream with it. The caller holds
+// lockEgress since it read the entry that this one replaces.
 func writeKeyEntry(path, kind string, entry *keyEntry) error {
 	target := apiKeyPlatforms[kind].target
 	check := func() error { _, err := readEgressShape(path); return err }
-	return editEgressChecked(path, check, func(fields map[string]json.RawMessage, targets []string) []string {
+	return editEgressLocked(path, check, func(map[string]json.RawMessage) error { return nil }, func(fields map[string]json.RawMessage, targets []string) []string {
 		if entry == nil {
 			delete(fields, kind)
 			if slices.Contains(keyUpstreamsOf(fields), target) || slices.Contains(subscriptionUpstreamsOf(fields), target) {

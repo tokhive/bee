@@ -1,10 +1,8 @@
 package bee
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -16,7 +14,7 @@ func (m *managementMenu) configureAccounts() error {
 func (m *managementMenu) configureAccountsWithNext(offerNext bool) error {
 	// Account setup's page above already names the supply file, and each
 	// platform found below opens with its own name.
-	before, e := configurationSnapshot(m.egressPath)
+	before, e := egressSnapshot(m.egressPath)
 	if e != nil {
 		return e
 	}
@@ -110,22 +108,12 @@ func (m *managementMenu) configureAccountsWithNext(offerNext bool) error {
 	if e != nil || !ok {
 		return e
 	}
-	current, e := configurationSnapshot(m.egressPath)
-	if e != nil {
-		return e
-	}
-	if !bytes.Equal(current, before) {
-		return fmt.Errorf("%s changed during account selection; configuration was not overwritten", m.egressPath)
-	}
 	cfg := buildEgress(chosen, existing, m.setup.proxy)
 	raw, e := json.MarshalIndent(cfg, "", "  ")
 	if e != nil {
 		return e
 	}
-	if e = os.MkdirAll(filepath.Dir(m.egressPath), 0700); e != nil {
-		return e
-	}
-	if e = writePrivateFile(m.egressPath, append(raw, '\n'), ".egress-*"); e != nil {
+	if e = replaceEgress(m.egressPath, before, append(raw, '\n')); e != nil {
 		return fmt.Errorf("save supply configuration %s: %w", m.egressPath, e)
 	}
 	if _, e = readEgress(m.ctx, m.egressPath); e != nil {
@@ -172,17 +160,4 @@ func (m *managementMenu) applySupplyChange() error {
 	}
 	m.note("Apply on the next start. Restart any foreground or custom Bee process to apply it.", "下次启动时应用。前台或自定义服务需自行重启以加载变更。")
 	return nil
-}
-func configurationSnapshot(path string) ([]byte, error) {
-	info, e := os.Lstat(path)
-	if os.IsNotExist(e) {
-		return nil, nil
-	}
-	if e != nil {
-		return nil, e
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-		return nil, fmt.Errorf("configuration %s mode=%s; expected a private regular file", path, info.Mode())
-	}
-	return os.ReadFile(path)
 }

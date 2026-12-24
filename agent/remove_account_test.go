@@ -396,7 +396,7 @@ func TestRemoveAccountCommandRemovingTheLastSource(t *testing.T) {
 }
 
 // The supply file can change while the command waits for the answer, since
-// Start supplying in the menu takes no lock. What was confirmed no longer
+// Start supplying in the menu needs no device lock. What was confirmed no longer
 // holds then: releasing the account beside a new entry would have Bee
 // register it again.
 func TestRemoveAccountCommandChangesNothingWhenTheSupplyChangedWhileAsking(t *testing.T) {
@@ -565,11 +565,24 @@ func TestRemoveAccountCommandKeepsASourceReplacedWhileReleasing(t *testing.T) {
 
 // The entry is compared in the fields about to be edited: one replaced after
 // the file was checked, but before it was read for the edit, is seen too.
+// Bee's own changes wait for each other, but an editor's does not.
 func TestEditEgressVerifiesWhatItEdits(t *testing.T) {
 	configPath, _ := removeAccountFixture(t, confirmedAccount, 200)
 	path := defaultEgressPath(configPath)
 	replaceWhileChecking := func() error {
-		return addEgressSource(context.Background(), path, "google", &antigravitySetting{})
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return err
+		}
+		fields["antigravity"] = json.RawMessage(`{"capabilities": false}`)
+		if raw, err = json.Marshal(fields); err != nil {
+			return err
+		}
+		return writePrivateFile(path, raw, ".fixture-*")
 	}
 	var seen string
 	err := editEgressVerified(path, replaceWhileChecking, func(fields map[string]json.RawMessage) (err error) {

@@ -111,19 +111,25 @@ func platformUpstreams(platform string) []string {
 func editEgress(ctx context.Context, path string, edit func(fields map[string]json.RawMessage, targets []string) []string) error {
 	// A key file that cannot be read keeps no other source from being
 	// added or removed.
-	return editEgressChecked(path, func() error { _, err := readEgressKeysLater(path); return err }, edit)
+	return editEgressVerified(path, func() error { _, err := readEgressKeysLater(path); return err }, func(map[string]json.RawMessage) error { return nil }, edit)
 }
 
-// editEgressChecked is editEgress with check deciding whether the
-// configuration there now may be rewritten.
-func editEgressChecked(path string, check func() error, edit func(fields map[string]json.RawMessage, targets []string) []string) error {
-	return editEgressVerified(path, check, func(map[string]json.RawMessage) error { return nil }, edit)
-}
-
-// editEgressVerified is editEgressChecked with verify deciding as well, on
-// the very fields that edit then changes: the file may have been replaced
-// since check read it.
+// editEgressVerified is editEgress with check deciding whether the
+// configuration there now may be rewritten, and verify deciding as well, on
+// the very fields that edit then changes: a program that does not take
+// lockEgress, such as an editor, may have replaced the file since check read
+// it. None of the three may change the egress configuration themselves.
 func editEgressVerified(path string, check func() error, verify func(fields map[string]json.RawMessage) error, edit func(fields map[string]json.RawMessage, targets []string) []string) error {
+	unlock, err := lockEgress(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return editEgressLocked(path, check, verify, edit)
+}
+
+// editEgressLocked is editEgressVerified for a caller that holds lockEgress.
+func editEgressLocked(path string, check func() error, verify func(fields map[string]json.RawMessage) error, edit func(fields map[string]json.RawMessage, targets []string) []string) error {
 	fields := map[string]json.RawMessage{}
 	if _, err := os.Lstat(path); err == nil {
 		if err := check(); err != nil {

@@ -148,15 +148,8 @@ func (f apiKeyFiles) check(ctx context.Context, request apiKeyRequest, replacing
 	if !singleKey(key) {
 		return apiKeyCheck{}, refuse(http.StatusUnprocessableEntity, "api_key_malformed", "paste one key, with no spaces or line breaks in it")
 	}
-	views, err := f.views()
-	if err != nil {
+	if err := f.refuseAdded(key, replacing); err != nil {
 		return apiKeyCheck{}, err
-	}
-	print := fingerprint(key)
-	if i := slices.IndexFunc(views, func(v apiKeyView) bool {
-		return v.KeyFingerprint == print && !(v.ID == replacing && v.Problem != nil)
-	}); i >= 0 {
-		return apiKeyCheck{}, refuse(http.StatusConflict, "api_key_exists", "this key is already added: "+keyLabel(views[i]))
 	}
 	source := &officialAPISource{platform: platform, transport: f.transport, everyModel: true, LocalURL: f.listing, Project: project, Models: request.Models}
 	models, failure := source.askModels(ctx, key)
@@ -178,6 +171,22 @@ func (f apiKeyFiles) check(ctx context.Context, request apiKeyRequest, replacing
 	return apiKeyCheck{Kind: kind, Models: models, Last4: last4(key)}, nil
 }
 
+// refuseAdded refuses a key that is added already, except to restore the
+// unreadable one with id replacing.
+func (f apiKeyFiles) refuseAdded(key, replacing string) error {
+	views, err := f.views()
+	if err != nil {
+		return err
+	}
+	print := fingerprint(key)
+	if i := slices.IndexFunc(views, func(v apiKeyView) bool {
+		return v.KeyFingerprint == print && !(v.ID == replacing && v.Problem != nil)
+	}); i >= 0 {
+		return refuse(http.StatusConflict, "api_key_exists", "this key is already added: "+keyLabel(views[i]))
+	}
+	return nil
+}
+
 // add checks the key and keeps it: in a private file of its own, named in
 // the egress configuration and recorded in api_keys.json. An OpenAI API key
 // joins the others, up to 16, and keeps the models they share; every other
@@ -196,6 +205,16 @@ func (f apiKeyFiles) add(ctx context.Context, request apiKeyRequest) (apiKeyView
 	}
 	platform := apiKeyPlatforms[request.Kind]
 	path := f.egressPath()
+	// The provider has answered; from here on only files are read and written.
+	unlock, err := lockEgress(path)
+	if err != nil {
+		return apiKeyView{}, err
+	}
+	defer unlock()
+	// The same key may have been added while the provider was asked.
+	if err := f.refuseAdded(request.Key, ""); err != nil {
+		return apiKeyView{}, err
+	}
 	entries, err := keyEntries(path)
 	if err != nil {
 		return apiKeyView{}, err
@@ -267,6 +286,12 @@ func (f apiKeyFiles) selectModels(kind string, models []string, ownOnly bool) er
 	if len(models) == 0 || !beewire.ValidModelIDs(models) {
 		return refuse(http.StatusBadRequest, "invalid_request", "select 1 to 512 distinct model IDs")
 	}
+	path := f.egressPath()
+	unlock, err := lockEgress(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	views, err := f.views()
 	if err != nil {
 		return err
@@ -277,7 +302,6 @@ func (f apiKeyFiles) selectModels(kind string, models []string, ownOnly bool) er
 	if !slices.ContainsFunc(views, func(v apiKeyView) bool { return v.Kind == kind }) {
 		return refuse(http.StatusNotFound, "not_found", "no "+apiKeyPlatforms[kind].label+" key is added")
 	}
-	path := f.egressPath()
 	entries, err := keyEntries(path)
 	if err != nil {
 		return err
@@ -291,6 +315,11 @@ func (f apiKeyFiles) selectModels(kind string, models []string, ownOnly bool) er
 // configuration, and the entry with its upstream out when it was the last.
 func (f apiKeyFiles) unlist(view apiKeyView) error {
 	path := f.egressPath()
+	unlock, err := lockEgress(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	entries, err := keyEntries(path)
 	if err != nil {
 		return err

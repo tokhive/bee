@@ -109,6 +109,10 @@ func setupWith(ctx context.Context, args []string, out io.Writer, standalone boo
 
 	// Start from the existing configuration so a second run keeps the
 	// provider's other settings, such as connect_proxy and claude.refresh.
+	before, err := egressSnapshot(*egressPath)
+	if err != nil {
+		return err
+	}
 	existing, err := existingEgress(ctx, *egressPath)
 	if err != nil {
 		return err
@@ -189,10 +193,10 @@ func setupWith(ctx context.Context, args []string, out io.Writer, standalone boo
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(*egressPath), 0700); err != nil {
-		return fail("BEE-SETUP-WRITE", err.Error())
-	}
-	if err := writePrivateFile(*egressPath, append(raw, '\n'), ".egress-*"); err != nil {
+	if err := replaceEgress(*egressPath, before, append(raw, '\n')); err != nil {
+		if _, _, _, coded := Coded(err); coded {
+			return err
+		}
 		return fail("BEE-SETUP-WRITE", err.Error())
 	}
 	// What setup writes must be what bee run accepts.

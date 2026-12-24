@@ -36,7 +36,9 @@ type claudeSource struct {
 	announceReady bool
 	// capabilityWanted is Hive asking for a Claude capability report now; it
 	// lives on the egress configuration, which control streams reach.
-	capabilityWanted   *atomic.Bool
+	capabilityWanted *atomic.Bool
+	// observed hears each capability snapshot, for review status reports.
+	observed           func(beewire.Capabilities)
 	metadataReportedAt time.Time
 	metadataGeneration int64
 	metadataLease      string
@@ -280,6 +282,9 @@ func (source *claudeSource) synchronize(ctx context.Context, state localState, l
 		if readErr != nil || current != credential || !current.available(time.Now()) {
 			source.verifiedAt = time.Time{}
 			return stop(errClaudeSourceChanged)
+		}
+		if source.observed != nil {
+			source.observed(snapshot)
 		}
 		report := beewire.CapabilityReport{Capabilities: snapshot, Lease: lease, AccountGeneration: result.Account.Generation, AccountFingerprint: auth.AccountFingerprint, CredentialRevision: auth.CredentialRevision}
 		if snapshot.Status == "ready" && !force && source.capabilityRevision == auth.CredentialRevision && source.metadataGeneration == result.Account.Generation && source.metadataLease == lease && !source.metadataReportedAt.IsZero() && source.metadataReportedAt.Equal(snapshot.MetadataObservedAt) {

@@ -187,3 +187,77 @@ type AgentReviewComment struct {
 	Category       string `json:"category,omitempty"`
 	Severity       string `json:"severity,omitempty"`
 }
+
+// AgentReviewExecutorState values a Bee reports for each coding-agent CLI it
+// checks or runs.
+const (
+	AgentReviewStateReady     = "ready"
+	AgentReviewStatePaused    = "paused"
+	AgentReviewStateNotReady  = "not_ready"
+	AgentReviewStateBlocked   = "blocked"
+	AgentReviewStateMissing   = "missing"
+	AgentReviewStateUnchecked = "unchecked"
+)
+
+// AgentReviewStatusReport is what a Bee periodically reports to Hive about
+// its headless coding-agent CLIs (claude, agy): whether each is ready,
+// paused, not_ready, blocked or missing, its CLI version, why it cannot take
+// tasks, and its observed quota windows.
+type AgentReviewStatusReport struct {
+	Executors   []AgentReviewExecutorStatus `json:"executors"`
+	Kinds       []string                    `json:"kinds,omitempty"`
+	Concurrency int                         `json:"concurrency,omitempty"`
+	ObservedAt  time.Time                   `json:"observed_at"`
+}
+
+// AgentReviewExecutorStatus is one review CLI's current readiness and quota
+// on a Bee.
+type AgentReviewExecutorStatus struct {
+	Executor    string        `json:"executor"`
+	State       string        `json:"state"`
+	Version     string        `json:"version,omitempty"`
+	Reason      string        `json:"reason,omitempty"`
+	Fix         string        `json:"fix,omitempty"`
+	PausedUntil *time.Time    `json:"paused_until,omitempty"`
+	Windows     []QuotaWindow `json:"windows,omitempty"`
+	ObservedAt  *time.Time    `json:"observed_at,omitempty"`
+}
+
+// Valid reports whether r is a well-formed review status report.
+func (r AgentReviewStatusReport) Valid() bool {
+	if r.ObservedAt.IsZero() || len(r.Executors) > 8 || len(r.Kinds) > 8 {
+		return false
+	}
+	if r.Concurrency < 0 || r.Concurrency > 64 {
+		return false
+	}
+	for _, kind := range r.Kinds {
+		if kind != AgentTaskReview && kind != AgentTaskSecurity {
+			return false
+		}
+	}
+	seen := map[string]bool{}
+	for _, e := range r.Executors {
+		if (e.Executor != AgentReviewClaude && e.Executor != AgentReviewAgy) || seen[e.Executor] {
+			return false
+		}
+		seen[e.Executor] = true
+		switch e.State {
+		case AgentReviewStateReady, AgentReviewStatePaused, AgentReviewStateNotReady, AgentReviewStateBlocked, AgentReviewStateMissing, AgentReviewStateUnchecked:
+		default:
+			return false
+		}
+		if len(e.Version) > 64 || len(e.Reason) > 1000 || len(e.Fix) > 1000 || len(e.Windows) > 16 {
+			return false
+		}
+		for _, w := range e.Windows {
+			if w.Seconds <= 0 || w.ResetAt.IsZero() || len(w.Scope) > 64 {
+				return false
+			}
+			if w.UsedPercent != nil && (*w.UsedPercent < 0 || *w.UsedPercent > 10000) {
+				return false
+			}
+		}
+	}
+	return true
+}

@@ -284,6 +284,7 @@ func (cfg *egressConfig) fileSources() []syncSource {
 	if cfg.Claude != nil {
 		claude := cfg.Claude
 		claude.capabilityWanted = &cfg.claudeCapabilityWanted
+		claude.observed = func(snapshot beewire.Capabilities) { cfg.review.observeSupplyQuota(claude, snapshot) }
 		sources = append(sources, syncSource{name: "claude", platform: "claude", synchronize: claude.synchronize, report: claude.message, state: func() string { return claude.lastState },
 			wanted: func() { cfg.claudeCapabilityWanted.Store(true) }})
 	}

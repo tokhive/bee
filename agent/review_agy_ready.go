@@ -147,6 +147,8 @@ type agySignInCheckResult struct {
 	creditsEnabled bool
 	pausedUntil    time.Time
 	pauseFallback  bool
+	// windows are the usage windows of the answer, for status reports.
+	windows []beewire.QuotaWindow
 }
 
 // agySignInCheck asks agy for the account's quota, which needs the sign-in and
@@ -177,6 +179,7 @@ func agySignInCheck(ctx context.Context, agy, proxy string) agySignInCheckResult
 				creditsEnabled: agyUsesAICredits(home),
 				pausedUntil:    pausedUntil,
 				pauseFallback:  pauseFallback,
+				windows:        agyUsageWindows(answer, now),
 			}
 		}
 		return agySignInCheckResult{
@@ -580,6 +583,7 @@ func (w *reviewWorker) refreshAgy(ctx context.Context) {
 		w.agyChecked = checkedAt
 		w.mu.Unlock()
 		w.applyAgyUsageObservation(res.buckets, res.creditsEnabled, checkedAt)
+		w.observeQuota(beewire.AgentReviewAgy, res.windows, checkedAt, true)
 		return
 	}
 	var res agySignInCheckResult
@@ -597,6 +601,7 @@ func (w *reviewWorker) refreshAgy(ctx context.Context) {
 	checkedAt := time.Now()
 	if res.problem.Why == "" {
 		w.applyAgyUsageObservation(res.buckets, res.creditsEnabled, checkedAt)
+		w.observeQuota(beewire.AgentReviewAgy, res.windows, checkedAt, true)
 	}
 	w.mu.Lock()
 	w.agyUnready, w.agyChecked = res.problem, checkedAt

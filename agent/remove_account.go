@@ -79,25 +79,11 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 	if state.Hive, err = hiveOrigin(state.Hive); err != nil {
 		return err
 	}
-	account, err := readPlatformAccount(ctx, state, *platform)
+	removal, err := readAccountRemoval(ctx, state, *configPath, *egressPath, *platform, haveEgress)
 	if err != nil {
 		return err
 	}
-	// What goes on this machine, so all of it is described before asking.
-	inEgress := false
-	if haveEgress {
-		if inEgress, err = egressSupplies(ctx, *egressPath, *platform); err != nil {
-			return err
-		}
-	}
-	var records []accountRecord
-	desktop := *egressPath == defaultEgressPath(*configPath)
-	if desktop {
-		if records, err = platformRecords(*configPath, *platform); err != nil {
-			return err
-		}
-	}
-	held := account.AccountFingerprint != "" || account.PendingFingerprint != ""
+	account, inEgress, records, held := removal.account, removal.inEgress, removal.records, removal.held()
 	var released string
 	switch {
 	case account.Status == "account_in_use" && account.AccountFingerprint != "":
@@ -136,7 +122,7 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 		released = fmt.Sprintf("Hive released the %s account.", *platform)
 	default:
 		fmt.Fprintf(out, "Hive holds no %s account for this device.\n", *platform)
-		if !inEgress && len(records) == 0 {
+		if removal.nothing() {
 			fmt.Fprintf(out, "Nothing supplies %s on this machine either; nothing was changed.\n", *platform)
 			return nil
 		}
@@ -166,7 +152,7 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 		}
 	}
 	if held {
-		if err := removePlatformAccount(ctx, httpClient(), state, *platform); err != nil {
+		if err := removal.release(ctx); err != nil {
 			if errors.Is(err, errAccountRemovalUnsupported) {
 				return errors.New("this Hive cannot release accounts yet; nothing was changed")
 			}
@@ -175,7 +161,7 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 		fmt.Fprintln(out, released)
 	}
 	if inEgress {
-		if err := removeEgressSource(ctx, *egressPath, *platform); err != nil {
+		if err := removal.stopSupply(ctx); err != nil {
 			return fmt.Errorf("could not remove %s from %s; remove it by hand before the next bee run, or Bee registers the account again: %w", *platform, *egressPath, err)
 		}
 		if _, err := os.Lstat(*egressPath); errors.Is(err, os.ErrNotExist) {
@@ -185,14 +171,73 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 			fmt.Fprintf(out, "Removed %s from %s. Start Bee again to keep supplying the other accounts.\n", *platform, *egressPath)
 		}
 	}
-	// The desktop app keeps its accounts beside the default egress.json.
 	if len(records) > 0 {
-		if err := forgetDesktopRecords(*configPath, *platform); err != nil {
+		if err := removal.forgetRecords(); err != nil {
 			return fmt.Errorf("could not remove the %s account from the desktop app's list in %s: %w", *platform, accountsPath(*configPath), err)
 		}
 		fmt.Fprintf(out, "Removed the %s account from the desktop app's list.\n", *platform)
 	}
 	return nil
+}
+
+// accountRemoval is what removing a platform's account takes away: the
+// account Hive holds for this device, the platform's entry in the egress
+// file, and its records in the desktop app's list. bee remove-account and
+// the management menu both describe it, ask, then carry it out in that
+// order: release, stopSupply, forgetRecords.
+type accountRemoval struct {
+	state                            localState
+	configPath, egressPath, platform string
+	account                          beewire.PlatformAccount
+	inEgress                         bool
+	records                          []accountRecord
+}
+
+// readAccountRemoval reads all of it, so that it can be described before
+// asking and a file Bee cannot read fails before Hive forgets anything.
+func readAccountRemoval(ctx context.Context, state localState, configPath, egressPath, platform string, haveEgress bool) (accountRemoval, error) {
+	r := accountRemoval{state: state, configPath: configPath, egressPath: egressPath, platform: platform}
+	var err error
+	if r.account, err = readPlatformAccount(ctx, state, platform); err != nil {
+		return r, err
+	}
+	if haveEgress {
+		if r.inEgress, err = egressSupplies(ctx, egressPath, platform); err != nil {
+			return r, err
+		}
+	}
+	// The desktop app keeps its accounts beside the default egress.json.
+	if egressPath == defaultEgressPath(configPath) {
+		if r.records, err = platformRecords(configPath, platform); err != nil {
+			return r, err
+		}
+	}
+	return r, nil
+}
+
+// held reports whether Hive holds an account for this device.
+func (r accountRemoval) held() bool {
+	return r.account.AccountFingerprint != "" || r.account.PendingFingerprint != ""
+}
+
+// nothing reports whether there is nothing to remove, in Hive or here.
+func (r accountRemoval) nothing() bool {
+	return !r.held() && !r.inEgress && len(r.records) == 0
+}
+
+// release has Hive forget the account.
+func (r accountRemoval) release(ctx context.Context) error {
+	return removePlatformAccount(ctx, httpClient(), r.state, r.platform)
+}
+
+// stopSupply removes the platform from the egress file.
+func (r accountRemoval) stopSupply(ctx context.Context) error {
+	return removeEgressSource(ctx, r.egressPath, r.platform)
+}
+
+// forgetRecords drops the platform from the desktop app's list.
+func (r accountRemoval) forgetRecords() error {
+	return forgetDesktopRecords(r.configPath, r.platform)
 }
 
 // egressSupplies reports whether the egress file supplies platform's

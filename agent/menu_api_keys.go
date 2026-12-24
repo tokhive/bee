@@ -311,41 +311,62 @@ func (m *managementMenu) removeKey(id string) error {
 		return nil
 	}
 	m.note(m.keyName(view), m.keyName(view))
-	unlock, running, err := holdUnlessRunning(m.configPath)
+	unlock, service, err := m.holdForRemoval()
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	// A running Bee keeps supplying the key it started with, so it stops
-	// first: the background service is stopped and started again around the
-	// removal, and any other Bee has to be stopped by hand.
-	service := false
-	if running {
-		state, err := m.serviceState()
-		if err != nil || state.ActiveState != "active" {
-			_, err := lockDevice(m.configPath)
-			return err
-		}
-		service = true
-	}
 	summary := m.text("Remove this key? Bee stops supplying it and Hive forgets it.", "删除这个 Key？Bee 将停止共享它，Hive 也会注销它。")
 	if view.Managed != apiKeyManagedDesktop {
 		summary += "\n" + fmt.Sprintf(m.text("The key file %s is left where it is.", "Key 文件 %s 会保留。"), view.file)
 	}
 	if service {
-		summary += "\n" + m.text("The background service is stopped and started again; current work may be interrupted.", "后台服务会先停止再重新启动，可能中断当前任务。")
+		summary += "\n" + m.serviceRestartNote()
 	}
 	ok, err = m.confirm(summary)
 	if err != nil || !ok {
 		return err
 	}
-	if !service {
+	return m.removeStopped(service, func() error {
 		warning, err := removeKeyHere(m.ctx, files, view)
 		if err != nil {
 			return err
 		}
 		m.keyRemoved(warning)
 		return nil
+	})
+}
+
+// holdForRemoval makes sure no Bee supplies what is about to be removed: a
+// running one keeps what it started with, so it stops first. It takes the
+// device configuration's lock, or reports that the background service holds
+// it, which removeStopped then stops; any other running Bee is an error, as
+// it has to be stopped by hand.
+func (m *managementMenu) holdForRemoval() (unlock func(), service bool, err error) {
+	unlock, running, err := holdUnlessRunning(m.configPath)
+	if err != nil || !running {
+		return unlock, false, err
+	}
+	if state, err := m.serviceState(); err == nil && state.ActiveState == "active" {
+		return unlock, true, nil
+	}
+	unlock, err = lockDevice(m.configPath)
+	return unlock, false, err
+}
+
+func (m *managementMenu) serviceRestartNote() string {
+	return m.text("The background service is stopped and started again; current work may be interrupted.", "后台服务会先停止再重新启动，可能中断当前任务。")
+}
+
+// errStayStopped wraps a removal's failure after which Bee must not start
+// again, since it would undo the part that was done.
+var errStayStopped = errors.New("the background service stays stopped")
+
+// removeStopped runs remove under the lock holdForRemoval took, or, when
+// the background service holds it, with that service stopped around it.
+func (m *managementMenu) removeStopped(service bool, remove func() error) error {
+	if !service {
+		return remove()
 	}
 	if _, err := m.service.apply(m.ctx, "stop"); err != nil {
 		return err
@@ -356,17 +377,15 @@ func (m *managementMenu) removeKey(id string) error {
 			return err
 		}
 		defer held()
-		warning, err := removeKeyHere(m.ctx, files, view)
-		if err != nil {
-			return err
-		}
-		m.keyRemoved(warning)
-		return nil
+		return remove()
 	}()
-	// The service was running, so it starts again whether or not the key
-	// went, unless the key was the last thing supplied: then egress.json is
-	// gone and the service would not start.
-	if _, err := os.Lstat(files.egressPath()); errors.Is(err, os.ErrNotExist) {
+	if errors.Is(removed, errStayStopped) {
+		return removed
+	}
+	// The service was running, so it starts again whether or not the
+	// removal went through, unless it took the last thing supplied: then
+	// egress.json is gone and the service would not start.
+	if _, err := os.Lstat(m.egressPath); errors.Is(err, os.ErrNotExist) {
 		m.note("Nothing is left to supply, so the background service stays stopped. Add a key or start supplying an account under Supplied accounts, then start it.", "已经没有可供给的内容，后台服务保持停止。请先添加 Key 或在「供给账号」中开始供给，再启动服务。")
 		return removed
 	}

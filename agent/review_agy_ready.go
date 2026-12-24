@@ -147,6 +147,10 @@ type agySignInCheckResult struct {
 	creditsEnabled bool
 	pausedUntil    time.Time
 	pauseFallback  bool
+	// windows are the usage windows of the answer and answeredAt when it
+	// came, for status reports.
+	windows    []beewire.QuotaWindow
+	answeredAt time.Time
 }
 
 // agySignInCheck asks agy for the account's quota, which needs the sign-in and
@@ -177,6 +181,8 @@ func agySignInCheck(ctx context.Context, agy, proxy string) agySignInCheckResult
 				creditsEnabled: agyUsesAICredits(home),
 				pausedUntil:    pausedUntil,
 				pauseFallback:  pauseFallback,
+				windows:        agyUsageWindows(answer, now),
+				answeredAt:     now,
 			}
 		}
 		return agySignInCheckResult{
@@ -580,6 +586,7 @@ func (w *reviewWorker) refreshAgy(ctx context.Context) {
 		w.agyChecked = checkedAt
 		w.mu.Unlock()
 		w.applyAgyUsageObservation(res.buckets, res.creditsEnabled, checkedAt)
+		w.observeQuota(beewire.AgentReviewAgy, res.windows, res.answeredAt, false)
 		return
 	}
 	var res agySignInCheckResult
@@ -597,9 +604,13 @@ func (w *reviewWorker) refreshAgy(ctx context.Context) {
 	checkedAt := time.Now()
 	if res.problem.Why == "" {
 		w.applyAgyUsageObservation(res.buckets, res.creditsEnabled, checkedAt)
+		w.observeQuota(beewire.AgentReviewAgy, res.windows, res.answeredAt, false)
 	}
 	w.mu.Lock()
 	w.agyUnready, w.agyChecked = res.problem, checkedAt
+	if res.problem.Why != "" {
+		w.forgetAgyQuotaLocked()
+	}
 	if res.problem.Why == "" && was.Why != "" {
 		delete(w.blockedNoted, beewire.AgentReviewAgy)
 	}
@@ -625,6 +636,7 @@ func (w *reviewWorker) agyNotReady() string {
 func (w *reviewWorker) agyBroke(problem agyProblem) {
 	w.mu.Lock()
 	w.agyUnready, w.agyChecked = problem, time.Now()
+	w.forgetAgyQuotaLocked()
 	w.mu.Unlock()
 	w.status.publish(controlEvent{Name: "review", Data: map[string]string{"changed": "executors"}})
 }

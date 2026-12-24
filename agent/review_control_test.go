@@ -156,6 +156,7 @@ func TestControlReviewSwitchAndStatus(t *testing.T) {
 	worker.running["task-1"] = &reviewActive{task: beewire.AgentReviewTask{ID: "task-1", Repository: "acme/web", PullRequest: 412, Model: "claude-sonnet-5-5"}, started: time.Now()}
 	egress.review = worker
 	client, status, _ := startControl(t, hive.URL, egress)
+	worker.state, _ = status.device()
 	events, unsubscribe := status.subscribe()
 	defer unsubscribe()
 
@@ -184,8 +185,11 @@ func TestControlReviewSwitchAndStatus(t *testing.T) {
 		t.Fatalf("PUT on = %d %+v", code, review)
 	}
 	worker.mu.Lock()
-	on := worker.enabled
+	on, confirmed := worker.enabled, worker.reporting.confirmed == reviewPairing(worker.state)
 	worker.mu.Unlock()
+	if !confirmed {
+		t.Fatal("Hive's answer did not confirm the pairing for status reports")
+	}
 	if !on || puts.Load() != 1 {
 		t.Fatalf("the worker did not follow the switch: enabled=%v puts=%d", on, puts.Load())
 	}

@@ -354,6 +354,7 @@ func accountSource(platform string, found accountDetection, connectProxy string)
 
 // startSources runs an account's source on the live connection.
 func (r *desktopRunner) startSources(platform string, sub *egressConfig) {
+	sub.review = r.egress.review
 	for _, source := range sub.fileSources() {
 		source.targets = sub.Targets
 		if err := r.egress.sources().add(source); err != nil {
@@ -694,6 +695,7 @@ func (r *desktopRunner) restartSource(ctx context.Context, platform string) {
 		slog.Warn("account source not restarted", "module", "accounts", "platform", platform, "error", err.Error())
 		return
 	}
+	sub.review = r.egress.review
 	for _, source := range sub.fileSources() {
 		if source.name != sourceName(platform) {
 			continue

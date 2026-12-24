@@ -114,6 +114,9 @@ type reviewWorker struct {
 	// name none, as an older Bee's do, and that Hive hands out reviews only.
 	// It holds until the Bee restarts.
 	plainClaims bool
+	// reporting is what the status reports to Hive remember; claims never
+	// read it (review_status.go).
+	reporting reviewStatusState
 }
 
 // reviewActive is a task the Bee is running, as the control interface lists
@@ -144,6 +147,12 @@ func newReviewWorker(ctx context.Context, proxy string, status *runStatus) *revi
 func (w *reviewWorker) start(ctx context.Context, state localState) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if reviewPairing(w.state) != reviewPairing(state) {
+		// A new pairing hears nothing seen for the old one: ask it for its
+		// switch, and check agy again, before reporting to it.
+		w.reporting = reviewStatusState{since: time.Now(), sending: w.reporting.sending}
+		w.switchChecked, w.agyChecked = time.Time{}, time.Time{}
+	}
 	w.state = state
 	if w.loop == nil || w.loop.Err() != nil {
 		w.loop = ctx
@@ -195,6 +204,7 @@ func (w *reviewWorker) locate(ctx context.Context) {
 	if agyChanged {
 		w.agyUnready, w.agyChecked = agyProblem{}, time.Time{}
 		w.agyUsagePauses = nil
+		w.forgetAgyQuotaLocked()
 		delete(w.blockedNoted, beewire.AgentReviewAgy)
 	}
 	w.mu.Unlock()
@@ -386,7 +396,11 @@ func (w *reviewWorker) switchOn(ctx context.Context) bool {
 		return enabled
 	}
 	var current beewire.AgentReviewSwitch
-	err := callState(ctx, w.client, w.device(), "/api/bee/agent-review", http.MethodGet, nil, &current)
+	device := w.device()
+	err := callState(ctx, w.client, device, "/api/bee/agent-review", http.MethodGet, nil, &current)
+	if err == nil {
+		w.confirmPairing(device, current.Enabled)
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err == nil {
@@ -407,6 +421,7 @@ func (w *reviewWorker) run(ctx context.Context) {
 		if !w.draining() && w.switchOn(ctx) {
 			w.refreshAgy(ctx)
 			w.claim(ctx)
+			w.reportStatus(ctx)
 		}
 		select {
 		case <-ctx.Done():

@@ -390,6 +390,9 @@ func (w *reviewWorker) runClaude(ctx context.Context, run *reviewRun, task beewi
 				run.halt(beewire.AgentReviewCapReached)
 			}
 		case "rate_limit_event":
+			if window, ok := claudeEventWindow(event.RateLimit); ok {
+				w.observeQuota(beewire.AgentReviewClaude, []beewire.QuotaWindow{window}, time.Now(), false)
+			}
 			if info := event.RateLimit; info.pausesClaude() {
 				w.limited(time.Unix(info.ResetsAt, 0))
 			}
@@ -512,6 +515,11 @@ type reviewRateLimit struct {
 	Status        string `json:"status"`
 	ResetsAt      int64  `json:"resetsAt"`
 	RateLimitType string `json:"rateLimitType"`
+	// Utilization is the share of the window used, from 0 to 1
+	// as in Anthropic's rate limit headers. It is kept
+	// raw: only status reports read it, and an odd value must not lose the
+	// limit.
+	Utilization json.RawMessage `json:"utilization"`
 }
 
 // pausesClaude reports whether claude stops taking review tasks until

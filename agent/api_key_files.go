@@ -340,6 +340,11 @@ func (f apiKeyFiles) discard(view apiKeyView) error {
 	if view.Managed != apiKeyManagedDesktop {
 		return nil
 	}
+	unlock, err := lockEgress(f.egressPath())
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	records, err := readAPIKeys(f.configPath)
 	if err != nil {
 		return err

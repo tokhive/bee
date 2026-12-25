@@ -15,7 +15,8 @@ var egressLockWait = 5 * time.Second
 // lockEgress keeps the egress configuration at path from being changed by
 // another process, or by another part of this one, until unlock. Whoever
 // changes the file holds it from reading what is there to replacing it, and
-// never while waiting for the provider to answer or for the network.
+// never while waiting for the provider to answer or for the network. It guards
+// api_keys.json as well, which is changed together with the keys named there.
 //
 // It is not the device configuration's lock, which a running Bee holds for as
 // long as it runs: what Bee supplies may be changed meanwhile. The lock file

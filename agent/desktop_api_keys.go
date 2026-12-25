@@ -420,6 +420,9 @@ func (r *desktopRunner) ownKey(_ context.Context, id string) (apiKeyView, error)
 	return r.keyFiles().own(id)
 }
 
+// updateKeyRecord changes the record of the key with id. The caller holds
+// lockEgress, which keeps api_keys.json from other processes too: bee api-key
+// add writes both files while this Bee runs.
 func (r *desktopRunner) updateKeyRecord(id string, change func(*apiKeyRecord)) error {
 	records, err := readAPIKeys(r.configPath)
 	if err != nil {
@@ -440,6 +443,11 @@ func (r *desktopRunner) renameAPIKey(ctx context.Context, id, name string) (apiK
 	if len([]rune(name)) > 40 {
 		return apiKeyView{}, refuse(http.StatusBadRequest, "invalid_request", "name must be at most 40 characters")
 	}
+	unlock, err := lockEgress(defaultEgressPath(r.configPath))
+	if err != nil {
+		return apiKeyView{}, err
+	}
+	defer unlock()
 	view, err := r.ownKey(ctx, id)
 	if err != nil {
 		return apiKeyView{}, err
@@ -472,6 +480,16 @@ func (r *desktopRunner) replaceAPIKey(ctx context.Context, id, key string) (apiK
 	}
 	checked, err := files.check(ctx, request, id)
 	if err != nil {
+		return apiKeyView{}, err
+	}
+	// The provider has answered; from here on only files are read and written.
+	unlock, err := lockEgress(files.egressPath())
+	if err != nil {
+		return apiKeyView{}, err
+	}
+	defer unlock()
+	// The same key may have been added while the provider was asked.
+	if err := files.refuseAdded(key, id); err != nil {
 		return apiKeyView{}, err
 	}
 	if err := writePrivateFile(view.file, []byte(key+"\n"), ".key-*"); err != nil {

@@ -39,7 +39,7 @@ func lockEgress(path string) (unlock func(), err error) {
 	}
 }
 
-// egressSnapshot is what the egress configuration at path holds, nil when
+// egressSnapshot is what the egress configuration at path holds, nil only when
 // there is none, for replaceEgress to tell whether it changed since.
 func egressSnapshot(path string) ([]byte, error) {
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
@@ -67,7 +67,7 @@ func replaceEgressLocked(path string, before, raw []byte) error {
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(current, before) {
+	if (current == nil) != (before == nil) || !bytes.Equal(current, before) {
 		return fail("BEE-CONFIG-CHANGED", path)
 	}
 	return writePrivateFile(path, raw, ".egress-*")

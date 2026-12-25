@@ -370,3 +370,22 @@ func TestReplacingUnderTheLockKeepsWhatAnEditorSaved(t *testing.T) {
 		t.Errorf("egress = %s", after)
 	}
 }
+
+// A file that was not there when it was read is a change even while it is
+// still empty.
+func TestReplacingKeepsAnEmptyFileCreatedMeanwhile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "egress.json")
+	before, err := egressSnapshot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivateFile(path, nil, ".fixture-*"); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _, _ := Coded(replaceEgress(path, before, []byte(claudeOnlyEgress))); code != "BEE-CONFIG-CHANGED" {
+		t.Errorf("code = %q", code)
+	}
+	if after, err := os.ReadFile(path); err != nil || len(after) != 0 {
+		t.Errorf("egress = %s, %v", after, err)
+	}
+}

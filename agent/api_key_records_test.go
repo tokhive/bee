@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/tokhive/bee/beewire"
 )
 
 // whileAddRecords has another process add a key, and runs change once that
@@ -42,24 +44,19 @@ func whileAddRecords(t *testing.T, r *desktopRunner, key string, change func() e
 // older reading of api_keys.json over what the other wrote.
 func TestKeyRecordsKeepAChangeMadeWhileAKeyIsAdded(t *testing.T) {
 	for name, test := range map[string]struct {
-		before func(r *desktopRunner, key apiKeyView) error
 		change func(r *desktopRunner, key apiKeyView) error
 		want   []string // name and last characters of each key
 	}{
-		"rename": {nil, func(r *desktopRunner, key apiKeyView) error {
+		"rename": {func(r *desktopRunner, key apiKeyView) error {
 			_, err := r.renameAPIKey(context.Background(), key.ID, "Home")
 			return err
 		}, []string{"Home AAAA", " BBBB"}},
-		"replace": {nil, func(r *desktopRunner, key apiKeyView) error {
+		"replace": {func(r *desktopRunner, key apiKeyView) error {
 			_, err := r.replaceAPIKey(context.Background(), key.ID, "good-key-CCCC")
 			return err
 		}, []string{"Work CCCC", " BBBB"}},
-		// A removal first takes the key out of egress.json, then asks Hive,
-		// and only then forgets the record: the add falls in between.
 		"remove": {func(r *desktopRunner, key apiKeyView) error {
-			return r.keyFiles().unlist(key)
-		}, func(r *desktopRunner, key apiKeyView) error {
-			return r.keyFiles().discard(key)
+			return r.removeAPIKey(context.Background(), key.ID)
 		}, []string{" BBBB"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -67,11 +64,6 @@ func TestKeyRecordsKeepAChangeMadeWhileAKeyIsAdded(t *testing.T) {
 			first, err := r.addAPIKey(context.Background(), apiKeyRequest{Kind: "openai_api", Key: "good-key-AAAA", Name: "Work"})
 			if err != nil {
 				t.Fatal(err)
-			}
-			if test.before != nil {
-				if err := test.before(r, first); err != nil {
-					t.Fatal(err)
-				}
 			}
 			whileAddRecords(t, r, "good-key-BBBB", func() error { return test.change(r, first) })
 			records, err := readAPIKeys(r.configPath)
@@ -123,5 +115,64 @@ func TestReplacingWithAKeyAddedMeanwhileIsRefused(t *testing.T) {
 	views, err := elsewhere.views()
 	if err != nil || len(views) != 2 || views[0].KeyFingerprint == views[1].KeyFingerprint {
 		t.Errorf("keys = %+v, %v", views, err)
+	}
+}
+
+// What a removal changes on this machine is done before Hive is asked, so
+// another change that then holds the lock cannot leave the key's file and
+// record behind, where no command would find them again. The lock is free
+// while Hive answers.
+func TestRemovingAKeyLeavesNothingWhenTheLockIsTakenMeanwhile(t *testing.T) {
+	for name, remove := range map[string]func(r *desktopRunner, key apiKeyView) error{
+		"desktop app": func(r *desktopRunner, key apiKeyView) error {
+			return r.removeAPIKey(context.Background(), key.ID)
+		},
+		"command": func(r *desktopRunner, key apiKeyView) error {
+			warning, err := removeKeyHere(context.Background(), r.keyFiles(), key)
+			if warning != "" {
+				t.Errorf("warning = %q", warning)
+			}
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, hive := newKeysRunner(t)
+			key, err := r.addAPIKey(context.Background(), apiKeyRequest{Kind: "openai_api", Key: "good-key-AAAA"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The command reads the pairing from its file.
+			if err := saveState(r.configPath, localState{Hive: hive.URL, Name: "laptop", Credential: "bee_" + strings.Repeat("d", 43), Identity: &beewire.Identity{ID: "dev_1"}}); err != nil {
+				t.Fatal(err)
+			}
+			wait := egressLockWait
+			t.Cleanup(func() { egressLockWait = wait })
+			egressLockWait = 50 * time.Millisecond
+			unlock := func() {}
+			hive.mu.Lock()
+			hive.releasing = func() {
+				held, err := lockEgress(defaultEgressPath(r.configPath))
+				if err != nil {
+					t.Errorf("the lock is held while Hive is asked: %v", err)
+					return
+				}
+				unlock = held
+			}
+			hive.mu.Unlock()
+			err = remove(r, key)
+			unlock()
+			if err != nil {
+				t.Errorf("err = %v", err)
+			}
+			if calls := hive.recorded(); len(calls) == 0 || !strings.HasPrefix(calls[len(calls)-1], "RELEASE") {
+				t.Errorf("Hive calls = %v", calls)
+			}
+			if _, err := os.Stat(key.file); !os.IsNotExist(err) {
+				t.Errorf("the key's file stays: %v", err)
+			}
+			if records, err := readAPIKeys(r.configPath); err != nil || len(records) != 0 {
+				t.Errorf("records = %+v, %v", records, err)
+			}
+		})
 	}
 }

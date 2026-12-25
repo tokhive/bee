@@ -315,7 +315,7 @@ func TestEgressEditGivesUpOnALockThatStaysHeld(t *testing.T) {
 		"replace":  func() error { return replaceEgress(path, before, []byte("{}")) },
 		"sign-in":  func() error { _, err := addAntigravitySupply(context.Background(), path); return err },
 		"models":   func() error { return files.selectModels("openai_api", []string{"gpt-6"}, false) },
-		"key left": func() error { return files.unlist(apiKeyView{Kind: "openai_api"}) },
+		"key left": func() error { _, err := files.remove(apiKeyView{Kind: "openai_api"}); return err },
 	} {
 		if code, _, _, _ := Coded(change()); code != "BEE-CONFIG-BUSY" {
 			t.Errorf("%s: code = %q", name, code)

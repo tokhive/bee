@@ -578,8 +578,8 @@ func (r *desktopRunner) resumeAPIKey(ctx context.Context, id string) (beewire.Of
 }
 
 // removeAPIKey stops supplying a key the app added and forgets it. Hive stops
-// sending it work first and its streams are given time to finish; then the
-// source stops carrying it, Hive forgets it and its file goes.
+// sending it work first and its streams are given time to finish; then its
+// file goes, the source stops carrying it and Hive forgets it.
 func (r *desktopRunner) removeAPIKey(ctx context.Context, id string) error {
 	r.accountsMu.Lock()
 	defer r.accountsMu.Unlock()
@@ -601,9 +601,12 @@ func (r *desktopRunner) removeAPIKey(ctx context.Context, id string) error {
 		}
 	}
 	files := r.keyFiles()
-	if err := files.unlist(view); err != nil {
+	unlisted, err := files.remove(view)
+	if !unlisted {
 		return err
 	}
+	// Not supplied any more, so its source stops and Hive forgets it even if
+	// a file of it could not be deleted, which err then says.
 	r.reloadKeySource(view.Kind, true)
 	if binding == bindingPaired && view.KeyFingerprint != "" {
 		if err := releaseKey(ctx, r.client, state, view); err != nil {
@@ -611,7 +614,7 @@ func (r *desktopRunner) removeAPIKey(ctx context.Context, id string) error {
 			slog.Warn("Hive keeps the removed API key until it goes offline", "module", "accounts", "platform", view.Kind, "error", err.Error())
 		}
 	}
-	if err := files.discard(view); err != nil {
+	if err != nil {
 		return err
 	}
 	slog.Info("API key removed", "module", "accounts", "platform", view.Kind)

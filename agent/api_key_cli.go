@@ -401,11 +401,12 @@ func resumeAPIKeyCommand(ctx context.Context, files apiKeyFiles, id string, out 
 }
 
 // removeKeyHere removes a key while no Bee runs with the configuration: it
-// leaves the egress configuration, Hive forgets it, and a key Bee added is
-// deleted. A Hive that cannot be asked keeps the key until it goes offline,
+// leaves the egress configuration, a key Bee added is deleted, and Hive
+// forgets it. A Hive that cannot be asked keeps the key until it goes offline,
 // which the warning says.
 func removeKeyHere(ctx context.Context, files apiKeyFiles, view apiKeyView) (warning string, err error) {
-	if err := files.unlist(view); err != nil {
+	unlisted, err := files.remove(view)
+	if !unlisted {
 		return "", err
 	}
 	if state, err := pairedState(files.configPath); err == nil && view.KeyFingerprint != "" {
@@ -416,7 +417,7 @@ func removeKeyHere(ctx context.Context, files apiKeyFiles, view apiKeyView) (war
 			}
 		}
 	}
-	return warning, files.discard(view)
+	return warning, err
 }
 
 // holdUnlessRunning takes the device configuration's lock for a change a

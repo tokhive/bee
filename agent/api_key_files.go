@@ -311,15 +311,28 @@ func (f apiKeyFiles) selectModels(kind string, models []string, ownOnly bool) er
 	return writeKeyEntry(path, kind, &entry)
 }
 
-// unlist takes the key's file out of its kind's entry in the egress
-// configuration, and the entry with its upstream out when it was the last.
-func (f apiKeyFiles) unlist(view apiKeyView) error {
-	path := f.egressPath()
-	unlock, err := lockEgress(path)
+// remove takes the key out of everything this machine keeps of it, under one
+// lock: were the lock let go in between, a wait for it could then fail and
+// leave the key's file and record behind, where nothing lists the key any
+// more. With unlisted, the key is no longer supplied even if err says that
+// not all of it is gone. Having Hive forget it is the caller's, afterwards.
+func (f apiKeyFiles) remove(view apiKeyView) (unlisted bool, err error) {
+	unlock, err := lockEgress(f.egressPath())
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer unlock()
+	if err := f.unlist(view); err != nil {
+		return false, err
+	}
+	return true, f.discard(view)
+}
+
+// unlist takes the key's file out of its kind's entry in the egress
+// configuration, and the entry with its upstream out when it was the last.
+// The caller holds lockEgress.
+func (f apiKeyFiles) unlist(view apiKeyView) error {
+	path := f.egressPath()
 	entries, err := keyEntries(path)
 	if err != nil {
 		return err
@@ -336,15 +349,11 @@ func (f apiKeyFiles) unlist(view apiKeyView) error {
 
 // discard forgets a key Bee added: its record and its file. A key written in
 // the egress configuration by hand has neither, and its file is left alone.
+// The caller holds lockEgress.
 func (f apiKeyFiles) discard(view apiKeyView) error {
 	if view.Managed != apiKeyManagedDesktop {
 		return nil
 	}
-	unlock, err := lockEgress(f.egressPath())
-	if err != nil {
-		return err
-	}
-	defer unlock()
 	records, err := readAPIKeys(f.configPath)
 	if err != nil {
 		return err

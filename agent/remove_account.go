@@ -151,7 +151,7 @@ func removeAccountCommand(ctx context.Context, args []string, out io.Writer) err
 			return nil
 		}
 		// The menu can change the egress file while this waits for the
-		// answer, as that takes no lock.
+		// answer, as that needs no device lock.
 		now, err := read()
 		if err != nil {
 			return err
@@ -301,7 +301,7 @@ func (r accountRemoval) release(ctx context.Context) error {
 
 // suppliedSince reports whether the egress file supplies the platform now
 // though it did not when r was read. Another menu can add it at any time, as
-// that takes no lock, and Bee would register a released account from it.
+// that needs no device lock, and Bee would register a released account from it.
 func (r accountRemoval) suppliedSince(ctx context.Context) (bool, error) {
 	if r.inEgress {
 		return false, nil

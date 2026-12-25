@@ -184,6 +184,14 @@ var problems = map[string]problem{
 		`claude.store is neither "keychain" nor "file"`,
 		`set claude.store to "keychain" on macOS or "file" on Linux, or run bee setup to write it`,
 	},
+	"BEE-CONFIG-BUSY": {
+		"another Bee command is changing the egress configuration",
+		"wait for it to finish, then try again",
+	},
+	"BEE-CONFIG-CHANGED": {
+		"the egress configuration changed before the new one was saved, so it was not overwritten",
+		"run the command again to start from how it stands now",
+	},
 	"BEE-DEVICE-CONFIG": {
 		"the Bee device configuration cannot be used",
 		"configuration kept; fix the reported JSON or path issue; " + privateFilePermissionFix + "; then start again",

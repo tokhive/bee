@@ -265,7 +265,7 @@ func (r *confirmReader) Read(p []byte) (int, error) {
 }
 
 // Another menu can start supplying the platform while the confirmation is
-// open, whether or not the service runs, since that takes no lock. The page
+// open, whether or not the service runs, since that needs no device lock. The page
 // did not say that entry would go, and releasing the account beside it would
 // have Bee register it again, so nothing is removed.
 func TestMenuRemoveAccountStopsWhenTheLocalSupplyChanged(t *testing.T) {

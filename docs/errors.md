@@ -134,6 +134,14 @@ The reseller key file can't be used. `reseller.key_file` must be an absolute pat
 
 `claude.store` is neither `keychain` nor `file`. Use `"keychain"` on macOS, where Claude Code keeps its login in the Keychain, and `"file"` on Linux, where it keeps it in `.credentials.json` in its configuration directory. Running `bee setup` writes the right value.
 
+### BEE-CONFIG-BUSY
+
+Another Bee command, menu or the desktop app is changing the egress configuration, and did not finish within a few seconds. Nothing was changed; wait for it to finish, then try again. Changes take turns through `egress.json.lock` beside the egress configuration. That file is empty and stays there, and a process that ends releases it, so there is no need to delete it. A Bee that is only running does not hold it.
+
+### BEE-CONFIG-CHANGED
+
+The egress configuration changed after Bee read it and before Bee saved its own change, for example because another menu added an account while `bee setup` or the menu's full account selection was waiting for your answers, or because the file was saved in an editor. To keep that change, Bee did not overwrite the file. Run the command again to start from the configuration as it is now.
+
 ## Setup
 
 Errors from `bee setup`, and from `bee run` when it has no egress configuration. For the steps, see [README · Getting started](../README.md#getting-started).

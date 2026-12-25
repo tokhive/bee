@@ -1,7 +1,6 @@
 package bee
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -29,7 +28,12 @@ const (
 // every account found, this one among them. A configuration setup leaves to
 // the provider is left to them too.
 func addAntigravitySupply(ctx context.Context, path string) (antigravitySupply, error) {
-	before, err := configurationSnapshot(path)
+	unlock, err := lockEgress(path)
+	if err != nil {
+		return antigravityNotSupplied, err
+	}
+	defer unlock()
+	before, err := egressSnapshot(path)
 	if err != nil {
 		return antigravityNotSupplied, err
 	}
@@ -77,14 +81,7 @@ func addAntigravitySupply(ctx context.Context, path string) (antigravitySupply, 
 	if err != nil {
 		return antigravityNotSupplied, err
 	}
-	current, err := configurationSnapshot(path)
-	if err != nil {
-		return antigravityNotSupplied, err
-	}
-	if !bytes.Equal(current, before) {
-		return antigravityNotSupplied, fmt.Errorf("%s changed during the sign-in; it was not overwritten", path)
-	}
-	if err := writePrivateFile(path, append(raw, '\n'), ".egress-*"); err != nil {
+	if err := replaceEgressLocked(path, before, append(raw, '\n')); err != nil {
 		return antigravityNotSupplied, fmt.Errorf("save supply configuration %s: %w", path, err)
 	}
 	return antigravityAdded, nil

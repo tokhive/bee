@@ -307,11 +307,12 @@ func (r *desktopRunner) addAPIKey(ctx context.Context, request apiKeyRequest) (a
 }
 
 // writeKeyEntry sets kind's entry in the egress configuration, or with nil
-// removes it, adding or dropping the key's upstream with it.
+// removes it, adding or dropping the key's upstream with it. The caller holds
+// lockEgress since it read the entry that this one replaces.
 func writeKeyEntry(path, kind string, entry *keyEntry) error {
 	target := apiKeyPlatforms[kind].target
 	check := func() error { _, err := readEgressShape(path); return err }
-	return editEgressChecked(path, check, func(fields map[string]json.RawMessage, targets []string) []string {
+	return editEgressLocked(path, check, func(map[string]json.RawMessage) error { return nil }, func(fields map[string]json.RawMessage, targets []string) []string {
 		if entry == nil {
 			delete(fields, kind)
 			if slices.Contains(keyUpstreamsOf(fields), target) || slices.Contains(subscriptionUpstreamsOf(fields), target) {
@@ -419,6 +420,9 @@ func (r *desktopRunner) ownKey(_ context.Context, id string) (apiKeyView, error)
 	return r.keyFiles().own(id)
 }
 
+// updateKeyRecord changes the record of the key with id. The caller holds
+// lockEgress, which keeps api_keys.json from other processes too: bee api-key
+// add writes both files while this Bee runs.
 func (r *desktopRunner) updateKeyRecord(id string, change func(*apiKeyRecord)) error {
 	records, err := readAPIKeys(r.configPath)
 	if err != nil {
@@ -439,6 +443,11 @@ func (r *desktopRunner) renameAPIKey(ctx context.Context, id, name string) (apiK
 	if len([]rune(name)) > 40 {
 		return apiKeyView{}, refuse(http.StatusBadRequest, "invalid_request", "name must be at most 40 characters")
 	}
+	unlock, err := lockEgress(defaultEgressPath(r.configPath))
+	if err != nil {
+		return apiKeyView{}, err
+	}
+	defer unlock()
 	view, err := r.ownKey(ctx, id)
 	if err != nil {
 		return apiKeyView{}, err
@@ -471,6 +480,16 @@ func (r *desktopRunner) replaceAPIKey(ctx context.Context, id, key string) (apiK
 	}
 	checked, err := files.check(ctx, request, id)
 	if err != nil {
+		return apiKeyView{}, err
+	}
+	// The provider has answered; from here on only files are read and written.
+	unlock, err := lockEgress(files.egressPath())
+	if err != nil {
+		return apiKeyView{}, err
+	}
+	defer unlock()
+	// The same key may have been added while the provider was asked.
+	if err := files.refuseAdded(key, id); err != nil {
 		return apiKeyView{}, err
 	}
 	if err := writePrivateFile(view.file, []byte(key+"\n"), ".key-*"); err != nil {
@@ -559,8 +578,8 @@ func (r *desktopRunner) resumeAPIKey(ctx context.Context, id string) (beewire.Of
 }
 
 // removeAPIKey stops supplying a key the app added and forgets it. Hive stops
-// sending it work first and its streams are given time to finish; then the
-// source stops carrying it, Hive forgets it and its file goes.
+// sending it work first and its streams are given time to finish; then its
+// file goes, the source stops carrying it and Hive forgets it.
 func (r *desktopRunner) removeAPIKey(ctx context.Context, id string) error {
 	r.accountsMu.Lock()
 	defer r.accountsMu.Unlock()
@@ -582,9 +601,12 @@ func (r *desktopRunner) removeAPIKey(ctx context.Context, id string) error {
 		}
 	}
 	files := r.keyFiles()
-	if err := files.unlist(view); err != nil {
+	unlisted, err := files.remove(view)
+	if !unlisted {
 		return err
 	}
+	// Not supplied any more, so its source stops and Hive forgets it even if
+	// a file of it could not be deleted, which err then says.
 	r.reloadKeySource(view.Kind, true)
 	if binding == bindingPaired && view.KeyFingerprint != "" {
 		if err := releaseKey(ctx, r.client, state, view); err != nil {
@@ -592,7 +614,7 @@ func (r *desktopRunner) removeAPIKey(ctx context.Context, id string) error {
 			slog.Warn("Hive keeps the removed API key until it goes offline", "module", "accounts", "platform", view.Kind, "error", err.Error())
 		}
 	}
-	if err := files.discard(view); err != nil {
+	if err != nil {
 		return err
 	}
 	slog.Info("API key removed", "module", "accounts", "platform", view.Kind)

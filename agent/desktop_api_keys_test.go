@@ -32,6 +32,8 @@ type appKeysHive struct {
 	// old answers as a Hive without per-key pause; unknown as one that
 	// holds no such key.
 	old, unknown bool
+	// releasing, when set, runs while Hive is asked to forget a key.
+	releasing func()
 	// statusDelay slows each status answer; asking and peak count the
 	// status requests in flight and the most at once.
 	statusDelay  time.Duration
@@ -106,6 +108,9 @@ func newAppKeysHive(t *testing.T) *appKeysHive {
 			delete(h.refused, print)
 			json.NewEncoder(w).Encode(beewire.OfficialAPISupply{Platform: platform, KeyFingerprint: print, Ready: len(h.resumed) == 0, Reasons: append([]string{}, h.resumed...), Models: []string{}, UnsoldModels: []string{}, DeniedModels: []string{}})
 		case r.Method == http.MethodDelete && strings.HasPrefix(tail, "keys/"):
+			if h.releasing != nil {
+				h.releasing()
+			}
 			h.calls = append(h.calls, "RELEASE "+platform+" "+strings.TrimPrefix(tail, "keys/")[:8])
 			json.NewEncoder(w).Encode(map[string]string{"status": "released"})
 		default:

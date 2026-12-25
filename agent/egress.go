@@ -301,6 +301,20 @@ func readEgressKeysLater(path string) (*egressConfig, error) {
 // without checking what it names, such as whether each key file can be read:
 // enough to show the keys and to repair one that cannot.
 func readEgressShape(path string) (*egressConfig, error) {
+	raw, err := readEgressFile(path)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := decodeEgress(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// readEgressFile is the egress configuration as it is written, once it is
+// known to be a private regular file.
+func readEgressFile(path string) ([]byte, error) {
 	info, err := os.Lstat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -327,11 +341,7 @@ func readEgressShape(path string) (*egressConfig, error) {
 	if len(raw) > 65536 {
 		return nil, fail("BEE-CONFIG-TOO-LARGE", path)
 	}
-	cfg, err := decodeEgress(raw)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	return cfg, nil
+	return raw, nil
 }
 
 // decodeEgress parses the configuration strictly and says where it is wrong.

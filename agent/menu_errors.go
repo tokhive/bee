@@ -62,6 +62,8 @@ var menuProblemsZH = map[string]problem{
 	"BEE-CONFIG-CAPABILITIES-SOURCE": {"capabilities 需要官方 Codex 账号来源", "添加 codex，或移除 capabilities；Claude 使用 claude.capabilities。"},
 	"BEE-CONFIG-CAPABILITIES-URL":    {"capabilities.local_url 不是本地 HTTP 地址", "移除 local_url，该选项仅用于本地测试。"},
 	"BEE-CONFIG-CLAUDE-STORE":        {"claude.store 配置值无效", "macOS 使用 keychain，Linux 使用 file，或重新选择供给账号。"},
+	"BEE-CONFIG-BUSY":                {"另一个 Bee 命令正在修改供给配置", "等它完成后重试。"},
+	"BEE-CONFIG-CHANGED":             {"保存前供给配置已被修改，因此没有覆盖", "重新选择一次，以当前配置为准。"},
 	"BEE-SETUP-MANUAL":               {"现有供给配置包含菜单无法管理的设置", "手动修改配置，或通过 bee setup --egress-config 在其他位置创建配置。"},
 	"BEE-SETUP-NEEDED":               {"尚未配置供给账号", "进入「供给账号」，选择平台后「开始供给」，然后重启 Bee。"},
 }

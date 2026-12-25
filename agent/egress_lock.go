@@ -56,6 +56,12 @@ func replaceEgress(path string, before, raw []byte) error {
 		return err
 	}
 	defer unlock()
+	return replaceEgressLocked(path, before, raw)
+}
+
+// replaceEgressLocked is replaceEgress for a caller that holds lockEgress. It
+// still compares, as an editor does not take the lock.
+func replaceEgressLocked(path string, before, raw []byte) error {
 	current, err := egressSnapshot(path)
 	if err != nil {
 		return err

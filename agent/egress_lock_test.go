@@ -343,3 +343,30 @@ func TestEgressEditWorksWhileBeeRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// An editor does not take the lock, so holding it is no reason to skip the
+// comparison: what the editor saved since the file was read stays.
+func TestReplacingUnderTheLockKeepsWhatAnEditorSaved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "egress.json")
+	if err := writePrivateFile(path, []byte(claudeOnlyEgress), ".fixture-*"); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := lockEgress(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	before, err := egressSnapshot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivateFile(path, []byte(antigravitySupplyBefore), ".fixture-*"); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _, _ := Coded(replaceEgressLocked(path, before, []byte("{}"))); code != "BEE-CONFIG-CHANGED" {
+		t.Errorf("code = %q", code)
+	}
+	if after, _ := os.ReadFile(path); string(after) != antigravitySupplyBefore {
+		t.Errorf("egress = %s", after)
+	}
+}

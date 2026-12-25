@@ -140,7 +140,7 @@ Another Bee command, menu or the desktop app is changing the egress configuratio
 
 ### BEE-CONFIG-CHANGED
 
-The egress configuration changed while `bee setup` or the menu's full account selection was waiting for your answers, for example because another menu added an account. To keep that change, Bee did not overwrite the file. Run the command again to choose from the configuration as it is now.
+The egress configuration changed after Bee read it and before Bee saved its own change, for example because another menu added an account while `bee setup` or the menu's full account selection was waiting for your answers, or because the file was saved in an editor. To keep that change, Bee did not overwrite the file. Run the command again to start from the configuration as it is now.
 
 ## Setup
 

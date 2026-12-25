@@ -190,7 +190,7 @@ var problems = map[string]problem{
 	},
 	"BEE-CONFIG-CHANGED": {
 		"the egress configuration changed before the new one was saved, so it was not overwritten",
-		"run the command again to choose from how it stands now",
+		"run the command again to start from how it stands now",
 	},
 	"BEE-DEVICE-CONFIG": {
 		"the Bee device configuration cannot be used",

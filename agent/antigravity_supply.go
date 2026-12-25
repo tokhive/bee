@@ -81,7 +81,7 @@ func addAntigravitySupply(ctx context.Context, path string) (antigravitySupply, 
 	if err != nil {
 		return antigravityNotSupplied, err
 	}
-	if err := writePrivateFile(path, append(raw, '\n'), ".egress-*"); err != nil {
+	if err := replaceEgressLocked(path, before, append(raw, '\n')); err != nil {
 		return antigravityNotSupplied, fmt.Errorf("save supply configuration %s: %w", path, err)
 	}
 	return antigravityAdded, nil

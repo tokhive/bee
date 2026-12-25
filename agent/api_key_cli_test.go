@@ -622,3 +622,44 @@ func TestMenuReenableSaysWhyItCannot(t *testing.T) {
 		t.Fatalf("an older Hive: %v", err)
 	}
 }
+
+// Re-enabling a key does not by itself put it back to work: what else holds
+// it back is said, and waiting is advised only when waiting is enough.
+func TestMenuReenableSaysWhatStillHoldsTheKey(t *testing.T) {
+	const wait = "通常一两分钟后恢复接单"
+	for _, c := range []struct {
+		name          string
+		left          []string
+		want, without []string
+	}{
+		{"verifying", []string{beewire.ReasonAPIKeyUnverified}, []string{wait}, []string{"原因"}},
+		{"paused too", []string{beewire.ReasonManuallyPaused, beewire.ReasonAPIKeyUnverified}, []string{"暂不可接单", "已暂停接单", "「暂停 / 恢复接单」", "还不知道这个 Key 能用哪些模型"}, []string{wait}},
+		{"banned", []string{beewire.ReasonBanned}, []string{"暂不可接单", "请联系市场管理员"}, []string{wait}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			config, hive := apiKeyCLIFixture(t)
+			m, out := menuFixture(t, "1\n")
+			m.configPath, m.egressPath = config, defaultEgressPath(config)
+			addKeysForMenu(t, m, map[string]string{"zhipu_api": "good-zhipu-AAAA"})
+			views, _ := m.keyFiles().views()
+			hive.refused[views[0].KeyFingerprint], hive.resumed = beewire.ReasonAPIKeyOutOfCredit, c.left
+			if err := m.resumeAPIKey(views[0].ID); err != nil {
+				t.Fatal(err, out)
+			}
+			_, after, ok := strings.Cut(out.String(), "已重新启用")
+			if !ok {
+				t.Fatalf("not re-enabled: %s", out)
+			}
+			for _, want := range c.want {
+				if !strings.Contains(after, want) {
+					t.Fatalf("missing %q\n%s", want, after)
+				}
+			}
+			for _, not := range c.without {
+				if strings.Contains(after, not) {
+					t.Fatalf("shows %q\n%s", not, after)
+				}
+			}
+		})
+	}
+}

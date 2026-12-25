@@ -27,6 +27,8 @@ type appKeysHive struct {
 	paused map[string]bool
 	// refused holds the reason Hive holds a key back for, until a resume.
 	refused map[string]string
+	// resumed are the reasons left once a key is resumed.
+	resumed []string
 	// old answers as a Hive without per-key pause; unknown as one that
 	// holds no such key.
 	old, unknown bool
@@ -102,7 +104,7 @@ func newAppKeysHive(t *testing.T) *appKeysHive {
 			print := strings.TrimSuffix(strings.TrimPrefix(tail, "keys/"), "/resume")
 			h.calls = append(h.calls, "RESUME "+platform+" "+print[:8])
 			delete(h.refused, print)
-			json.NewEncoder(w).Encode(beewire.OfficialAPISupply{Platform: platform, KeyFingerprint: print, Ready: true, Reasons: []string{}, Models: []string{}, UnsoldModels: []string{}, DeniedModels: []string{}})
+			json.NewEncoder(w).Encode(beewire.OfficialAPISupply{Platform: platform, KeyFingerprint: print, Ready: len(h.resumed) == 0, Reasons: append([]string{}, h.resumed...), Models: []string{}, UnsoldModels: []string{}, DeniedModels: []string{}})
 		case r.Method == http.MethodDelete && strings.HasPrefix(tail, "keys/"):
 			h.calls = append(h.calls, "RELEASE "+platform+" "+strings.TrimPrefix(tail, "keys/")[:8])
 			json.NewEncoder(w).Encode(map[string]string{"status": "released"})

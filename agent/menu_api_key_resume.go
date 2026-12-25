@@ -53,8 +53,15 @@ func (m *managementMenu) resumeAPIKey(id string) error {
 		return err
 	}
 	m.ui.status(m.out, "✓", "32", "Key re-enabled.", "已重新启用。")
-	if containsReason(supply.Reasons, beewire.ReasonAPIKeyUnverified) {
+	switch {
+	case len(supply.Reasons) == 0:
+	case len(supply.Reasons) == 1 && supply.Reasons[0] == beewire.ReasonAPIKeyUnverified:
 		m.note("Hive is checking its models again; it takes work once that is done, usually within a minute or two.", "Hive 正在重新核实它能用的模型，通常一两分钟后恢复接单。")
+	default:
+		// Something else still holds the key back, such as a pause, which
+		// waiting does not clear.
+		view.Supply = &supply
+		m.fields(m.keyRows(view, true, m.localRun())...)
 	}
 	return nil
 }

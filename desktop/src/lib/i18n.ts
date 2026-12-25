@@ -624,6 +624,11 @@ const zh = {
       zhipu_coding: "Coding Plan 只接 Claude Code 和 Codex 的请求。智谱的条款只允许在它列出的编程工具里使用套餐。",
       kimi_coding: "请在 Kimi Code 控制台关掉 Extra Usage 或设上限，否则额度用完后可能从你的余额扣费。",
     } satisfies Record<PlanKind, string>,
+    extraUsage: {
+      off: "Extra Usage 已关闭，额度用完后不会从你的余额扣费。",
+      uncapped: "Extra Usage 已开启，而且没有设每月上限，额度用完后会从你的余额扣费。请在 Kimi Code 控制台关掉它或设上限。",
+      capped: (limit: string, used?: string) => `Extra Usage 已开启，每月上限 ${limit}${used ? `，本月已扣 ${used}` : ""}。额度用完后会从你的余额扣费，到上限为止。`,
+    },
     taken: "已添加",
     next: "下一步",
     keyStep: (n: number) => `第 ${n} 步，共 ${n} 步 · 粘贴 Key`,
@@ -1378,6 +1383,11 @@ const en: Messages = {
       zhipu_coding: "Coding Plan takes only Claude Code's and Codex's requests. Zhipu's terms allow the plan only in the coding tools it lists.",
       kimi_coding: "Turn Extra Usage off in the Kimi Code console, or cap it; otherwise your balance may be charged once the quota is spent.",
     } satisfies Record<PlanKind, string>,
+    extraUsage: {
+      off: "Extra Usage is off: your balance is not charged once the quota is spent.",
+      uncapped: "Extra Usage is on with no monthly cap: your balance is charged once the quota is spent. Turn it off in the Kimi Code console, or cap it.",
+      capped: (limit: string, used?: string) => `Extra Usage is on with a monthly cap of ${limit}${used ? `, ${used} of it charged this month` : ""}. Once the quota is spent, your balance is charged up to the cap.`,
+    },
     taken: "Added",
     next: "Next",
     keyStep: (n: number) => `Step ${n} of ${n} · Paste the key`,

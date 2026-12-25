@@ -74,6 +74,30 @@ type keyUsage struct {
 	Plan       string                `json:"plan,omitempty"`
 	Windows    []beewire.QuotaWindow `json:"windows,omitempty"`
 	Balance    string                `json:"balance,omitempty"`
+	ExtraUsage *extraUsage           `json:"extra_usage,omitempty"`
+}
+
+// extraUsage is how a Kimi membership's Extra Usage is set.
+type extraUsage struct {
+	Enabled      bool   `json:"enabled"`
+	MonthlyLimit string `json:"monthly_limit,omitempty"`
+	MonthlyUsed  string `json:"monthly_used,omitempty"`
+	Currency     string `json:"currency,omitempty"`
+}
+
+// extraUsageOf is the setting a Kimi Code key added in the mock shows, by its
+// first characters: "off", "on" (no cap) or "cap"; Kimi says nothing of any
+// other's.
+func extraUsageOf(key string) *extraUsage {
+	switch {
+	case strings.HasPrefix(key, "off"):
+		return &extraUsage{}
+	case strings.HasPrefix(key, "on"):
+		return &extraUsage{Enabled: true}
+	case strings.HasPrefix(key, "cap"):
+		return &extraUsage{Enabled: true, MonthlyLimit: "200.00", MonthlyUsed: "96.05", Currency: "CNY"}
+	}
+	return nil
 }
 
 // usageOf is what the mock's vendor says a key of kind has left: a Lite plan
@@ -270,6 +294,9 @@ func (m *mock) apiKeyRoutes(mux *http.ServeMux) {
 			m.mu.Lock()
 			if i := slices.IndexFunc(m.w.apiKeys, func(k apiKey) bool { return k.ID == id }); i >= 0 {
 				usage := usageOf(kind, low)
+				if kind == "kimi_coding" {
+					usage.ExtraUsage = extraUsageOf(key)
+				}
 				if low && kind == "kimi_coding" {
 					// A spent plan waits for its quota, not for a top-up.
 					supply := supplyOf(kind, print, m.w.apiKeys[i].Models, beewire.ReasonQuotaExhausted)

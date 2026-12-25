@@ -59,8 +59,11 @@ func (m *managementMenu) keyMenu(id string) error {
 	if err != nil || !ok {
 		return err
 	}
-	return m.loopBuilt(m.keyName(view), func() { m.keyDetails(id) }, func() []menuAction {
-		if _, ok, err := m.keyView(id); err != nil || !ok {
+	// Asked once each time the page is drawn, for its items and its details.
+	var page keyPage
+	return m.loopBuilt(m.keyName(view), func() { m.drawKeyPage(page) }, func() []menuAction {
+		page = m.readKeyPage(id)
+		if page.err != nil || !page.ok {
 			// Removed: the page says so and offers only the way back.
 			return nil
 		}
@@ -77,33 +80,53 @@ func (m *managementMenu) keyMenu(id string) error {
 				return run()
 			}
 		}
-		return []menuAction{
+		var actions []menuAction
+		if page.view.Supply != nil && keyRefused(page.view.Supply.Reasons) {
+			// What the page says to do next, so it comes first.
+			actions = append(actions, menuAction{"Re-enable this key · online", "重新启用此 Key · 联网操作", present(func() error { return m.resumeAPIKey(id) })})
+		}
+		return append(actions, []menuAction{
 			{"Pause or resume new work · online", "暂停 / 恢复接单 · 联网查询", present(func() error { return m.toggleKeyPause(id) })},
 			{"Choose models", "选择共享模型", present(func() error { return m.chooseKeyModels(view.Kind) })},
 			{"Remove this key", "删除此 Key", present(func() error { return m.removeKey(id) })},
-		}
+		}...)
 	})
 }
 
-// keyDetails shows the key with this id, with what Hive says of it.
-func (m *managementMenu) keyDetails(id string) {
-	view, ok, err := m.keyView(id)
+// keyPage is a key as its page shows it: ok is false once the key is gone,
+// and paired says Hive was asked about it.
+type keyPage struct {
+	view       apiKeyView
+	ok, paired bool
+	err        error
+}
+
+// readKeyPage reads the key with this id, with what Hive says of it.
+func (m *managementMenu) readKeyPage(id string) (page keyPage) {
+	page.view, page.ok, page.err = m.keyView(id)
+	if page.err != nil || !page.ok {
+		return page
+	}
+	if state, err := pairedState(m.configPath); err == nil {
+		page.paired = true
+		views := []apiKeyView{page.view}
+		keySupplies(m.ctx, httpClient(), state, views)
+		page.view = views[0]
+	}
+	return page
+}
+
+func (m *managementMenu) drawKeyPage(page keyPage) {
 	switch {
-	case err != nil:
-		m.reportError(err)
+	case page.err != nil:
+		m.reportError(page.err)
 		return
-	case !ok:
+	case !page.ok:
 		m.note("This key has been removed.", "这个 Key 已删除。")
 		return
 	}
-	state, err := pairedState(m.configPath)
-	paired := err == nil
-	if paired {
-		views := []apiKeyView{view}
-		keySupplies(m.ctx, httpClient(), state, views)
-		view = views[0]
-	}
-	rows := append(m.keyRows(view, paired, m.localRun()), [3]string{"Models supplied", "共享模型", strings.Join(view.Models, ", ")})
+	view := page.view
+	rows := append(m.keyRows(view, page.paired, m.localRun()), [3]string{"Models supplied", "共享模型", strings.Join(view.Models, ", ")})
 	if view.KeyFingerprint != "" {
 		rows = append(rows, [3]string{"Fingerprint", "指纹", view.KeyFingerprint[:12] + "…"})
 	}

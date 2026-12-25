@@ -25,6 +25,8 @@ type appKeysHive struct {
 	mu     sync.Mutex
 	calls  []string
 	paused map[string]bool
+	// refused holds the reason Hive holds a key back for, until a resume.
+	refused map[string]string
 	// old answers as a Hive without per-key pause; unknown as one that
 	// holds no such key.
 	old, unknown bool
@@ -41,7 +43,7 @@ func (h *appKeysHive) recorded() []string {
 }
 
 func newAppKeysHive(t *testing.T) *appKeysHive {
-	h := &appKeysHive{paused: map[string]bool{}}
+	h := &appKeysHive{paused: map[string]bool{}, refused: map[string]string{}}
 	h.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/public/models" {
 			// The public price list Bee checks a Vertex AI key with.
@@ -71,6 +73,9 @@ func newAppKeysHive(t *testing.T) *appKeysHive {
 			if h.paused[print] {
 				supply.Reasons = []string{beewire.ReasonManuallyPaused}
 			}
+			if reason := h.refused[print]; reason != "" {
+				supply.Ready, supply.Reasons = false, append(supply.Reasons, reason)
+			}
 			json.NewEncoder(w).Encode(supply)
 		case r.Method == http.MethodPut && tail == "supply" && h.old:
 			http.NotFound(w, r)
@@ -96,6 +101,7 @@ func newAppKeysHive(t *testing.T) *appKeysHive {
 		case r.Method == http.MethodPost && strings.HasPrefix(tail, "keys/") && strings.HasSuffix(tail, "/resume"):
 			print := strings.TrimSuffix(strings.TrimPrefix(tail, "keys/"), "/resume")
 			h.calls = append(h.calls, "RESUME "+platform+" "+print[:8])
+			delete(h.refused, print)
 			json.NewEncoder(w).Encode(beewire.OfficialAPISupply{Platform: platform, KeyFingerprint: print, Ready: true, Reasons: []string{}, Models: []string{}, UnsoldModels: []string{}, DeniedModels: []string{}})
 		case r.Method == http.MethodDelete && strings.HasPrefix(tail, "keys/"):
 			h.calls = append(h.calls, "RELEASE "+platform+" "+strings.TrimPrefix(tail, "keys/")[:8])

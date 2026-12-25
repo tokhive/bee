@@ -119,9 +119,9 @@ func (m *managementMenu) keyCause(r string, view apiKeyView, run localRun) keyCa
 		}
 		return keyCause{why, m.text("On this key's page, choose Choose models and pick models the market sells.", "在这个 Key 的页面选择「选择共享模型」，改选市场在售的模型。")}
 	case beewire.ReasonAPIKeyInvalid:
-		return keyCause{m.text("The provider rejected this key; it may have expired or been deleted.", "服务商拒绝了这个 Key，它可能已失效或被删除。"), m.text("Check the key in the provider's console. To use another key, remove this one and add the new one.", "到服务商后台确认这个 Key；要换用新 Key，先删除此 Key，再添加新 Key。")}
+		return keyCause{m.text("The provider rejected this key; it may have expired or been deleted.", "服务商拒绝了这个 Key，它可能已失效或被删除。"), m.text("Check the key in the provider's console. If it works again, choose Re-enable this key on its page; to use another key, remove this one and add the new one.", "到服务商后台确认这个 Key：已恢复可用时，在这个 Key 的页面选择「重新启用此 Key」；要换用新 Key，先删除此 Key，再添加新 Key。")}
 	case beewire.ReasonAPIKeyOutOfCredit:
-		return keyCause{m.text("The key's account at the provider is out of credit.", "这个 Key 在服务商的账户余额不足。"), m.text("Top up at the provider, then re-enable the key: bee api-key resume --id ID (bee api-key list shows the id).", "到服务商充值，然后重新启用这个 Key：bee api-key resume --id ID（ID 见 bee api-key list）。")}
+		return keyCause{m.text("The key's account at the provider is out of credit.", "这个 Key 在服务商的账户余额不足。"), m.text("Top up at the provider, then choose Re-enable this key on its page.", "到服务商充值，然后在这个 Key 的页面选择「重新启用此 Key」。")}
 	}
 	return keyCause{m.reason(r), ""}
 }

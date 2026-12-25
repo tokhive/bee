@@ -259,14 +259,14 @@ func (m kimiMoney) amount() (string, bool) {
 
 // kimiExtraUsage reads the Extra Usage setting from the wallet /usages
 // carries. It is nil for an account without one, a status Bee does not know,
-// or a cap it cannot read: the app then warns as if it knew nothing, rather
-// than say the balance is safe.
+// or a cap it cannot read or tell the use of: the app then warns as if it knew
+// nothing, rather than say the balance is safe.
 func kimiExtraUsage(wallet json.RawMessage) *extraUsage {
 	var w struct {
-		Status  string    `json:"status"`
-		Capped  bool      `json:"monthlyChargeLimitEnabled"`
-		Limit   kimiMoney `json:"monthlyChargeLimit"`
-		Charged kimiMoney `json:"monthlyUsed"`
+		Status  string     `json:"status"`
+		Capped  *bool      `json:"monthlyChargeLimitEnabled"`
+		Limit   *kimiMoney `json:"monthlyChargeLimit"`
+		Charged kimiMoney  `json:"monthlyUsed"`
 	}
 	if len(wallet) == 0 || json.Unmarshal(wallet, &w) != nil {
 		return nil
@@ -279,8 +279,13 @@ func kimiExtraUsage(wallet json.RawMessage) *extraUsage {
 		return nil
 	}
 	extra := &extraUsage{Enabled: true}
-	if !w.Capped {
+	// Kimi has answered an active wallet with neither the switch nor a cap, which
+	// its own app takes for no cap. A cap without the switch may not apply.
+	if w.Capped == nil && w.Limit == nil || w.Capped != nil && !*w.Capped {
 		return extra
+	}
+	if w.Capped == nil || w.Limit == nil {
+		return nil
 	}
 	limit, ok := w.Limit.amount()
 	if !ok || limit == "0.00" {

@@ -210,12 +210,15 @@ func TestKimiExtraUsage(t *testing.T) {
 	}{
 		{"no wallet", ``, nil},
 		{"off", `"booster_wallet":{"status":"STATUS_DISABLED",` + month + `}`, &extraUsage{}},
-		// As Kimi answered an account without a cap.
+		// As Kimi answered an active wallet: neither the switch nor a cap.
 		{"on, no cap", `"booster_wallet":{"balance":{"type":"BOOSTER","amount":"20000000000","amountLeft":"10336703900","unit":"UNIT_CURRENCY"},"status":"STATUS_ACTIVE","monthlyUsed":{"currency":"CNY","priceInCents":"9663"}}`, &extraUsage{Enabled: true}},
 		{"on, capped", `"booster_wallet":{"status":"STATUS_ACTIVE",` + month + `,"monthlyUsed":{"currency":"CNY","priceInCents":"9605"}}`, &extraUsage{Enabled: true, MonthlyLimit: "200.00", MonthlyUsed: "96.05", Currency: "CNY"}},
 		{"capped, spending not told", `"booster_wallet":{"status":"STATUS_ENABLED",` + month + `}`, &extraUsage{Enabled: true, MonthlyLimit: "200.00", Currency: "CNY"}},
 		{"older name", `"boosterWallet":{"status":"STATUS_ACTIVE"}`, &extraUsage{Enabled: true}},
-		// Neither says the balance is safe.
+		{"cap switched off", `"booster_wallet":{"status":"STATUS_ACTIVE","monthlyChargeLimitEnabled":false,"monthlyChargeLimit":{"currency":"CNY","priceInCents":"20000"}}`, &extraUsage{Enabled: true}},
+		// None says whether the balance is safe.
+		{"cap without its switch", `"booster_wallet":{"status":"STATUS_ACTIVE","monthlyChargeLimit":{"currency":"CNY","priceInCents":"20000"}}`, nil},
+		{"cap with a null switch", `"booster_wallet":{"status":"STATUS_ACTIVE","monthlyChargeLimitEnabled":null,"monthlyChargeLimit":{"currency":"CNY","priceInCents":"20000"}}`, nil},
 		{"cap not told", `"booster_wallet":{"status":"STATUS_ACTIVE","monthlyChargeLimitEnabled":true}`, nil},
 		{"unknown status", `"booster_wallet":{"status":"STATUS_FROZEN"}`, nil},
 		{"another form", `"booster_wallet":{"status":1}`, nil},

@@ -222,8 +222,8 @@ cannot be reached, and `statsold` is a Hive too old to give them
 answers `/v1/explanations` with Bee's own catalog. An import is judged by the
 file's name: `auth.json` or `.credentials.json` imports, a name containing
 `expired` or `scope` fails as such, and any other name is not a credential
-file. A Kimi Code key added in the mock shows Extra Usage off, on or capped when
-it starts with `off`, `on` or `cap`, and a spent quota with `low`. Stop the
+file. A Kimi Code key added or replaced in the mock shows Extra Usage off, on or
+capped when it starts with `off`, `on` or `cap`, and a spent quota with `low`. Stop the
 mock to see the background service stopped.
 
 The window also runs in an ordinary browser against the mock, which is quicker

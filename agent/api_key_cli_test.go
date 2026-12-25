@@ -247,7 +247,7 @@ func TestMenuAddsChoosesAndRemovesAKey(t *testing.T) {
 		t.Fatalf("views = %+v", views)
 	}
 	out.Reset()
-	if m.keyDetails(views[0].ID); !strings.Contains(out.String(), "状态      正在接单") {
+	if m.drawKeyPage(m.readKeyPage(views[0].ID)); !strings.Contains(out.String(), "状态      正在接单") {
 		t.Fatalf("details: %s", out)
 	}
 	m.in.Reset(strings.NewReader("1\n"))
@@ -565,5 +565,101 @@ func TestDesktopAddsClaudeGeminiAndVertexKeys(t *testing.T) {
 	}
 	if _, err := readEgressShape(defaultEgressPath(r.configPath)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A key's page offers to re-enable it only while Hive holds it back for the
+// provider's refusal.
+func TestMenuReenablesAnOutOfCreditKey(t *testing.T) {
+	config, hive := apiKeyCLIFixture(t)
+	m, out := menuFixture(t, "1\n1\n\n0\n")
+	m.configPath, m.egressPath = config, defaultEgressPath(config)
+	m.depth = 1
+	addKeysForMenu(t, m, map[string]string{"zhipu_api": "good-zhipu-AAAA"})
+	views, _ := m.keyFiles().views()
+	hive.refused[views[0].KeyFingerprint] = beewire.ReasonAPIKeyOutOfCredit
+	if err := m.keyMenu(views[0].ID); err != nil {
+		t.Fatal(err, out)
+	}
+	before, after, ok := strings.Cut(out.String(), "已重新启用")
+	if !ok {
+		t.Fatalf("not re-enabled: %s", out)
+	}
+	for _, want := range []string{"账户余额不足", "选择「重新启用此 Key」", "1  重新启用此 Key", "2  暂停 / 恢复接单", "4  删除此 Key"} {
+		if !strings.Contains(before, want) {
+			t.Fatalf("missing %q\n%s", want, before)
+		}
+	}
+	// Drawn again, the page has the key back at work and no longer offers it.
+	if !strings.Contains(after, "正在接单") || !strings.Contains(after, "1  暂停 / 恢复接单") || strings.Contains(after, "重新启用此 Key") {
+		t.Fatalf("after: %s", after)
+	}
+	if calls := hive.recorded(); !slices.Equal(calls, []string{"RESUME zhipu_api " + views[0].KeyFingerprint[:8]}) {
+		t.Fatalf("Hive calls = %v", calls)
+	}
+}
+
+func TestMenuReenableSaysWhyItCannot(t *testing.T) {
+	config, hive := apiKeyCLIFixture(t)
+	m, out := menuFixture(t, "")
+	m.configPath, m.egressPath = config, defaultEgressPath(config)
+	addKeysForMenu(t, m, map[string]string{"zhipu_api": "good-zhipu-AAAA"})
+	views, _ := m.keyFiles().views()
+	id, print := views[0].ID, views[0].KeyFingerprint
+	// A key at work is left alone: re-enabling would have Hive check it anew.
+	if err := m.resumeAPIKey(id); err != nil || !strings.Contains(out.String(), "无需重新启用") || len(hive.recorded()) != 0 {
+		t.Fatalf("a working key: %v %v\n%s", err, hive.recorded(), out)
+	}
+	hive.refused[print] = beewire.ReasonAPIKeyInvalid
+	m.in.Reset(strings.NewReader("1\n"))
+	hive.unknown = true
+	if err := m.resumeAPIKey(id); err == nil || !strings.Contains(err.Error(), "没有带着这个 Key 连上 Hive") {
+		t.Fatalf("a key no Bee here carries: %v", err)
+	}
+	m.in.Reset(strings.NewReader("1\n"))
+	hive.unknown, hive.old = false, true
+	if err := m.resumeAPIKey(id); err == nil || !strings.Contains(err.Error(), "控制台") {
+		t.Fatalf("an older Hive: %v", err)
+	}
+}
+
+// Re-enabling a key does not by itself put it back to work: what else holds
+// it back is said, and waiting is advised only when waiting is enough.
+func TestMenuReenableSaysWhatStillHoldsTheKey(t *testing.T) {
+	const wait = "通常一两分钟后恢复接单"
+	for _, c := range []struct {
+		name          string
+		left          []string
+		want, without []string
+	}{
+		{"verifying", []string{beewire.ReasonAPIKeyUnverified}, []string{wait}, []string{"原因"}},
+		{"paused too", []string{beewire.ReasonManuallyPaused, beewire.ReasonAPIKeyUnverified}, []string{"暂不可接单", "已暂停接单", "「暂停 / 恢复接单」", "还不知道这个 Key 能用哪些模型"}, []string{wait}},
+		{"banned", []string{beewire.ReasonBanned}, []string{"暂不可接单", "请联系市场管理员"}, []string{wait}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			config, hive := apiKeyCLIFixture(t)
+			m, out := menuFixture(t, "1\n")
+			m.configPath, m.egressPath = config, defaultEgressPath(config)
+			addKeysForMenu(t, m, map[string]string{"zhipu_api": "good-zhipu-AAAA"})
+			views, _ := m.keyFiles().views()
+			hive.refused[views[0].KeyFingerprint], hive.resumed = beewire.ReasonAPIKeyOutOfCredit, c.left
+			if err := m.resumeAPIKey(views[0].ID); err != nil {
+				t.Fatal(err, out)
+			}
+			_, after, ok := strings.Cut(out.String(), "已重新启用")
+			if !ok {
+				t.Fatalf("not re-enabled: %s", out)
+			}
+			for _, want := range c.want {
+				if !strings.Contains(after, want) {
+					t.Fatalf("missing %q\n%s", want, after)
+				}
+			}
+			for _, not := range c.without {
+				if strings.Contains(after, not) {
+					t.Fatalf("shows %q\n%s", not, after)
+				}
+			}
+		})
 	}
 }

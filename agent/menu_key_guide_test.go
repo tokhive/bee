@@ -32,6 +32,8 @@ func TestMenuKeyCausesSayWhatToDo(t *testing.T) {
 		{"older Hive", beewire.ReasonAPIKeyNotRegistered, nil, runTerminal, beewire.OfficialAPISupply{}, "还没有把这个 Key 交给 Hive", "按 Ctrl+C"},
 		{"paused", beewire.ReasonManuallyPaused, nil, runService, beewire.OfficialAPISupply{}, "已暂停接单", "「暂停 / 恢复接单」"},
 		{"rate limited", beewire.ReasonRateLimited, nil, runService, beewire.OfficialAPISupply{BlockedUntil: &until}, "预计 15:04 恢复", "无需操作"},
+		{"out of credit", beewire.ReasonAPIKeyOutOfCredit, nil, runService, beewire.OfficialAPISupply{}, "账户余额不足", "「重新启用此 Key」"},
+		{"rejected", beewire.ReasonAPIKeyInvalid, nil, runService, beewire.OfficialAPISupply{}, "服务商拒绝了这个 Key", "「重新启用此 Key」"},
 		{"no models", beewire.ReasonAPIKeyNoModels, nil, runService, beewire.OfficialAPISupply{UnsoldModels: []string{"glm-x"}}, "不在售：glm-x", "「选择共享模型」"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

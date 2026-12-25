@@ -74,10 +74,34 @@ type keyUsage struct {
 	Plan       string                `json:"plan,omitempty"`
 	Windows    []beewire.QuotaWindow `json:"windows,omitempty"`
 	Balance    string                `json:"balance,omitempty"`
+	ExtraUsage *extraUsage           `json:"extra_usage,omitempty"`
+}
+
+// extraUsage is how a Kimi membership's Extra Usage is set.
+type extraUsage struct {
+	Enabled      bool   `json:"enabled"`
+	MonthlyLimit string `json:"monthly_limit,omitempty"`
+	MonthlyUsed  string `json:"monthly_used,omitempty"`
+	Currency     string `json:"currency,omitempty"`
+}
+
+// extraUsageOf is the setting a Kimi Code key given to the mock shows, by its
+// first characters: "off", "on" (no cap) or "cap"; Kimi says nothing of any
+// other's.
+func extraUsageOf(key string) *extraUsage {
+	switch {
+	case strings.HasPrefix(key, "off"):
+		return &extraUsage{}
+	case strings.HasPrefix(key, "on"):
+		return &extraUsage{Enabled: true}
+	case strings.HasPrefix(key, "cap"):
+		return &extraUsage{Enabled: true, MonthlyLimit: "200.00", MonthlyUsed: "96.05", Currency: "CNY"}
+	}
+	return nil
 }
 
 // usageOf is what the mock's vendor says a key of kind has left: a Lite plan
-// part used, or a balance, empty for a key added as "low".
+// part used, or a balance, empty for a key that starts with "low".
 func usageOf(kind string, low bool) *keyUsage {
 	now := time.Now().UTC()
 	switch kind {
@@ -103,6 +127,23 @@ func usageOf(kind string, low bool) *keyUsage {
 		return &keyUsage{ObservedAt: now, Balance: "14.68"}
 	}
 	return nil
+}
+
+// read gives k what the mock's vendor and Hive say of key, the one it holds.
+func (k *apiKey) read(key string) {
+	low := strings.HasPrefix(key, "low")
+	k.Usage = usageOf(k.Kind, low)
+	k.Supply = supplyOf(k.Kind, k.KeyFingerprint, k.Models)
+	if k.Kind == "kimi_coding" {
+		k.Usage.ExtraUsage = extraUsageOf(key)
+	}
+	if low && k.Kind == "kimi_coding" {
+		// A spent plan waits for its quota, not for a top-up.
+		k.Supply = supplyOf(k.Kind, k.KeyFingerprint, k.Models, beewire.ReasonQuotaExhausted)
+		k.Supply.BlockedUntil = &k.Usage.Windows[0].ResetAt
+	} else if low {
+		k.Supply = supplyOf(k.Kind, k.KeyFingerprint, k.Models, beewire.ReasonAPIKeyOutOfCredit)
+	}
 }
 
 func baseKeys() []apiKey {
@@ -263,24 +304,14 @@ func (m *mock) apiKeyRoutes(mux *http.ServeMux) {
 		// Hive has not registered the key yet.
 		record.Supply = &beewire.OfficialAPISupply{Platform: input.Kind, Reasons: []string{beewire.ReasonAPIKeyNotRegistered}, Models: []string{}, UnsoldModels: []string{}, DeniedModels: []string{}}
 		m.w.apiKeys = append(m.w.apiKeys, record)
-		id, kind, print, low := record.ID, record.Kind, record.KeyFingerprint, strings.HasPrefix(key, "low")
+		id, print := record.ID, record.KeyFingerprint
 		m.mu.Unlock()
 		go func() {
 			time.Sleep(3 * time.Second)
 			m.mu.Lock()
-			if i := slices.IndexFunc(m.w.apiKeys, func(k apiKey) bool { return k.ID == id }); i >= 0 {
-				usage := usageOf(kind, low)
-				if low && kind == "kimi_coding" {
-					// A spent plan waits for its quota, not for a top-up.
-					supply := supplyOf(kind, print, m.w.apiKeys[i].Models, beewire.ReasonQuotaExhausted)
-					supply.BlockedUntil = &usage.Windows[0].ResetAt
-					m.w.apiKeys[i].Supply = supply
-				} else if low {
-					m.w.apiKeys[i].Supply = supplyOf(kind, print, m.w.apiKeys[i].Models, beewire.ReasonAPIKeyOutOfCredit)
-				} else {
-					m.w.apiKeys[i].Supply = supplyOf(kind, print, m.w.apiKeys[i].Models)
-				}
-				m.w.apiKeys[i].Usage = usage
+			// A key replaced meanwhile has its own reading.
+			if i := slices.IndexFunc(m.w.apiKeys, func(k apiKey) bool { return k.ID == id && k.KeyFingerprint == print }); i >= 0 {
+				m.w.apiKeys[i].read(key)
 			}
 			m.mu.Unlock()
 			m.publish("api_keys")
@@ -322,7 +353,7 @@ func (m *mock) apiKeyRoutes(mux *http.ServeMux) {
 			}
 			key := strings.TrimSpace(*input.Key)
 			k.Last4, k.KeyFingerprint, k.ListedModels = last4(key), keyPrint(key), listed
-			k.Supply = supplyOf(k.Kind, k.KeyFingerprint, k.Models)
+			k.read(key)
 		}
 		view := *k
 		m.mu.Unlock()

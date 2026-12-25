@@ -138,6 +138,10 @@ func kimiCodingQuota(ctx context.Context, client *http.Client, origin, key strin
 			UsedRatio json.RawMessage `json:"used_ratio"`
 			ResetTime string          `json:"reset_time"`
 		} `json:"usages"`
+		// Kimi has named the wallet both ways. It is decoded apart, so that
+		// one Bee cannot read does not make the quota unknown.
+		Wallet    json.RawMessage `json:"booster_wallet"`
+		OldWallet json.RawMessage `json:"boosterWallet"`
 	}
 	// unread is why the plan's use cannot be told.
 	unread := ""
@@ -201,12 +205,16 @@ func kimiCodingQuota(ctx context.Context, client *http.Client, origin, key strin
 	if unread == "" && !(hours && (months || week)) {
 		unread = "a window of the plan is missing"
 	}
+	extra := kimiExtraUsage(answer.Wallet)
+	if extra == nil {
+		extra = kimiExtraUsage(answer.OldWallet)
+	}
 	if unread != "" {
 		slog.Warn("Kimi membership's quota could not be understood", "module", "sync", "platform", "kimi_coding", "cause", unread)
 		// The five-hour window stands for them all.
-		return &keyUsage{ObservedAt: time.Now().UTC(), Windows: []beewire.QuotaWindow{{Seconds: 18000}}}, nil
+		return &keyUsage{ObservedAt: time.Now().UTC(), Windows: []beewire.QuotaWindow{{Seconds: 18000}}, ExtraUsage: extra}, nil
 	}
-	usage := &keyUsage{ObservedAt: time.Now().UTC()}
+	usage := &keyUsage{ObservedAt: time.Now().UTC(), ExtraUsage: extra}
 	for seconds, window := range windows {
 		used := window.percent()
 		usage.Windows = append(usage.Windows, beewire.QuotaWindow{Seconds: seconds, UsedPercent: &used, ResetAt: window.reset.UTC()})
@@ -220,6 +228,74 @@ func kimiCodingQuota(ctx context.Context, client *http.Client, origin, key strin
 	}
 	usage.Plan = strings.ToLower(strings.TrimSpace(member.Tier))
 	return usage, nil
+}
+
+// extraUsage is whether a Kimi membership goes on past its quota at the
+// expense of the member's balance, and how far.
+type extraUsage struct {
+	Enabled bool `json:"enabled"`
+	// MonthlyLimit is the most it may take in a month, empty without a cap.
+	// MonthlyUsed is what it took this month, empty when Kimi does not say.
+	// Both are in Currency, to two places.
+	MonthlyLimit string `json:"monthly_limit,omitempty"`
+	MonthlyUsed  string `json:"monthly_used,omitempty"`
+	Currency     string `json:"currency,omitempty"`
+}
+
+// kimiMoney is an amount in a wallet, its cents a decimal string.
+type kimiMoney struct {
+	Currency string          `json:"currency"`
+	Cents    json.RawMessage `json:"priceInCents"`
+}
+
+// amount is the money to two places, false when it does not say.
+func (m kimiMoney) amount() (string, bool) {
+	cents, err := strconv.ParseInt(strings.Trim(string(m.Cents), `"`), 10, 64)
+	if err != nil || cents < 0 || m.Currency == "" {
+		return "", false
+	}
+	return fmt.Sprintf("%d.%02d", cents/100, cents%100), true
+}
+
+// kimiExtraUsage reads the Extra Usage setting from the wallet /usages
+// carries. It is nil for an account without one, a status Bee does not know,
+// or a cap it cannot read or tell the use of: the app then warns as if it knew
+// nothing, rather than say the balance is safe.
+func kimiExtraUsage(wallet json.RawMessage) *extraUsage {
+	var w struct {
+		Status  string     `json:"status"`
+		Capped  *bool      `json:"monthlyChargeLimitEnabled"`
+		Limit   *kimiMoney `json:"monthlyChargeLimit"`
+		Charged kimiMoney  `json:"monthlyUsed"`
+	}
+	if len(wallet) == 0 || json.Unmarshal(wallet, &w) != nil {
+		return nil
+	}
+	switch w.Status {
+	case "STATUS_DISABLED":
+		return &extraUsage{}
+	case "STATUS_ACTIVE", "STATUS_ENABLED":
+	default:
+		return nil
+	}
+	extra := &extraUsage{Enabled: true}
+	// Kimi has answered an active wallet with neither the switch nor a cap, which
+	// its own app takes for no cap. A cap without the switch may not apply.
+	if w.Capped == nil && w.Limit == nil || w.Capped != nil && !*w.Capped {
+		return extra
+	}
+	if w.Capped == nil || w.Limit == nil {
+		return nil
+	}
+	limit, ok := w.Limit.amount()
+	if !ok || limit == "0.00" {
+		return nil
+	}
+	extra.MonthlyLimit, extra.Currency = limit, w.Limit.Currency
+	if used, ok := w.Charged.amount(); ok && w.Charged.Currency == w.Limit.Currency {
+		extra.MonthlyUsed = used
+	}
+	return extra
 }
 
 type kimiWindow struct {

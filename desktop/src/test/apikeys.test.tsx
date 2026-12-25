@@ -1,8 +1,8 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { App } from "../app/App";
-import type { ApiKey, OfficialSupply, Snapshot } from "../lib/bee";
+import type { ApiKey, ExtraUsage, OfficialSupply, Snapshot } from "../lib/bee";
 import { fakeShell, overview, refuse, snapshot } from "./fakeShell";
 
 const print = (seed: string) => seed.padEnd(64, "0");
@@ -282,6 +282,27 @@ describe("API keys", () => {
     await userEvent.click(within(row).getByRole("button", { name: "更多操作" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "更换 Key" }));
     expect(within(screen.getByRole("dialog")).getByText(/关掉 Extra Usage/)).toBeInTheDocument();
+  });
+
+  it("says how a membership's Extra Usage is set, and warns in general when that is not known", async () => {
+    const note = async (extra_usage?: ExtraUsage, minutes = 0) => {
+      const observed_at = new Date(Date.now() - minutes * 60e3).toISOString();
+      await show([{ ...coding, kind: "kimi_coding", supply: supply({ platform: "kimi_coding", key_fingerprint: print("c0d1") }), usage: { observed_at, plan: "plus", windows: [{ seconds: 18000, used_percent: 7 }], extra_usage } }]);
+      const row = await screen.findByRole("article", { name: "Kimi Code ·mT3e" });
+      await userEvent.click(within(row).getByRole("button", { name: "展开详情" }));
+      const p = within(row).getByText(/Extra Usage/);
+      const said = { text: p.textContent, warns: p.classList.contains("text-warn") };
+      cleanup();
+      return said;
+    };
+    const general = { text: expect.stringMatching(/^请在 Kimi Code 控制台关掉 Extra Usage/), warns: true };
+    expect(await note()).toEqual(general);
+    expect(await note({ enabled: false })).toEqual({ text: expect.stringContaining("Extra Usage 已关闭"), warns: false });
+    expect(await note({ enabled: true })).toEqual({ text: expect.stringContaining("没有设每月上限"), warns: true });
+    expect(await note({ enabled: true, monthly_limit: "200.00", monthly_used: "96.05", currency: "CNY" })).toEqual({ text: expect.stringContaining("每月上限 ¥200.00，本月已扣 ¥96.05。"), warns: false });
+    expect(await note({ enabled: true, monthly_limit: "200.00", currency: "CNY" })).toEqual({ text: expect.stringContaining("每月上限 ¥200.00。"), warns: false });
+    // An old reading does not say the balance is safe now.
+    expect(await note({ enabled: false }, 60)).toEqual(general);
   });
 
   it("says why a plan's key waits for its quota or its concurrency", async () => {

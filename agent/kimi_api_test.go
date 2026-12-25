@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -198,6 +199,50 @@ func TestKimiCodingQuota(t *testing.T) {
 	}
 	if _, err := kimiCodingQuota(context.Background(), http.DefaultClient, kimiMember(t, kimiQuotaBody, me), "other"); !errors.Is(err, errKeyRefused) {
 		t.Errorf("refused key: %v", err)
+	}
+}
+
+func TestKimiExtraUsage(t *testing.T) {
+	const month = `"monthlyChargeLimitEnabled":true,"monthlyChargeLimit":{"currency":"CNY","priceInCents":"20000"}`
+	for _, c := range []struct {
+		name, wallet string
+		want         *extraUsage
+	}{
+		{"no wallet", ``, nil},
+		{"off", `"booster_wallet":{"status":"STATUS_DISABLED",` + month + `}`, &extraUsage{}},
+		// As Kimi answered an active wallet: neither the switch nor a cap.
+		{"on, no cap", `"booster_wallet":{"balance":{"type":"BOOSTER","amount":"20000000000","amountLeft":"10336703900","unit":"UNIT_CURRENCY"},"status":"STATUS_ACTIVE","monthlyUsed":{"currency":"CNY","priceInCents":"9663"}}`, &extraUsage{Enabled: true}},
+		{"on, capped", `"booster_wallet":{"status":"STATUS_ACTIVE",` + month + `,"monthlyUsed":{"currency":"CNY","priceInCents":"9605"}}`, &extraUsage{Enabled: true, MonthlyLimit: "200.00", MonthlyUsed: "96.05", Currency: "CNY"}},
+		{"capped, spending not told", `"booster_wallet":{"status":"STATUS_ENABLED",` + month + `}`, &extraUsage{Enabled: true, MonthlyLimit: "200.00", Currency: "CNY"}},
+		{"older name", `"boosterWallet":{"status":"STATUS_ACTIVE"}`, &extraUsage{Enabled: true}},
+		{"cap switched off", `"booster_wallet":{"status":"STATUS_ACTIVE","monthlyChargeLimitEnabled":false,"monthlyChargeLimit":{"currency":"CNY","priceInCents":"20000"}}`, &extraUsage{Enabled: true}},
+		// None says whether the balance is safe.
+		{"cap without its switch", `"booster_wallet":{"status":"STATUS_ACTIVE","monthlyChargeLimit":{"currency":"CNY","priceInCents":"20000"}}`, nil},
+		{"cap with a null switch", `"booster_wallet":{"status":"STATUS_ACTIVE","monthlyChargeLimitEnabled":null,"monthlyChargeLimit":{"currency":"CNY","priceInCents":"20000"}}`, nil},
+		{"cap not told", `"booster_wallet":{"status":"STATUS_ACTIVE","monthlyChargeLimitEnabled":true}`, nil},
+		{"unknown status", `"booster_wallet":{"status":"STATUS_FROZEN"}`, nil},
+		{"another form", `"booster_wallet":{"status":1}`, nil},
+		{"not an object", `"booster_wallet":"off"`, nil},
+	} {
+		body := kimiQuotaBody
+		if c.wallet != "" {
+			body = "{" + c.wallet + "," + kimiQuotaBody[1:]
+		}
+		usage, err := kimiCodingQuota(context.Background(), http.DefaultClient, kimiMember(t, body, `{"user_level_name":"Plus"}`), "key")
+		if err != nil || !reflect.DeepEqual(usage.ExtraUsage, c.want) {
+			t.Errorf("%s: %+v %v", c.name, usage, err)
+			continue
+		}
+		// Whatever the wallet says, the quota is read: unknown use would stop
+		// the key.
+		if len(usage.Windows) != 2 || usage.Windows[0].UsedPercent == nil || usage.Plan != "plus" {
+			t.Errorf("%s: quota %+v", c.name, usage)
+		}
+	}
+	// A quota not understood does not hide the setting.
+	usage, err := kimiCodingQuota(context.Background(), http.DefaultClient, kimiMember(t, `{"booster_wallet":{"status":"STATUS_ACTIVE"}}`, ""), "key")
+	if err != nil || usage.ExtraUsage == nil || !usage.ExtraUsage.Enabled {
+		t.Errorf("quota unread: %+v %v", usage, err)
 	}
 }
 

@@ -51,6 +51,9 @@ type keyUsage struct {
 	Windows []beewire.QuotaWindow `json:"windows,omitempty"`
 	// Balance is a pay-as-you-go account's available balance, in yuan.
 	Balance string `json:"balance,omitempty"`
+	// ExtraUsage is a Kimi membership's Extra Usage setting, nil when Kimi
+	// does not say. Only the app is shown it: Hive is not sent it.
+	ExtraUsage *extraUsage `json:"extra_usage,omitempty"`
 }
 
 // keyUsages keeps each key's last answer, so the app's frequent listing asks

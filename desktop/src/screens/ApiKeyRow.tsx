@@ -13,10 +13,10 @@ import { Callout, PlatformMark } from "../components/ui/bits";
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogTitle } from "../components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../components/ui/dropdown-menu";
 import { Term } from "../components/ui/term";
-import type { ApiKey } from "../lib/bee";
+import type { ApiKey, ExtraUsage } from "../lib/bee";
 import { describeError } from "../lib/errors";
 import { monthDay, planLabel, resetTime, shortFingerprint, staleMinutes, windowName } from "../lib/format";
-import { isPlanKind, keyNeedsPerson, severityTone, tightest, type KeyStatus } from "../lib/model";
+import { isPlanKind, keyNeedsPerson, severityTone, tightest, type KeyStatus, type PlanKind } from "../lib/model";
 import { cn } from "../lib/utils";
 import { ROW_GRID, WindowItem, WindowSummary } from "./AccountRow";
 
@@ -42,6 +42,24 @@ function KeyPill({ status }: { status: KeyStatus }) {
       {t.keys.status[status.id]}
     </span>
   );
+}
+
+/** An amount as its currency writes it: ¥200.00. */
+function money(amount: string, currency = ""): string {
+  const sign = { CNY: "¥", USD: "$" }[currency];
+  return sign ? sign + amount : `${amount} ${currency}`.trim();
+}
+
+/** What a plan's key asks of the person. Kimi's says how Extra Usage is set, when a recent reading tells. */
+function PlanNote({ kind, extra }: { kind: PlanKind; extra?: ExtraUsage }) {
+  const { t } = useApp();
+  const k = t.keys;
+  let note: string = k.planNote[kind];
+  let calm = false;
+  if (extra && !extra.enabled) [note, calm] = [k.extraUsage.off, true];
+  else if (extra?.monthly_limit) [note, calm] = [k.extraUsage.capped(money(extra.monthly_limit, extra.currency), extra.monthly_used && money(extra.monthly_used, extra.currency)), true];
+  else if (extra) note = k.extraUsage.uncapped;
+  return <p className={cn("m-0 text-xs", calm ? "text-muted" : "text-warn")}>{note}</p>;
 }
 
 function Chips({ models, tone }: { models: string[]; tone?: "warn" | "muted" }) {
@@ -288,7 +306,7 @@ export function ApiKeyRow({ apiKey: key, status }: { apiKey: ApiKey; status: Key
                 </div>
               </div>
             ) : null}
-            {isPlanKind(key.kind) && <p className="m-0 text-xs text-warn">{k.planNote[key.kind]}</p>}
+            {isPlanKind(key.kind) && <PlanNote kind={key.kind} extra={stale === null ? usage?.extra_usage : undefined} />}
             {!own && <p className="m-0 text-xs text-muted">{k.egressNote}</p>}
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2">

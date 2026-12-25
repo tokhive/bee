@@ -250,6 +250,19 @@ export type KeyUsage = {
   windows?: QuotaWindow[];
   /** The account's available balance in yuan, two places. */
   balance?: string;
+  /** A Kimi membership's Extra Usage setting; absent when Kimi does not say. */
+  extra_usage?: ExtraUsage;
+};
+
+/** Whether a Kimi membership goes on past its quota at the expense of the member's balance. */
+export type ExtraUsage = {
+  enabled: boolean;
+  /** The most it may take in a month, two places; absent without a cap. */
+  monthly_limit?: string;
+  /** What it took this month; absent when Kimi does not say. */
+  monthly_used?: string;
+  /** The currency of both, as CNY. */
+  currency?: string;
 };
 
 /** What a key's model listing showed: POST /v1/api-keys/check. */

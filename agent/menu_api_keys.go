@@ -164,6 +164,7 @@ var keyWhere = map[string]struct{ en, zh string }{
 	"zhipu_coding": {"Find the plan's key on Zhipu's Coding Plan page.", "在智谱 Coding Plan 页面上找到套餐的 Key。"},
 	"kimi_coding":  {"Create one in the Kimi Code console (www.kimi.com/code), with a membership that includes Kimi Code. Turn Extra Usage off there, or cap it: while it is on, Kimi charges your balance once the plan's quota is spent.", "在 Kimi Code 控制台（www.kimi.com/code）创建，需要含 Kimi Code 的会员。请在那里关掉 Extra Usage，或设置上限：开着时，套餐额度用完后 Kimi 会从你的余额扣费。"},
 	"kimi_api":     {"Create one on the API keys page of platform.kimi.com; it is billed by use. Top up at least ¥50 in total first: below that Kimi allows 3 requests a minute.", "在 platform.kimi.com 的 API Keys 页面创建，按量计费。先累计充值满 50 元：不到 50 元时 Kimi 每分钟只允许 3 次请求。"},
+	"deepseek_api": {"Create one on the API keys page of platform.deepseek.com; it is billed by use. DeepSeek's terms forbid sharing a key with others and hold its owner to what is sent through it: by adding one you accept that risk.", "在 platform.deepseek.com 的 API keys 页面创建，按量计费。DeepSeek 的协议不允许与他人共享 Key，并要求 Key 的所有者对经它发送的内容负责；添加即表示你接受这一风险。"},
 }
 
 func (m *managementMenu) addKey() error {

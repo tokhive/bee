@@ -41,7 +41,7 @@ const (
 	keyUsageRetry = time.Minute
 )
 
-// keyUsage is what a Zhipu or Kimi key has left, as the control interface shows it.
+// keyUsage is what a Zhipu, Kimi or DeepSeek key has left, as the control interface shows it.
 type keyUsage struct {
 	ObservedAt time.Time `json:"observed_at"`
 	// Plan is a plan's tier: a Coding Plan's as Zhipu names it (lite, pro,
@@ -51,6 +51,9 @@ type keyUsage struct {
 	Windows []beewire.QuotaWindow `json:"windows,omitempty"`
 	// Balance is a pay-as-you-go account's available balance, in yuan.
 	Balance string `json:"balance,omitempty"`
+	// BalanceUSD is the same account's balance in dollars, for a DeepSeek
+	// account that holds one; Balance is then empty unless it holds yuan too.
+	BalanceUSD string `json:"balance_usd,omitempty"`
 	// ExtraUsage is a Kimi membership's Extra Usage setting, nil when Kimi
 	// does not say. Only the app is shown it: Hive is not sent it.
 	ExtraUsage *extraUsage `json:"extra_usage,omitempty"`
@@ -68,8 +71,8 @@ type keyUsageEntry struct {
 	due   time.Time
 }
 
-// fill gives each Zhipu and Kimi key in views what it has left: the kept answer, or a
-// new one when it is due. Keys are asked at once, each for at most 8
+// fill gives each Zhipu, Kimi and DeepSeek key in views what it has left: the
+// kept answer, or a new one when it is due. Keys are asked at once, each for at most 8
 // seconds; one that cannot be asked keeps its last answer. origin, set by
 // tests, stands in for the vendor.
 func (u *keyUsages) fill(ctx context.Context, transport http.RoundTripper, origin string, views []apiKeyView) {
@@ -142,6 +145,8 @@ func keyUsageReader(kind string) func(context.Context, *http.Client, string, str
 		return kimiCodingQuota
 	case "kimi_api":
 		return kimiBalance
+	case "deepseek_api":
+		return deepseekBalance
 	}
 	return nil
 }

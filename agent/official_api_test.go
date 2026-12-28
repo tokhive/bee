@@ -44,7 +44,7 @@ func (h *officialHive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.registered = append(h.registered, input)
 		w.WriteHeader(http.StatusCreated)
 		json.NewEncoder(w).Encode(map[string]any{"status": "registered", "key_quota": h.keyQuota})
-	case "/api/bee/openai-api/status", "/api/bee/claude-api/status", "/api/bee/gemini-api/status", "/api/bee/vertex-api/status", "/api/bee/zhipu-api/status", "/api/bee/zhipu-coding/status", "/api/bee/kimi-api/status", "/api/bee/kimi-coding/status":
+	case "/api/bee/openai-api/status", "/api/bee/claude-api/status", "/api/bee/gemini-api/status", "/api/bee/vertex-api/status", "/api/bee/zhipu-api/status", "/api/bee/zhipu-coding/status", "/api/bee/kimi-api/status", "/api/bee/kimi-coding/status", "/api/bee/deepseek-api/status":
 		var input beewire.OfficialAPIStatus
 		json.NewDecoder(r.Body).Decode(&input)
 		h.reports[r.URL.Path] = append(h.reports[r.URL.Path], input)

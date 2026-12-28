@@ -664,10 +664,10 @@ func (cfg *egressConfig) synchronize(ctx context.Context, state localState, leas
 		if err != nil {
 			cfg.authorization = nil
 			if stopErr := callState(ctx, httpClient(), state, "/api/bee/platforms/openai/account/source", "PUT", map[string]string{"lease": lease}, nil); stopErr != nil {
-				return &unreadSourceError{stopErr}
+				return sourceStopFailed(err, stopErr)
 			}
 			cfg.accountMessage(out, "maintenance_wait", "new OpenAI jobs paused; waiting for official Codex authorization recovery: "+err.Error())
-			return nil
+			return sourceStopped(err)
 		}
 		cfg.authorization, cfg.maintenanceTask = &credential, task
 		slog.Info("openai maintenance task completed", "module", "maintenance", "task", task.ID)

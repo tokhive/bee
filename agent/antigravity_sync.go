@@ -158,11 +158,11 @@ func (source *antigravitySource) synchronize(ctx context.Context, state localSta
 	}
 	stop := func(reason error) error {
 		if err := callState(ctx, httpClient(), state, path+"/source", "PUT", map[string]string{"lease": lease}, nil); err != nil {
-			return &unreadSourceError{err}
+			return sourceStopFailed(reason, err)
 		}
 		source.suspended.reason, source.suspended.lease, source.suspended.at = reason.Error(), lease, time.Now()
 		source.message(out, "source_unavailable", "new Google jobs paused; waiting for the Antigravity sign-in: "+reason.Error())
-		return nil
+		return sourceStopped(reason)
 	}
 	if err != nil {
 		return stop(err)

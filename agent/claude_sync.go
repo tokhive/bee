@@ -148,7 +148,7 @@ func (source *claudeSource) synchronize(ctx context.Context, state localState, l
 		source.suspended.reason = ""
 	} else if !force && source.unavailableUnchanged(err, lease, time.Now()) {
 		// Still unavailable for the reason Hive was told a moment ago.
-		return nil
+		return sourceStopped(err)
 	}
 	if !force && err == nil && auth == source.reportedAuth && !capabilityRequestDue(source.capabilityWanted, source.lastCapabilityAttempt) && source.pacer.skip(time.Now()) {
 		return nil
@@ -161,7 +161,7 @@ func (source *claudeSource) synchronize(ctx context.Context, state localState, l
 	if !known {
 		if readErr := callState(ctx, httpClient(), state, path, "GET", nil, &observed); readErr != nil {
 			if err != nil {
-				return &unreadSourceError{readErr}
+				return sourceStopFailed(err, readErr)
 			}
 			return readErr
 		}
@@ -171,11 +171,11 @@ func (source *claudeSource) synchronize(ctx context.Context, state localState, l
 	}
 	stop := func(reason error) error {
 		if err := callState(ctx, httpClient(), state, path+"/source", "PUT", map[string]string{"lease": lease}, nil); err != nil {
-			return &unreadSourceError{err}
+			return sourceStopFailed(reason, err)
 		}
 		source.suspended.reason, source.suspended.lease, source.suspended.at = reason.Error(), lease, time.Now()
 		source.message(out, "source_unavailable", "new Claude jobs paused; waiting for official authorization recovery: "+reason.Error())
-		return nil
+		return sourceStopped(reason)
 	}
 	profileRejected := errors.Is(err, errClaudeProfileRejected)
 	if err != nil && source.maintenance != nil && (errors.Is(err, errClaudeExpired) || errors.Is(err, errClaudeProfileRejected) || observed.Status == "authorization_rejected") {

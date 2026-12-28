@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/tokhive/bee/beewire"
+	"github.com/tokhive/tee/tee"
 )
 
 func TestSubmissionProblemOf(t *testing.T) {
@@ -225,12 +226,17 @@ func TestSignInReplacedDuringASubmission(t *testing.T) {
 	interval := SourceSyncInterval
 	SourceSyncInterval = 5 * time.Millisecond
 	defer func() { SourceSyncInterval = interval }()
-	for name, replaced := range map[string]error{"openai": errSourceChanged, "antigravity": errAntigravitySourceChanged} {
+	for name, replaced := range map[string]error{
+		"openai": errSourceChanged, "antigravity": errAntigravitySourceChanged,
+		"claude": &signInReplacedError{errClaudeSourceChanged}, "after a report": &submittedError{&signInReplacedError{errSourceChanged}},
+	} {
 		status := newRunStatus()
+		events, unsubscribe := status.subscribe()
 		ctx, cancel := context.WithCancel(withRunStatus(context.Background(), status))
 		arrived, results := make(chan struct{}), make(chan error)
+		var reports atomic.Int32
 		set := &sourceSet{}
-		set.add(syncSource{name: name, platform: "openai", report: func(io.Writer, string, string) {},
+		set.add(syncSource{name: name, platform: "openai", report: func(io.Writer, string, string) { reports.Add(1) },
 			synchronize: func(ctx context.Context, _ localState, _ string, _ io.Writer, _ bool) error {
 				select {
 				case arrived <- struct{}{}:
@@ -240,18 +246,96 @@ func TestSignInReplacedDuringASubmission(t *testing.T) {
 				return <-results
 			}})
 		_, wait := set.begin(ctx, localState{Hive: "http://127.0.0.1:1", Credential: "secret"}, "lease", io.Discard)
-		// Both on the first attempt and after one that succeeded.
-		for _, result := range []error{fmt.Errorf("synchronize: %w", replaced), nil, replaced} {
+		// On the first attempt, after one that succeeded and after one that
+		// failed, whose problem is not the new sign-in's.
+		for _, result := range []error{replaced, nil, replaced, errUntrustedTEE, replaced} {
 			<-arrived
+			for len(events) > 0 {
+				<-events
+			}
+			_, was := status.submission(name, "")
+			reported := reports.Load()
 			results <- result
 			<-arrived
-			if problem, submitting := status.submission(name, ""); problem != nil || submitting != (result != nil) {
+			problem, submitting := status.submission(name, "")
+			if (problem != nil) != (result == errUntrustedTEE) || submitting != (result == replaced) {
 				t.Errorf("%s after %v: %+v, submitting %t", name, result, problem, submitting)
+			}
+			if !was && len(events) == 0 && result == replaced {
+				t.Errorf("%s: the desktop app was not told of the replaced sign-in", name)
+			}
+			// One Hive was told of ended as it should.
+			var told *signInReplacedError
+			if errors.As(result, &told) && reports.Load() != reported {
+				t.Errorf("%s: a replaced sign-in was reported as unconfirmed", name)
 			}
 			results <- result
 		}
 		cancel()
 		wait()
+		unsubscribe()
+	}
+}
+
+// Codex replaced while Bee refreshes it or reads its quota is told apart from
+// a sign-in that is gone, also when Hive cannot be told.
+func TestCodexReplacedDuringMaintenanceOrItsReport(t *testing.T) {
+	inbox, err := tee.GenerateInboxKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, during := range []string{"maintenance", "report"} {
+		for _, stops := range []int{http.StatusOK, http.StatusServiceUnavailable} {
+			t.Run(fmt.Sprintf("%s, Hive answers %d", during, stops), func(t *testing.T) {
+				home := t.TempDir()
+				write := func(raw []byte) {
+					if err := os.WriteFile(filepath.Join(home, "auth.json"), raw, 0o600); err != nil {
+						t.Error(err)
+					}
+				}
+				write(codexAuth("codex@example.com", time.Now().Add(time.Hour), "refresh"))
+				replace := func() {
+					auth := map[string]any{"chatgpt_account_id": "another-account", "chatgpt_user_id": "another-user", "chatgpt_plan_type": "plus"}
+					token := syntheticJWT(map[string]any{"exp": time.Now().Add(2 * time.Hour).Unix(), "https://api.openai.com/auth": auth})
+					other, _ := json.Marshal(map[string]any{"auth_mode": "chatgpt", "tokens": map[string]any{"id_token": token, "access_token": token, "refresh_token": "another-refresh", "account_id": "another-account"}})
+					write(other)
+				}
+				var told atomic.Int32
+				hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					account := beewire.PlatformAccount{Platform: "openai", Status: "ready", Generation: 1}
+					switch r.URL.Path {
+					case "/api/bee/platforms/openai/account":
+						json.NewEncoder(w).Encode(account)
+					case "/api/bee/maintenance":
+						var input beewire.MaintenanceRequest
+						json.NewDecoder(r.Body).Decode(&input)
+						answer := beewire.MaintenanceResponse{Account: account}
+						if during == "maintenance" {
+							replace()
+							answer.Task = &beewire.MaintenanceTask{ID: "task", Kind: "reencrypt_authorization", DeviceID: "dev_1", Platform: "openai", AccountFingerprint: input.Codex.AccountFingerprint, AccountGeneration: 1, CredentialRevision: input.Codex.CredentialRevision, KeyVersion: 1, Key: inbox.Public()}
+						}
+						json.NewEncoder(w).Encode(answer)
+					case "/api/bee/platforms/openai/account/source":
+						told.Add(1)
+						w.WriteHeader(stops)
+						io.WriteString(w, `{}`)
+					default:
+						t.Errorf("unexpected request: %s", r.URL.Path)
+					}
+				}))
+				defer hive.Close()
+				usage := &openaiControlFixture{plan: "plus"}
+				cfg := &egressConfig{Codex: &codexSource{Home: home, Store: "file"}, Capabilities: &capabilitySource{transport: claudeTransport(func(r *http.Request) (*http.Response, error) {
+					replace()
+					return usage.RoundTrip(r)
+				})}}
+				err := cfg.synchronize(context.Background(), localState{Hive: hive.URL, Credential: "secret", Identity: &beewire.Identity{ID: "dev_1"}}, "lease", io.Discard, true)
+				var replaced *signInReplacedError
+				if !signInChanged(err) || errors.As(err, &replaced) != (stops == http.StatusOK) || told.Load() != 1 {
+					t.Fatalf("%v, Hive told %d times", err, told.Load())
+				}
+			})
+		}
 	}
 }
 

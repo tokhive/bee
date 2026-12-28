@@ -378,7 +378,7 @@ func TestClaudeRuntimeCapabilitiesBindSourceAndThrottle(t *testing.T) {
 				return claudeProfileResponse(200, string(raw)), nil
 			})
 			state := localState{Hive: server.URL, Credential: "synthetic-bee"}
-			if err := source.synchronize(context.Background(), state, "synthetic-lease", io.Discard, true); err != nil {
+			if err := source.synchronize(context.Background(), state, "synthetic-lease", io.Discard, true); signInChanged(err) != (scenario == "source_changed") || err != nil && !signInChanged(err) {
 				t.Fatal(err)
 			}
 			if scenario == "ready" {

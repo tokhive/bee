@@ -3,6 +3,7 @@ package bee
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"slices"
 	"time"
@@ -71,7 +72,32 @@ func submissionProblemOf(err error) *controlProblem {
 // signInChanged reports whether a synchronization gave up because the local
 // sign-in was replaced while it ran: it says nothing of the new one.
 func signInChanged(err error) bool {
-	return errors.Is(err, errSourceChanged) || errors.Is(err, errAntigravitySourceChanged)
+	return errors.Is(err, errSourceChanged) || errors.Is(err, errClaudeSourceChanged) || errors.Is(err, errAntigravitySourceChanged)
+}
+
+// signInReplacedError is a synchronization that ended as it should with a
+// replaced sign-in: Hive was told that the old one is gone, and the next cycle
+// submits the new one.
+type signInReplacedError struct{ cause error }
+
+func (e *signInReplacedError) Error() string { return e.cause.Error() }
+func (e *signInReplacedError) Unwrap() error { return e.cause }
+
+// sourceStopped is how a synchronization ends once Hive was told that the
+// sign-in is unavailable for reason.
+func sourceStopped(reason error) error {
+	if signInChanged(reason) {
+		return &signInReplacedError{reason}
+	}
+	return nil
+}
+
+// sourceStopFailed is how it ends when err kept Hive from being told.
+func sourceStopFailed(reason, err error) error {
+	if signInChanged(reason) {
+		return fmt.Errorf("%w: %w", reason, err)
+	}
+	return &unreadSourceError{err}
 }
 
 // submissionFailure is a problem that kept a credential from Hive, and the
@@ -81,9 +107,9 @@ type submissionFailure struct {
 	print   string
 }
 
-// beginSubmission marks source as not having finished a synchronization, on
-// this connection or of a sign-in just replaced, until setSubmission says how
-// it went.
+// beginSubmission marks source as not having finished a synchronization on
+// this connection, until setSubmission says how it went. What the last
+// connection met stays until then.
 func (s *runStatus) beginSubmission(source string) {
 	if s == nil {
 		return
@@ -94,6 +120,28 @@ func (s *runStatus) beginSubmission(source string) {
 		s.submitting = map[string]bool{}
 	}
 	s.submitting[source] = true
+}
+
+// restartSubmission marks source's sign-in as replaced and not submitted yet,
+// until setSubmission says how that went: what kept the old one from Hive says
+// nothing of it. It tells the desktop app with event when that changes what
+// was recorded.
+func (s *runStatus) restartSubmission(source string, event controlEvent) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	_, failed := s.submissions[source]
+	changed := failed || !s.submitting[source]
+	delete(s.submissions, source)
+	if s.submitting == nil {
+		s.submitting = map[string]bool{}
+	}
+	s.submitting[source] = true
+	s.mu.Unlock()
+	if changed {
+		s.publish(event)
+	}
 }
 
 // setSubmission records why source's credential could not be handed to Hive,
@@ -125,8 +173,8 @@ func (s *runStatus) setSubmission(source, print string, problem *controlProblem,
 }
 
 // submission is what last kept source's credential, for an API key the one
-// with fingerprint print, from Hive, if anything, and whether a
-// synchronization begun with beginSubmission is still to finish.
+// with fingerprint print, from Hive, if anything, and whether its first
+// synchronization on this connection, or of a replaced sign-in, is still to finish.
 func (s *runStatus) submission(source, print string) (problem *controlProblem, submitting bool) {
 	if s == nil {
 		return nil, false

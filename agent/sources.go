@@ -199,14 +199,16 @@ func (session *sourceSession) run(ctx context.Context, source syncSource) {
 		err := source.synchronize(ctx, session.state, session.lease, session.out, first)
 		if source.platform != "" && ctx.Err() == nil {
 			if signInChanged(err) {
-				// Nothing was tried with the new sign-in yet; the next cycle
-				// reads and submits it.
-				runStatusFrom(ctx).beginSubmission(source.name)
+				runStatusFrom(ctx).restartSubmission(source.name, supplyChanged(source.platform))
 			} else {
 				runStatusFrom(ctx).setSubmission(source.name, "", submissionProblemOf(err), supplyChanged(source.platform))
 			}
 		}
 		source.announceStateChange(ctx, &reported)
+		var replaced *signInReplacedError
+		if errors.As(err, &replaced) {
+			err = nil
+		}
 		if err != nil && ctx.Err() == nil {
 			var failure *apiFailure
 			if errors.Is(err, errInboxIdentity) || errors.As(err, &failure) && (failure.Status == 401 || failure.Status == 403) {

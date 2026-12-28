@@ -21,7 +21,7 @@ import (
 )
 
 func TestClaudeRuntimeSynchronizesOnlyVerifiedCurrentAccessToken(t *testing.T) {
-	for _, scenario := range []string{"ready", "upload_retry", "changed_before_upload", "expired_before_upload", "wrong_task_platform", "wrong_task_revision", "wrong_recipient", "profile_failure", "source_missing"} {
+	for _, scenario := range []string{"ready", "upload_retry", "changed_during_profile", "changed_before_upload", "expired_before_upload", "wrong_task_platform", "wrong_task_revision", "wrong_recipient", "profile_failure", "source_missing"} {
 		t.Run(scenario, func(t *testing.T) {
 			credential, _ := parseClaudeCredential(claudeSample(time.Now().Add(time.Hour)))
 			inbox, _ := tee.GenerateInboxKey()
@@ -86,6 +86,9 @@ func TestClaudeRuntimeSynchronizesOnlyVerifiedCurrentAccessToken(t *testing.T) {
 				if scenario == "source_missing" {
 					return claudeCredential{}, errClaudeKeychainMissing
 				}
+				if scenario == "changed_during_profile" && reads == 2 {
+					credential.secret.Token = "synthetic-new-access"
+				}
 				if reads == 3 {
 					if scenario == "changed_before_upload" {
 						credential.secret.Token = "synthetic-new-access"
@@ -126,6 +129,11 @@ func TestClaudeRuntimeSynchronizesOnlyVerifiedCurrentAccessToken(t *testing.T) {
 			case "wrong_task_platform", "wrong_task_revision", "wrong_recipient":
 				if err == nil || uploads.Load() != 0 {
 					t.Fatal("invalid task/key was accepted")
+				}
+			case "changed_during_profile", "changed_before_upload", "expired_before_upload":
+				var replaced *signInReplacedError
+				if !errors.As(err, &replaced) || !signInChanged(err) || uploads.Load() != 0 || stops.Load() != 1 {
+					t.Fatal("a replaced source was not stopped and told apart", err)
 				}
 			default:
 				if err != nil || uploads.Load() != 0 || stops.Load() != 1 {

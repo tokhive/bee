@@ -38,14 +38,26 @@ func privateReplace(path string, raw []byte) error {
 	return nil
 }
 
+// saveMaintenanceRecord writes one of the files Bee keeps beside a sign-in to
+// maintain it. Failing to says nothing of the sign-in, nor of a refresh.
+func saveMaintenanceRecord(path string, raw []byte) error {
+	if err := writePrivateFile(path, raw, ".bee-save-*"); err != nil {
+		return signInUsable(fmt.Errorf("Bee could not save the record it maintains this sign-in with: %w", err))
+	}
+	return nil
+}
+
 func readRefreshJournal(path string) (refreshJournal, error) {
 	var journal refreshJournal
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		return journal, nil
 	}
 	raw, err := readCodexFile(path)
-	if err != nil || json.Unmarshal(raw, &journal) != nil || (journal.State != "started" && journal.State != "saved") {
-		return journal, errRefreshRecovery
+	if err != nil {
+		return journal, signInUsable(fmt.Errorf("Bee could not read the record it maintains this sign-in with: %w", err))
+	}
+	if json.Unmarshal(raw, &journal) != nil || (journal.State != "started" && journal.State != "saved") {
+		return journal, signInUsable(errors.New("the record Bee maintains this sign-in with is not valid"))
 	}
 	return journal, nil
 }
@@ -55,7 +67,7 @@ func saveRefreshJournal(path string, journal refreshJournal) error {
 	if err != nil {
 		return errRefreshRecovery
 	}
-	return privateReplace(path, raw)
+	return saveMaintenanceRecord(path, raw)
 }
 
 func (source codexSource) executeMaintenance(ctx context.Context, task beewire.MaintenanceTask) (codexCredential, error) {
@@ -63,10 +75,10 @@ func (source codexSource) executeMaintenance(ctx context.Context, task beewire.M
 	parsed, err := x509.ParsePKIXPublicKey(task.Key.PublicKey)
 	key, ok := parsed.(*ecdh.PublicKey)
 	if err != nil || !ok || key.Curve() != ecdh.X25519() || sha256.Sum256(task.Key.PublicKey) != task.Key.KeyID {
-		return empty, errInboxIdentity
+		return empty, signInUsable(errInboxIdentity)
 	}
 	if task.Kind != "refresh_authorization" && task.Kind != "reencrypt_authorization" {
-		return empty, errors.New("unknown authorization maintenance task")
+		return empty, signInUsable(errors.New("unknown authorization maintenance task"))
 	}
 	initial, err := source.readForMaintenance(ctx)
 	if err != nil {
@@ -83,7 +95,7 @@ func (source codexSource) executeMaintenance(ctx context.Context, task beewire.M
 	}
 	unlock, err := lockState(filepath.Join(filepath.Dir(initial.path), ".bee-oauth"))
 	if err != nil {
-		return empty, errors.New("another Bee is maintaining this authorization; waiting for the next task synchronization")
+		return empty, signInUsable(fmt.Errorf("Bee could not lock this authorization to maintain it; waiting for the next task synchronization: %w", err))
 	}
 	defer unlock()
 	current, err := source.readForMaintenance(ctx)
@@ -113,7 +125,7 @@ func (source codexSource) executeMaintenance(ctx context.Context, task beewire.M
 		return current, nil
 	}
 	if task.Kind != "refresh_authorization" {
-		return empty, errors.New("unknown authorization maintenance task")
+		return empty, signInUsable(errors.New("unknown authorization maintenance task"))
 	}
 	if current.refreshToken == "" {
 		return empty, errors.New("no local refresh token; update authorization in official Codex")

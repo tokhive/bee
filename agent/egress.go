@@ -611,6 +611,9 @@ func (cfg *egressConfig) synchronize(ctx context.Context, state localState, leas
 	cfg.pacer.unsettled()
 	if !known {
 		if err := callState(ctx, httpClient(), state, "/api/bee/platforms/openai/account", "GET", nil, &observed); err != nil {
+			if sourceErr != nil {
+				return &unreadSourceError{err}
+			}
 			return err
 		}
 	}
@@ -618,7 +621,7 @@ func (cfg *egressConfig) synchronize(ctx context.Context, state localState, leas
 		cfg.authorization = nil
 		if force || cfg.lastAccountState != "source_unavailable" || time.Since(cfg.lastRegistration) >= 10*time.Second {
 			if err := callState(ctx, httpClient(), state, "/api/bee/platforms/openai/account/source", "PUT", map[string]string{"lease": lease}, nil); err != nil {
-				return err
+				return &unreadSourceError{err}
 			}
 			cfg.lastRegistration = time.Now()
 		}
@@ -661,10 +664,10 @@ func (cfg *egressConfig) synchronize(ctx context.Context, state localState, leas
 		if err != nil {
 			cfg.authorization = nil
 			if stopErr := callState(ctx, httpClient(), state, "/api/bee/platforms/openai/account/source", "PUT", map[string]string{"lease": lease}, nil); stopErr != nil {
-				return stopErr
+				return sourceStopFailed(err, stopErr)
 			}
 			cfg.accountMessage(out, "maintenance_wait", "new OpenAI jobs paused; waiting for official Codex authorization recovery: "+err.Error())
-			return nil
+			return sourceStopped(err)
 		}
 		cfg.authorization, cfg.maintenanceTask = &credential, task
 		slog.Info("openai maintenance task completed", "module", "maintenance", "task", task.ID)
@@ -673,7 +676,7 @@ func (cfg *egressConfig) synchronize(ctx context.Context, state localState, leas
 			if errors.Is(err, errCodexExpired) || errors.As(err, &failure) && failure.Code == "invalid_codex_authorization" {
 				cfg.authorization = nil
 				if stopErr := callState(ctx, httpClient(), state, "/api/bee/platforms/openai/account/source", "PUT", map[string]string{"lease": lease}, nil); stopErr != nil {
-					return stopErr
+					return &unreadSourceError{stopErr}
 				}
 				cfg.accountMessage(out, "maintenance_wait", "OpenAI authorization expired during synchronization; waiting for a new authorization maintenance task")
 				return nil
@@ -689,7 +692,7 @@ func (cfg *egressConfig) synchronize(ctx context.Context, state localState, leas
 		cfg.capabilityWanted.Store(false)
 		cfg.capabilityReportPending = true
 		if err := cfg.synchronizeCapabilities(ctx, state, lease, force); err != nil {
-			return err
+			return &submittedError{err}
 		}
 		if cfg.announceReady {
 			cfg.announceReady = false

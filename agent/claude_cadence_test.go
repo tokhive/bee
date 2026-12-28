@@ -114,6 +114,8 @@ func TestClaudeIndependentReportIntervals(t *testing.T) {
 	rejectMetadata = true
 	if err := sync(false); err == nil {
 		t.Fatal("missing metadata accepted")
+	} else if problem := submissionProblemOf(err); problem != nil {
+		t.Fatalf("a refused report was taken for an unsubmitted credential: %+v", problem)
 	}
 	check(4, false)
 	rejectMetadata = false

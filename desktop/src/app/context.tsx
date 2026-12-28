@@ -9,6 +9,9 @@ import { accountsOf, statusOf } from "../lib/model";
 /** Bee's explanation in the window's language; `both` is the cause and the fix as one passage. */
 export type Explained = { known: boolean; title: string; cause: string; fix: string; both: string; category: string; action?: string };
 
+/** What the explanation is about: an account by where its sign-in came from, or an official API key. */
+type ExplainedFor = Account["source"] | "key";
+
 type AppValue = {
   shell: Shell;
   snapshot: Snapshot | null;
@@ -16,7 +19,7 @@ type AppValue = {
   info: AppInfo | null;
   language: Language;
   t: Messages;
-  explain: (code: string | undefined, source?: Account["source"]) => Explained;
+  explain: (code: string | undefined, source?: ExplainedFor) => Explained;
   updateSettings: (change: SettingsChange) => Promise<void>;
   toast: (text: string) => void;
   toastText: string | null;
@@ -45,6 +48,9 @@ export function useApp(): AppValue {
   if (!value) throw new Error("useApp outside AppProvider");
   return value;
 }
+
+/** What each listed key has left, to tell whether two listings agree on it. */
+const usagesOf = (keys: ApiKey[]) => keys.map((key) => [`${key.id} ${key.key_fingerprint}`, JSON.stringify(key.usage ?? null)] as const);
 
 export function AppProvider({ shell, children }: { shell: Shell; children: React.ReactNode }) {
   const [snapshot, setSnapshot] = React.useState<Snapshot | null>(null);
@@ -108,19 +114,46 @@ export function AppProvider({ shell, children }: { shell: Shell; children: React
   // whenever the snapshot changes, which a read does not cause, and every
   // 15 seconds besides, since what Hive says of a key comes with no event.
   const desktop = snapshot?.overview?.mode === "desktop";
+  // A listing can wait seconds for a vendor's quota while a later one answers
+  // at once, so each has a turn and none replaces the list of a later one.
+  // The order they were asked in does not say which quota is the newer, nor
+  // whether a missing one was withdrawn: when listings that ran together
+  // disagree on one, Bee is asked once more after the last of them.
+  const keysAsked = React.useRef(0);
+  const keysShown = React.useRef(0);
+  const listing = React.useRef({ running: 0, usages: new Map<string, string>(), disagree: false });
+  const [keysUnsettled, setKeysUnsettled] = React.useState(0);
   const reloadKeys = React.useCallback(async () => {
-    if (!desktop) return setApiKeys(null);
+    const turn = ++keysAsked.current;
+    const show = (keys: ApiKey[] | null) => {
+      if (turn < keysShown.current) return;
+      keysShown.current = turn;
+      setApiKeys(keys);
+    };
+    if (!desktop) return show(null);
+    const together = listing.current;
+    together.running++;
     try {
       const answer = await shell.request<{ keys?: ApiKey[] } | undefined>("GET", "/v1/api-keys");
-      setApiKeys(Array.isArray(answer?.keys) ? answer.keys : null);
+      const keys = Array.isArray(answer?.keys) ? answer.keys : null;
+      for (const [key, usage] of usagesOf(keys ?? [])) {
+        if ((together.usages.get(key) ?? usage) !== usage) together.disagree = true;
+        together.usages.set(key, usage);
+      }
+      show(keys);
     } catch (err) {
       // A Bee from before API keys in the app answers 404.
-      if (toBeeError(err).status === 404) setApiKeys(null);
+      if (toBeeError(err).status === 404) show(null);
+    } finally {
+      if (--together.running === 0) {
+        if (together.disagree) setKeysUnsettled((count) => count + 1);
+        listing.current = { running: 0, usages: new Map(), disagree: false };
+      }
     }
   }, [shell, desktop]);
   React.useEffect(() => {
     reloadKeys();
-  }, [reloadKeys, snapshot]);
+  }, [reloadKeys, snapshot, keysUnsettled]);
   React.useEffect(() => {
     if (!desktop) return;
     const timer = window.setInterval(reloadKeys, 15000);
@@ -135,11 +168,14 @@ export function AppProvider({ shell, children }: { shell: Shell; children: React
   }, [language]);
 
   const explain = React.useCallback(
-    (code: string | undefined, source?: Account["source"]): Explained => {
+    (code: string | undefined, source?: ExplainedFor): Explained => {
       const entry = code ? catalog[code] : undefined;
       if (!entry) return { known: false, title: t.errors.generic, cause: t.errors.generic, fix: t.errors.tryAgain, both: t.errors.tryAgain, category: "error" };
-      const cause = localize(entry.cause, language);
-      const special = source === "import" ? entry.fix_import : source === "oauth" ? entry.fix_oauth : undefined;
+      const cause = localize((source === "key" && entry.cause_key) || entry.cause, language);
+      let special: Explanation["fix"] | undefined;
+      if (source === "import") special = entry.fix_import;
+      else if (source === "oauth") special = entry.fix_oauth;
+      else if (source === "key") special = entry.fix_key;
       const fix = localize(special ?? entry.fix, language);
       return {
         known: true,

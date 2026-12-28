@@ -16,9 +16,10 @@ import { Term } from "../components/ui/term";
 import type { ApiKey, ExtraUsage } from "../lib/bee";
 import { describeError } from "../lib/errors";
 import { monthDay, planLabel, resetTime, shortFingerprint, staleMinutes, windowName } from "../lib/format";
-import { isPlanKind, keyNeedsPerson, severityTone, tightest, type KeyStatus, type PlanKind } from "../lib/model";
+import { isPlanKind, keyNeedsPerson, keyQuotaSpent, severityTone, tightest, type KeyStatus, type PlanKind } from "../lib/model";
 import { cn } from "../lib/utils";
 import { ROW_GRID, WindowItem, WindowSummary } from "./AccountRow";
+import { Unsubmitted } from "./Unsubmitted";
 
 const dotTones = { good: "bg-good", warn: "bg-warn", bad: "bg-bad", idle: "border-[1.5px] border-current" };
 const textTones = { good: "text-good", warn: "text-warn", bad: "text-bad", idle: "text-muted" };
@@ -186,8 +187,9 @@ export function ApiKeyRow({ apiKey: key, status }: { apiKey: ApiKey; status: Key
   const broke = usage?.balance !== undefined && Number(usage.balance) <= 0;
   const resets = resetTime(status?.until, t);
   // Hive may say either beside a reason that comes first in the status.
-  const spent = id === "exhausted" || status?.reasons.includes("quota_exhausted");
-  const unknown = status?.reasons.includes("quota_unknown");
+  const spent = status !== null && keyQuotaSpent(key, status.reasons);
+  // Hive lacks a reading Bee could not hand over: Bee's own still tells.
+  const unknown = id !== "unsubmitted" && status?.reasons.includes("quota_unknown");
   let quota: React.ReactNode;
   if (isPlanKind(key.kind) && spent) quota = <span className="text-[12.5px] text-warn">{resets ? k.quotaOut(resets) : k.quotaSpent}</span>;
   else if (isPlanKind(key.kind) && stale !== null) quota = <span className="text-[12.5px] text-faint">{t.quota.updated(stale)}</span>;
@@ -279,7 +281,8 @@ export function ApiKeyRow({ apiKey: key, status }: { apiKey: ApiKey; status: Key
                 {key.problem.message}
               </Callout>
             )}
-            {status && (
+            {status?.id === "unsubmitted" && <Unsubmitted problem={key.submission_problem} source="key" />}
+            {status && status.id !== "unsubmitted" && (
               <div className={cn("text-[13px]", id === "ready" || id === "syncing" || id === "paused" ? "text-muted" : undefined)}>
                 {k.reason[status.id]}
                 {(id === "throttled" || id === "exhausted") && status.until && ` ${k.until(resetTime(status.until, t))}`}

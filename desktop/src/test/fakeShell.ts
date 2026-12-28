@@ -97,6 +97,7 @@ const legacySharing: Record<StatusId, SharingState> = {
   pending: "restricted",
   suspended: "restricted",
   blocked: "waiting",
+  unsubmitted: "action",
 };
 
 export function snapshot(change: Partial<Snapshot> = {}): Snapshot {

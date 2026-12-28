@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -466,6 +467,19 @@ func TestAntigravityCapabilitiesAskForARefreshOnAStaleToken(t *testing.T) {
 		}
 	}
 	assertNoAntigravitySecrets(t, output.String())
+}
+
+// Hive holds the credential by the time a capability report fails, so the
+// failure is not one of submitting it.
+func TestAntigravityFailedReportIsNotASubmissionProblem(t *testing.T) {
+	credential := antigravitySample(time.Now().Add(time.Hour))
+	directory, _ := antigravityFixture(t, credential)
+	hive := newAntigravityHive(t, credential, "")
+	hive.capabilityReport = func(beewire.CapabilityReport) int { return 503 }
+	source := &antigravitySource{directory: directory, Capabilities: true, transport: antigravityCapabilityGoogle(t, googleDaily)}
+	if err := source.synchronize(context.Background(), hive.state(), "lease", io.Discard, true); err == nil || submissionProblemOf(err) != nil {
+		t.Fatalf("a failed report: %v, taken for %+v", err, submissionProblemOf(err))
+	}
 }
 
 func TestAntigravityRuntimeReportsCapabilitiesToHive(t *testing.T) {

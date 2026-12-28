@@ -566,7 +566,21 @@ func (s *officialAPISource) retryWithdrawal(ctx context.Context, state localStat
 
 // sync is synchronize, also reporting whether the key is supplied: its file
 // holds a key, which Hive took on this lease.
-func (s *officialAPISource) sync(ctx context.Context, state localState, lease string, out io.Writer, force bool, inboxKeyID string) (bool, error) {
+func (s *officialAPISource) sync(ctx context.Context, state localState, lease string, out io.Writer, force bool, inboxKeyID string) (supplied bool, err error) {
+	print := ""
+	defer func() {
+		if ctx.Err() != nil {
+			return
+		}
+		problem := submissionProblemOf(err)
+		var failure *apiFailure
+		if supplied || errors.As(err, &failure) && failure.Code == "too_many_official_api_keys" {
+			// Hive took the key, or will not hold another: neither is a key
+			// that could not be handed over.
+			problem = nil
+		}
+		runStatusFrom(ctx).setSubmission(submissionKey(s.spec().name, s.KeyFile), print, problem, controlEvent{Name: "api_keys", Data: map[string]string{"submission": s.spec().name}})
+	}()
 	p := s.spec()
 	if !s.multi {
 		// Several keys' withdrawals are retried by their loop, which
@@ -587,7 +601,7 @@ func (s *officialAPISource) sync(ctx context.Context, state localState, lease st
 		s.message(out, "source_unavailable", what+" unavailable; supply paused")
 		return false, nil
 	}
-	print := fingerprint(key)
+	print = fingerprint(key)
 	// Re-seal periodically as well as on rotation, so TEE inbox rotation does
 	// not leave a long-lived static key bound to an obsolete recipient.
 	if !(force || s.registeredLease != lease || s.registeredKey != print || time.Since(s.reportedAt) >= 10*time.Second) {

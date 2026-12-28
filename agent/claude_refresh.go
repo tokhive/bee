@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -103,8 +104,8 @@ func (m *claudeMaintenance) remember(ctx context.Context, credential claudeCrede
 	if err != nil || current.claudeCredential != credential {
 		return errClaudeSourceChanged
 	}
-	if os.MkdirAll(m.directory, 0700) != nil {
-		return errRefreshRecovery
+	if err := os.MkdirAll(m.directory, 0700); err != nil {
+		return signInUsable(fmt.Errorf("Bee could not create the directory it keeps this sign-in's record in: %w", err))
 	}
 	value := claudeBinding{Authorization: auth, RefreshDigest: claudeDigest(current.refresh)}
 	raw, _ := json.Marshal(value)
@@ -112,7 +113,7 @@ func (m *claudeMaintenance) remember(ctx context.Context, credential claudeCrede
 		m.remembered, m.rememberedAt = auth, time.Now()
 		return nil
 	}
-	if err := privateReplace(m.path("binding"), raw); err != nil {
+	if err := saveMaintenanceRecord(m.path("binding"), raw); err != nil {
 		return err
 	}
 	m.remembered, m.rememberedAt = auth, time.Now()
@@ -145,7 +146,7 @@ func (m *claudeMaintenance) execute(ctx context.Context, task beewire.Maintenanc
 	var empty claudeCredential
 	var identity claudeIdentity
 	if task.ID == "" || task.Kind != "refresh_authorization" || task.Platform != "claude" || task.AccountFingerprint != auth.AccountFingerprint || task.CredentialRevision != auth.CredentialRevision || !validClaudeMaintenanceKey(task.Key) {
-		return empty, identity, errRefreshRecovery
+		return empty, identity, signInUsable(errors.New("invalid Claude authorization maintenance task"))
 	}
 	live, valid, release, err := lockClaudeRefresh(ctx, m.directory)
 	if err != nil {
@@ -165,7 +166,7 @@ func (m *claudeMaintenance) execute(ctx context.Context, task beewire.Maintenanc
 	}
 	if m.validateWrite != nil {
 		if err := m.validateWrite(current.raw); err != nil {
-			return empty, identity, err
+			return empty, identity, signInUsable(errors.New("Bee cannot write a refreshed sign-in to where Claude Code keeps it"))
 		}
 	}
 	journal, err := readRefreshJournal(m.path("maintenance"))

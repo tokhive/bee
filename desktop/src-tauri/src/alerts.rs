@@ -197,7 +197,7 @@ mod tests {
     #[test]
     fn only_what_the_person_must_handle() {
         let paired = json!({"binding": "paired", "connection": "connected", "accounts": [{}, {}]});
-        let s = snapshot(ServiceState::Running, paired.clone(), &[("claude", "rejected", "claude_authorization_rejected"), ("openai", "exhausted", "quota_exhausted")]);
+        let s = snapshot(ServiceState::Running, paired.clone(), &[("claude", "rejected", "claude_authorization_rejected"), ("openai", "unsubmitted", "submission_untrusted_tee")]);
         let found = alerts(&s, None);
         assert_eq!(found, vec![Alert { key: "claude:claude_authorization_rejected".into(), code: "claude_authorization_rejected".into(), platform: Some("claude".into()), browser: false }]);
         let s = snapshot(ServiceState::Running, json!({"binding": "replaced"}), &[]);

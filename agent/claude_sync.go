@@ -31,6 +31,13 @@ type claudeSource struct {
 	capabilityRevision    string
 	lastCapabilitySync    time.Time
 	lastCapabilityAttempt time.Time
+	// unverified is the sign-in the identity query retryAt holds back was last
+	// made with, and why it cannot be used: the query's own failure, or, once
+	// Hive was told, what kept a refused sign-in from being refreshed.
+	unverified struct {
+		credential claudeCredential
+		err        error
+	}
 	// announceReady is a capability recovery whose readiness line waits for
 	// Hive to accept the report.
 	announceReady bool
@@ -113,12 +120,20 @@ func (source *claudeSource) authorization(ctx context.Context) (claudeCredential
 	}
 	if source.verifiedAt.IsZero() || source.credential != credential || time.Since(source.verifiedAt) >= 5*time.Minute {
 		if time.Now().Before(source.retryAt) {
-			return claudeCredential{}, beewire.Authorization{}, errors.New("official Claude identity query temporarily unavailable; waiting to retry")
+			err := source.unverified.err
+			if source.unverified.credential != credential {
+				err = signInUsable(errors.New("official Claude identity query temporarily unavailable; waiting to retry"))
+			}
+			return claudeCredential{}, beewire.Authorization{}, err
 		}
 		source.verifiedAt = time.Time{}
 		identity, err := queryClaudeProfile(ctx, credential, source.transport)
 		if err != nil {
+			if !claudeProfileDenied(err) {
+				err = signInUsable(err)
+			}
 			source.retryAt = time.Now().Add(30 * time.Second)
+			source.unverified.credential, source.unverified.err = credential, err
 			return claudeCredential{}, beewire.Authorization{}, err
 		}
 		current, err := source.read(ctx)
@@ -148,7 +163,7 @@ func (source *claudeSource) synchronize(ctx context.Context, state localState, l
 		source.suspended.reason = ""
 	} else if !force && source.unavailableUnchanged(err, lease, time.Now()) {
 		// Still unavailable for the reason Hive was told a moment ago.
-		return nil
+		return sourceStopped(err)
 	}
 	if !force && err == nil && auth == source.reportedAuth && !capabilityRequestDue(source.capabilityWanted, source.lastCapabilityAttempt) && source.pacer.skip(time.Now()) {
 		return nil
@@ -160,21 +175,27 @@ func (source *claudeSource) synchronize(ctx context.Context, state localState, l
 	source.pacer.unsettled()
 	if !known {
 		if readErr := callState(ctx, httpClient(), state, path, "GET", nil, &observed); readErr != nil {
+			if err != nil {
+				return sourceStopFailed(err, readErr)
+			}
 			return readErr
 		}
 	}
 	if observed.Platform != "claude" {
 		return errors.New("Hive returned an unexpected platform for the Claude account")
 	}
+	profileRejected := errors.Is(err, errClaudeProfileRejected)
 	stop := func(reason error) error {
 		if err := callState(ctx, httpClient(), state, path+"/source", "PUT", map[string]string{"lease": lease}, nil); err != nil {
-			return err
+			return sourceStopFailed(reason, err)
 		}
 		source.suspended.reason, source.suspended.lease, source.suspended.at = reason.Error(), lease, time.Now()
+		if profileRejected && !signInChanged(reason) {
+			source.unverified.err = reason
+		}
 		source.message(out, "source_unavailable", "new Claude jobs paused; waiting for official authorization recovery: "+reason.Error())
-		return nil
+		return sourceStopped(reason)
 	}
-	profileRejected := errors.Is(err, errClaudeProfileRejected)
 	if err != nil && source.maintenance != nil && (errors.Is(err, errClaudeExpired) || errors.Is(err, errClaudeProfileRejected) || observed.Status == "authorization_rejected") {
 		credential, auth, err = source.maintenance.binding(ctx)
 	}
@@ -296,7 +317,7 @@ func (source *claudeSource) synchronize(ctx context.Context, state localState, l
 			if errors.As(err, &failure) && failure.Code == "capability_metadata_required" {
 				source.metadataReportedAt = time.Time{}
 			}
-			return err
+			return &submittedError{err}
 		}
 		slog.Debug("claude capability report accepted", "module", "capabilities", "status", snapshot.Status, "models", len(snapshot.Models))
 		source.lastCapabilitySync = wallNow()

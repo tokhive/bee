@@ -425,6 +425,92 @@ func TestClaudeRuntimeRefreshAndUploadRetry(t *testing.T) {
 	}
 }
 
+// A sign-in Claude refused can be refreshed, so what keeps Bee from doing that
+// is the reason until Claude is asked again: the cycles between must neither
+// lose it nor repeat to Hive what it was told.
+func TestClaudeRefusedSignInKeepsItsReasonUntilAskedAgain(t *testing.T) {
+	for scenario, want := range map[string]struct {
+		problem                     string
+		stops, maintenances, cycles int32
+	}{
+		"journal":  {submissionFailed, 1, 1, 4},
+		"lock":     {submissionFailed, 0, 4, 4},
+		"no_proof": {"", 1, 0, 4},
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			m, store, task, _ := claudeRefreshFixture(t)
+			store.mutate(t, func(value map[string]any) {
+				value["claudeAiOauth"].(map[string]any)["expiresAt"] = time.Now().Add(time.Hour).UnixMilli()
+			})
+			current, _ := m.read(context.Background())
+			auth := current.metadata(claudeIdentity{account: "11111111-1111-4111-8111-111111111111", organization: "22222222-2222-4222-8222-222222222222"})
+			if scenario != "no_proof" {
+				if err := m.remember(context.Background(), current.claudeCredential, auth); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch scenario {
+			case "journal":
+				if err := os.Mkdir(m.path("maintenance"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			case "lock":
+				_, _, release, err := lockClaudeRefresh(context.Background(), m.directory)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+			}
+			profiles := 0
+			m.transport = claudeTransport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Host != "api.anthropic.com" {
+					t.Error("refreshed without a journal or a lock", r.URL)
+				}
+				profiles++
+				return claudeProfileResponse(401, "{}"), nil
+			})
+			source := claudeSource{maintenance: m, transport: m.transport, read: func(ctx context.Context) (claudeCredential, error) {
+				current, err := m.read(ctx)
+				clear(current.raw)
+				return current.claudeCredential, err
+			}}
+			var stops, maintenances atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				account := beewire.PlatformAccount{Platform: "claude", Generation: 1, CredentialRevision: auth.CredentialRevision}
+				switch r.URL.Path {
+				case "/api/bee/platforms/claude/account":
+					json.NewEncoder(w).Encode(account)
+				case "/api/bee/platforms/claude/account/source":
+					stops.Add(1)
+					io.WriteString(w, `{}`)
+				case "/api/bee/maintenance":
+					maintenances.Add(1)
+					json.NewEncoder(w).Encode(beewire.MaintenanceResponse{Account: account, Task: &task})
+				case "/api/bee/credential-key":
+					json.NewEncoder(w).Encode(task.Key)
+				default:
+					t.Error("unexpected Hive request", r.URL.Path)
+				}
+			}))
+			defer server.Close()
+			state := localState{Hive: server.URL, Credential: "synthetic-bee", Identity: &beewire.Identity{ID: "device"}}
+			for cycle := range want.cycles {
+				err := source.synchronize(context.Background(), state, "lease", io.Discard, false)
+				code := ""
+				if problem := submissionProblemOf(err); problem != nil {
+					code = problem.Code
+				}
+				if code != want.problem {
+					t.Fatalf("cycle %d: %q, %v", cycle, code, err)
+				}
+			}
+			if stops.Load() != want.stops || maintenances.Load() != want.maintenances || profiles != 1 {
+				t.Fatal("wrong requests", stops.Load(), maintenances.Load(), profiles)
+			}
+		})
+	}
+}
+
 // The binding is rewritten on every cycle, and each rewrite used to cost a
 // second read of the credential store — a keychain subprocess, twice every
 // two seconds, for an authorization that changes perhaps daily.

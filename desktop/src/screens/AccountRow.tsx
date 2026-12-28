@@ -17,6 +17,7 @@ import { maskEmail, monthDay, pastTime, planLabel, resetTime, shortFingerprint, 
 import type { Messages, NoticeKind } from "../lib/i18n";
 import { ACCOUNT_STATUS_DOCS, BROWSER_SIGN_IN, managesAccounts, needsPerson, severityTone, statusOf, tightest, type CardStatus } from "../lib/model";
 import { cn } from "../lib/utils";
+import { Unsubmitted } from "./Unsubmitted";
 
 /** The columns of the list, shared by its header and every row. */
 export const ROW_GRID =
@@ -97,7 +98,7 @@ export function Quota({ platform, account, syncing }: { platform?: PlatformState
     return (
       <div className="text-[12.5px] text-muted">
         {t.quota.none}
-        {late && !needsPerson(status) && status.id !== "paused" && !status.admin && (
+        {late && !needsPerson(status) && status.id !== "paused" && status.id !== "unsubmitted" && !status.admin && (
           <p className="m-0 mt-1">
             {t.quota.proxyHint}{" "}
             <button type="button" className="cursor-pointer underline" onClick={() => go({ name: "settings" })}>
@@ -343,6 +344,8 @@ export function AccountRow({ account, status }: { account: Account; status: Card
         <div className="mt-0.5 text-muted">{why.fix}</div>
       </div>
     );
+  } else if (id === "unsubmitted") {
+    reason = <Unsubmitted problem={platform?.submission_problem} source={browser ? "oauth" : account.source} />;
   } else if (id === "blocked") {
     // A reason newer than this Bee: say what it knows, and to update.
     reason = (
@@ -563,7 +566,8 @@ export function AccountRow({ account, status }: { account: Account; status: Card
             )}
             {reason}
             {noticeBehind && <div className="text-[13px] text-warn">{noticeBehind}</div>}
-            {status && id !== "ready" && (
+            {/* The docs explain what Hive says; this status is Bee's own. */}
+            {status && id !== "ready" && id !== "unsubmitted" && (
               <button
                 type="button"
                 className="cursor-pointer self-start border-0 bg-transparent p-0 text-xs text-muted underline"

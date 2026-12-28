@@ -205,8 +205,8 @@ func (session *sourceSession) run(ctx context.Context, source syncSource) {
 			}
 		}
 		source.announceStateChange(ctx, &reported)
-		var replaced *signInReplacedError
-		if errors.As(err, &replaced) {
+		var stopped *sourceStoppedError
+		if errors.As(err, &stopped) {
 			err = nil
 		}
 		if err != nil && ctx.Err() == nil {

@@ -33,6 +33,9 @@ func TestSubmissionProblemOf(t *testing.T) {
 		// Not reaching an official service says nothing of Hive.
 		"elsewhere": {fmt.Errorf("Google token refresh: %w", unreachable), submissionFailed},
 		"other":     {errors.New("TEE inbox public key changed"), submissionFailed},
+		// Hive was told to stop, though the sign-in is good.
+		"usable sign-in": {sourceStopped(signInUsable(errRefreshRecovery)), submissionFailed},
+		"lost sign-in":   {sourceStopped(errRefreshRecovery), ""},
 		// The sign-in itself could not be read: that is what to fix.
 		"after submitting": {&submittedError{&connectionRequestFailure{cause: &apiFailure{Status: 503}}}, ""},
 		"unread sign-in":   {&unreadSourceError{&connectionRequestFailure{cause: unreachable}}, ""},
@@ -228,7 +231,7 @@ func TestSignInReplacedDuringASubmission(t *testing.T) {
 	defer func() { SourceSyncInterval = interval }()
 	for name, replaced := range map[string]error{
 		"openai": errSourceChanged, "antigravity": errAntigravitySourceChanged,
-		"claude": &signInReplacedError{errClaudeSourceChanged}, "after a report": &submittedError{&signInReplacedError{errSourceChanged}},
+		"claude": &sourceStoppedError{errClaudeSourceChanged}, "after a report": &submittedError{&sourceStoppedError{errSourceChanged}},
 	} {
 		status := newRunStatus()
 		events, unsubscribe := status.subscribe()
@@ -265,7 +268,7 @@ func TestSignInReplacedDuringASubmission(t *testing.T) {
 				t.Errorf("%s: the desktop app was not told of the replaced sign-in", name)
 			}
 			// One Hive was told of ended as it should.
-			var told *signInReplacedError
+			var told *sourceStoppedError
 			if errors.As(result, &told) && reports.Load() != reported {
 				t.Errorf("%s: a replaced sign-in was reported as unconfirmed", name)
 			}
@@ -330,12 +333,51 @@ func TestCodexReplacedDuringMaintenanceOrItsReport(t *testing.T) {
 					return usage.RoundTrip(r)
 				})}}
 				err := cfg.synchronize(context.Background(), localState{Hive: hive.URL, Credential: "secret", Identity: &beewire.Identity{ID: "dev_1"}}, "lease", io.Discard, true)
-				var replaced *signInReplacedError
+				var replaced *sourceStoppedError
 				if !signInChanged(err) || errors.As(err, &replaced) != (stops == http.StatusOK) || told.Load() != 1 {
 					t.Fatalf("%v, Hive told %d times", err, told.Load())
 				}
 			})
 		}
+	}
+}
+
+// A lock Bee cannot take leaves the sign-in as good as it was.
+func TestCodexLockFailureIsASubmissionProblem(t *testing.T) {
+	inbox, err := tee.GenerateInboxKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), codexAuth("codex@example.com", time.Now().Add(time.Hour), "refresh"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	real, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := lockState(filepath.Join(real, ".bee-oauth"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		account := beewire.PlatformAccount{Platform: "openai", Status: "source_unavailable", Generation: 1}
+		if r.URL.Path != "/api/bee/maintenance" {
+			json.NewEncoder(w).Encode(account)
+			return
+		}
+		var input beewire.MaintenanceRequest
+		json.NewDecoder(r.Body).Decode(&input)
+		json.NewEncoder(w).Encode(beewire.MaintenanceResponse{Account: account, Task: &beewire.MaintenanceTask{ID: "task", Kind: "reencrypt_authorization", DeviceID: "dev_1", Platform: "openai", AccountFingerprint: input.Codex.AccountFingerprint, AccountGeneration: 1, CredentialRevision: input.Codex.CredentialRevision, KeyVersion: 1, Key: inbox.Public()}})
+	}))
+	defer hive.Close()
+	cfg := &egressConfig{Codex: &codexSource{Home: home, Store: "file"}}
+	err = cfg.synchronize(context.Background(), localState{Hive: hive.URL, Credential: "secret", Identity: &beewire.Identity{ID: "dev_1"}}, "lease", io.Discard, true)
+	var stopped *sourceStoppedError
+	problem := submissionProblemOf(err)
+	if !errors.As(err, &stopped) || problem == nil || problem.Code != submissionFailed || !strings.Contains(problem.Message, "lock") {
+		t.Fatalf("%v, %+v", err, problem)
 	}
 }
 

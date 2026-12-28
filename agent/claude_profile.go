@@ -44,6 +44,14 @@ func (identity claudeIdentity) subscriptionType() *string {
 }
 
 var errClaudeProfileRejected = errors.New("official Claude rejected the current access authorization; update the login in Claude Code")
+var errClaudeProfileScope = errors.New("Claude authorization lacks the user:profile scope; account identity cannot be verified")
+var errClaudeProfileForbidden = errors.New("official Claude does not allow the current authorization to query account identity")
+
+// claudeProfileDenied reports whether an identity query failed for the sign-in
+// itself, rather than for Claude not answering it now.
+func claudeProfileDenied(err error) bool {
+	return errors.Is(err, errClaudeExpired) || errors.Is(err, errClaudeProfileRejected) || errors.Is(err, errClaudeProfileScope) || errors.Is(err, errClaudeProfileForbidden)
+}
 
 func claudeUUID(value string) bool {
 	if len(value) != 36 {
@@ -77,7 +85,7 @@ func queryClaudeProfile(ctx context.Context, credential claudeCredential, transp
 		return empty, errClaudeExpired
 	}
 	if !credential.hasProfileScope {
-		return empty, errors.New("Claude authorization lacks the user:profile scope; account identity cannot be verified")
+		return empty, errClaudeProfileScope
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.anthropic.com/api/oauth/profile", nil)
 	if err != nil {
@@ -97,7 +105,7 @@ func queryClaudeProfile(ctx context.Context, credential claudeCredential, transp
 	case http.StatusUnauthorized:
 		return empty, errClaudeProfileRejected
 	case http.StatusForbidden:
-		return empty, errors.New("official Claude does not allow the current authorization to query account identity")
+		return empty, errClaudeProfileForbidden
 	case http.StatusTooManyRequests:
 		return empty, errors.New("official Claude account query is restricted; try again later")
 	default:

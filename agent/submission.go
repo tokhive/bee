@@ -77,29 +77,54 @@ func signInChanged(err error) bool {
 	return errors.Is(err, errSourceChanged) || errors.Is(err, errClaudeSourceChanged) || errors.Is(err, errAntigravitySourceChanged)
 }
 
-// signInReplacedError is a synchronization that ended as it should with a
-// replaced sign-in: Hive was told that the old one is gone, and the next cycle
-// submits the new one.
-type signInReplacedError struct{ cause error }
+// usableSignInError is a failure met with a sign-in that was read and that
+// nobody turned down, such as an official service that does not answer or a
+// lock Bee cannot take: signing in again would not mend it.
+type usableSignInError struct{ cause error }
 
-func (e *signInReplacedError) Error() string { return e.cause.Error() }
-func (e *signInReplacedError) Unwrap() error { return e.cause }
+func (e *usableSignInError) Error() string { return e.cause.Error() }
+func (e *usableSignInError) Unwrap() error { return e.cause }
+
+// signInUsable marks err as one met with a usable sign-in, unless it is that
+// the sign-in was replaced.
+func signInUsable(err error) error {
+	if err == nil || signInChanged(err) {
+		return err
+	}
+	return &usableSignInError{err}
+}
+
+// sourceStoppedError is a synchronization that ended as it should with Hive
+// told that it cannot use the sign-in for now, though it is not lost: it was
+// replaced, or something else is in the way.
+type sourceStoppedError struct{ cause error }
+
+func (e *sourceStoppedError) Error() string { return e.cause.Error() }
+func (e *sourceStoppedError) Unwrap() error { return e.cause }
+
+// signInLost reports whether reason, for which a source is stopped, is the
+// sign-in itself: missing, unreadable, expired or turned down.
+func signInLost(reason error) bool {
+	var usable *usableSignInError
+	return !signInChanged(reason) && !errors.As(reason, &usable)
+}
 
 // sourceStopped is how a synchronization ends once Hive was told that the
-// sign-in is unavailable for reason.
+// sign-in is unavailable for reason. Hive's own word for that, a lost sign-in,
+// is right unless this says otherwise.
 func sourceStopped(reason error) error {
-	if signInChanged(reason) {
-		return &signInReplacedError{reason}
+	if signInLost(reason) {
+		return nil
 	}
-	return nil
+	return &sourceStoppedError{reason}
 }
 
 // sourceStopFailed is how it ends when err kept Hive from being told.
 func sourceStopFailed(reason, err error) error {
-	if signInChanged(reason) {
-		return fmt.Errorf("%w: %w", reason, err)
+	if signInLost(reason) {
+		return &unreadSourceError{err}
 	}
-	return &unreadSourceError{err}
+	return fmt.Errorf("%w: %w", reason, err)
 }
 
 // submissionFailure is a problem that kept a credential from Hive, and the

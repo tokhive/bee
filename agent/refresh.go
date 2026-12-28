@@ -63,10 +63,10 @@ func (source codexSource) executeMaintenance(ctx context.Context, task beewire.M
 	parsed, err := x509.ParsePKIXPublicKey(task.Key.PublicKey)
 	key, ok := parsed.(*ecdh.PublicKey)
 	if err != nil || !ok || key.Curve() != ecdh.X25519() || sha256.Sum256(task.Key.PublicKey) != task.Key.KeyID {
-		return empty, errInboxIdentity
+		return empty, signInUsable(errInboxIdentity)
 	}
 	if task.Kind != "refresh_authorization" && task.Kind != "reencrypt_authorization" {
-		return empty, errors.New("unknown authorization maintenance task")
+		return empty, signInUsable(errors.New("unknown authorization maintenance task"))
 	}
 	initial, err := source.readForMaintenance(ctx)
 	if err != nil {
@@ -83,7 +83,7 @@ func (source codexSource) executeMaintenance(ctx context.Context, task beewire.M
 	}
 	unlock, err := lockState(filepath.Join(filepath.Dir(initial.path), ".bee-oauth"))
 	if err != nil {
-		return empty, errors.New("another Bee is maintaining this authorization; waiting for the next task synchronization")
+		return empty, signInUsable(fmt.Errorf("Bee could not lock this authorization to maintain it; waiting for the next task synchronization: %w", err))
 	}
 	defer unlock()
 	current, err := source.readForMaintenance(ctx)
@@ -100,7 +100,7 @@ func (source codexSource) executeMaintenance(ctx context.Context, task beewire.M
 	journalPath := filepath.Join(filepath.Dir(current.path), ".bee-maintenance.json")
 	journal, err := readRefreshJournal(journalPath)
 	if err != nil {
-		return empty, err
+		return empty, signInUsable(err)
 	}
 	digest := sha256.Sum256([]byte(current.refreshToken))
 	if journal.State == "started" && journal.Revision == meta.CredentialRevision && journal.RefreshDigest == hex.EncodeToString(digest[:]) {
@@ -113,14 +113,14 @@ func (source codexSource) executeMaintenance(ctx context.Context, task beewire.M
 		return current, nil
 	}
 	if task.Kind != "refresh_authorization" {
-		return empty, errors.New("unknown authorization maintenance task")
+		return empty, signInUsable(errors.New("unknown authorization maintenance task"))
 	}
 	if current.refreshToken == "" {
 		return empty, errors.New("no local refresh token; update authorization in official Codex")
 	}
 	journal = refreshJournal{TaskID: task.ID, Revision: meta.CredentialRevision, RefreshDigest: hex.EncodeToString(digest[:]), State: "started"}
 	if err = saveRefreshJournal(journalPath, journal); err != nil {
-		return empty, err
+		return empty, signInUsable(err)
 	}
 	updated, err := refreshCodex(ctx, current, source.transport, localCodexVersion(ctx, source.Home))
 	if err != nil {
@@ -140,7 +140,7 @@ func (source codexSource) executeMaintenance(ctx context.Context, task beewire.M
 	}
 	journal.State, journal.ResultRevision = "saved", updated.metadata().CredentialRevision
 	if err = saveRefreshJournal(journalPath, journal); err != nil {
-		return empty, err
+		return empty, signInUsable(err)
 	}
 	latest, err = source.read(ctx)
 	if err != nil || latest.metadata().AccountFingerprint != task.AccountFingerprint {

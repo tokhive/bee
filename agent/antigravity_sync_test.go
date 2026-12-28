@@ -203,7 +203,7 @@ func TestAntigravityRuntimeSynchronizesOnlyTheStoredAccessToken(t *testing.T) {
 					t.Fatal("invalid task or key was accepted")
 				}
 			case "changed_before_upload", "expired_before_upload":
-				var replaced *signInReplacedError
+				var replaced *sourceStoppedError
 				if !errors.As(err, &replaced) || !signInChanged(err) || hive.uploads.Load() != 0 || hive.stops.Load() != 1 {
 					t.Fatal("a replaced sign-in was not reported and told apart", err, hive.stops.Load())
 				}

@@ -104,7 +104,7 @@ func (m *claudeMaintenance) remember(ctx context.Context, credential claudeCrede
 		return errClaudeSourceChanged
 	}
 	if os.MkdirAll(m.directory, 0700) != nil {
-		return errRefreshRecovery
+		return signInUsable(errRefreshRecovery)
 	}
 	value := claudeBinding{Authorization: auth, RefreshDigest: claudeDigest(current.refresh)}
 	raw, _ := json.Marshal(value)
@@ -113,7 +113,7 @@ func (m *claudeMaintenance) remember(ctx context.Context, credential claudeCrede
 		return nil
 	}
 	if err := privateReplace(m.path("binding"), raw); err != nil {
-		return err
+		return signInUsable(err)
 	}
 	m.remembered, m.rememberedAt = auth, time.Now()
 	return nil
@@ -145,7 +145,7 @@ func (m *claudeMaintenance) execute(ctx context.Context, task beewire.Maintenanc
 	var empty claudeCredential
 	var identity claudeIdentity
 	if task.ID == "" || task.Kind != "refresh_authorization" || task.Platform != "claude" || task.AccountFingerprint != auth.AccountFingerprint || task.CredentialRevision != auth.CredentialRevision || !validClaudeMaintenanceKey(task.Key) {
-		return empty, identity, errRefreshRecovery
+		return empty, identity, signInUsable(errRefreshRecovery)
 	}
 	live, valid, release, err := lockClaudeRefresh(ctx, m.directory)
 	if err != nil {
@@ -165,12 +165,12 @@ func (m *claudeMaintenance) execute(ctx context.Context, task beewire.Maintenanc
 	}
 	if m.validateWrite != nil {
 		if err := m.validateWrite(current.raw); err != nil {
-			return empty, identity, err
+			return empty, identity, signInUsable(err)
 		}
 	}
 	journal, err := readRefreshJournal(m.path("maintenance"))
 	if err != nil {
-		return empty, identity, err
+		return empty, identity, signInUsable(err)
 	}
 	digest := claudeDigest(current.refresh)
 	if journal.State == "started" && journal.Revision == task.CredentialRevision && journal.RefreshDigest == digest {
@@ -181,7 +181,7 @@ func (m *claudeMaintenance) execute(ctx context.Context, task beewire.Maintenanc
 		return empty, identity, errClaudeLock
 	}
 	if err = saveRefreshJournal(m.path("maintenance"), journal); err != nil {
-		return empty, identity, err
+		return empty, identity, signInUsable(err)
 	}
 	updated, err := refreshClaude(live, current, m.transport)
 	defer clear(updated.raw)
@@ -221,7 +221,7 @@ func (m *claudeMaintenance) execute(ctx context.Context, task beewire.Maintenanc
 	}
 	journal.State, journal.ResultRevision = "saved", claudeDigest(verified.secret.Token)
 	if err = saveRefreshJournal(m.path("maintenance"), journal); err != nil {
-		return empty, identity, err
+		return empty, identity, signInUsable(err)
 	}
 	if err = m.remember(writing, verified.claudeCredential, verified.metadata(identity)); err != nil {
 		return empty, identity, err

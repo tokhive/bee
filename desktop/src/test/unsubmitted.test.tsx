@@ -1,0 +1,95 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { App } from "../app/App";
+import type { Account, ApiKey, PlatformState, Problem } from "../lib/bee";
+import { codex, fakeShell, overview, platform, snapshot } from "./fakeShell";
+
+const untrusted: Problem = { code: "submission_untrusted_tee", message: 'untrusted TEE release: attested image "snp-app:7b6e22d0" is not one this release trusts' };
+const print = "c0d1".padEnd(64, "0");
+
+const kimi: ApiKey = {
+  id: "acc_kimi",
+  kind: "kimi_coding",
+  last4: "k1Mi",
+  key_fingerprint: print,
+  managed: "desktop",
+  models: ["k3"],
+  supply: { platform: "kimi_coding", key_fingerprint: print, ready: false, reasons: ["quota_unknown", "offline"], models: ["k3"], unsold_models: [], denied_models: [], max_concurrent: 4 },
+  usage: { observed_at: new Date().toISOString(), plan: "plus", windows: [{ seconds: 18000, used_percent: 41, reset_at: new Date(Date.now() + 3600e3).toISOString() }] },
+  submission_problem: untrusted,
+};
+
+/** The shared accounts page with one OpenAI account Bee could not submit, for problem, and keys. */
+async function show(problem: Problem, keys: ApiKey[] = [], account: Account = { ...codex, source: "oauth" }) {
+  const openai: PlatformState = { ...platform("unsubmitted", problem.code), submission_problem: problem };
+  openai.sharing.reason = "codex_source_unavailable";
+  openai.supply.reasons = ["codex_source_unavailable", "authorization_unavailable"];
+  const shell = fakeShell(snapshot({ overview: overview({ accounts: [account] }), platforms: { openai } }));
+  shell.answer((method, path) => (method === "GET" && path === "/v1/api-keys" ? { keys } : undefined));
+  render(<App shell={shell} />);
+  await userEvent.click(await screen.findByRole("button", { name: "共享账号" }));
+  return shell;
+}
+
+async function openRow(name: RegExp | string) {
+  const row = await screen.findByRole("article", { name });
+  await userEvent.click(within(row).getByRole("button", { name: "展开详情" }));
+  return row;
+}
+
+describe("a credential Bee could not submit", () => {
+  it("says the sign-in is fine, and offers an update and a report instead of signing in again", async () => {
+    const shell = await show(untrusted);
+    const row = await openRow(/OpenAI/);
+    expect(within(row).getByText("无法提交凭证")).toHaveClass("text-warn");
+    expect(within(row).getByText(/这个版本的 Bee 还不信任 TokHive 当前的安全环境，所以没有提交凭证。你的登录没有问题。/)).toBeInTheDocument();
+    expect(within(row).getByText(/Bee 会自动重试，不用重新登录。如果一直这样，请更新 Bee；连接测试环境时，请使用对应的测试版。/)).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "重新授权" })).not.toBeInTheDocument();
+    expect(within(row).queryByText("登录失效")).not.toBeInTheDocument();
+    // docs.tokhive.ai has no such status to link to.
+    expect(within(row).queryByRole("button", { name: "查看状态说明" })).not.toBeInTheDocument();
+    expect(within(row).getByText(/snp-app:7b6e22d0/)).toHaveTextContent("submission_untrusted_tee");
+
+    await userEvent.click(within(row).getByRole("button", { name: "导出诊断报告" }));
+    expect(shell.exportDiagnostics).toHaveBeenCalled();
+    vi.mocked(shell.checkUpdate).mockResolvedValueOnce({ state: "up_to_date" });
+    await userEvent.click(within(row).getByRole("button", { name: "检查更新" }));
+    expect(await screen.findByText("已是最新版本。")).toBeInTheDocument();
+    vi.mocked(shell.checkUpdate).mockRejectedValueOnce(new Error("offline"));
+    await userEvent.click(within(row).getByRole("button", { name: "检查更新" }));
+    expect(await screen.findByText("检查更新失败，请检查网络后重试。")).toBeInTheDocument();
+    // A new version is installed from Settings.
+    vi.mocked(shell.checkUpdate).mockResolvedValueOnce({ state: "available", version: "1.1.0", notes: null });
+    await userEvent.click(within(row).getByRole("button", { name: "检查更新" }));
+    await waitFor(() => expect(screen.queryByRole("article", { name: /OpenAI/ })).not.toBeInTheDocument());
+  });
+
+  it("names another cause without vouching for the sign-in", async () => {
+    await show({ code: "submission_unreachable", message: "dial tcp: connection refused" });
+    const row = await openRow(/OpenAI/);
+    expect(within(row).getByText("无法提交凭证")).toBeInTheDocument();
+    expect(within(row).getByText(/Bee 暂时连不上 TokHive，所以没有提交凭证。/)).toBeInTheDocument();
+    expect(within(row).queryByText(/你的登录没有问题/)).not.toBeInTheDocument();
+    expect(within(row).getByText(/connection refused/)).toBeInTheDocument();
+  });
+
+  it("says so of an API key, and shows the quota Bee read", async () => {
+    await show(untrusted, [kimi]);
+    const row = await openRow("Kimi Code ·k1Mi");
+    expect(within(row).getByText("无法提交凭证")).toHaveClass("text-warn");
+    expect(within(row).getByText(/你的 Key 没有问题。/)).toBeInTheDocument();
+    expect(within(row).getByText(/不用更换 Key。/)).toBeInTheDocument();
+    expect(within(row).getAllByText(/已用 41%/).length).toBeGreaterThan(0);
+    expect(within(row).queryByText("还没读到额度")).not.toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "检查更新" })).toBeInTheDocument();
+  });
+
+  it("keeps what TokHive knows of a key for itself", async () => {
+    const said = (id: string, reasons: string[]): ApiKey => ({ ...kimi, id, last4: id, supply: { ...kimi.supply!, reasons, ready: reasons.length === 0 } });
+    await show(untrusted, [said("a1a1", ["manually_paused"]), said("b2b2", ["api_key_invalid"]), said("c3c3", [])]);
+    expect(within(await screen.findByRole("article", { name: "Kimi Code ·a1a1" })).getByText("已暂停")).toBeInTheDocument();
+    expect(within(screen.getByRole("article", { name: "Kimi Code ·b2b2" })).getByText("Key 无效")).toBeInTheDocument();
+    expect(within(screen.getByRole("article", { name: "Kimi Code ·c3c3" })).getByText("可接单")).toBeInTheDocument();
+  });
+});

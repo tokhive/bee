@@ -28,6 +28,10 @@ type explanation struct {
 	// FixOAuth replaces Fix for an account Bee signed in to in the browser,
 	// which the official client neither holds nor renews.
 	FixOAuth *localized `json:"fix_oauth,omitempty"`
+	// CauseKey and FixKey replace Cause and Fix for an official API key,
+	// which has no sign-in.
+	CauseKey *localized `json:"cause_key,omitempty"`
+	FixKey   *localized `json:"fix_key,omitempty"`
 }
 
 type localized struct {
@@ -377,6 +381,35 @@ func init() {
 			say("TokHive ended the linking before it was confirmed.", "绑定在确认前就被 TokHive 结束了。"),
 			say("Start linking again.", "请重新开始绑定。"))
 	}
+}
+
+// What kept Bee from handing a credential to TokHive (submission.go). None of
+// these is a sign-in to renew, so none offers one.
+func init() {
+	title := say("Can't submit", "无法提交凭证")
+	forKeys := func(code string, cause, fix localized) {
+		e := explanations[code]
+		e.CauseKey, e.FixKey = &cause, &fix
+		explanations[code] = e
+	}
+	explain(submissionUntrustedTEE, categoryWaiting, "", title,
+		say("This version of Bee does not trust TokHive's current secure environment yet, so it has not submitted the credential. Your sign-in is fine.", "这个版本的 Bee 还不信任 TokHive 当前的安全环境，所以没有提交凭证。你的登录没有问题。"),
+		say("Bee retries by itself; you don't need to sign in again. If it stays like this, update Bee. For a test environment, use the matching test build.", "Bee 会自动重试，不用重新登录。如果一直这样，请更新 Bee；连接测试环境时，请使用对应的测试版。"))
+	forKeys(submissionUntrustedTEE,
+		say("This version of Bee does not trust TokHive's current secure environment yet, so it has not submitted the key. Your key is fine.", "这个版本的 Bee 还不信任 TokHive 当前的安全环境，所以没有提交凭证。你的 Key 没有问题。"),
+		say("Bee retries by itself; you don't need to replace the key. If it stays like this, update Bee. For a test environment, use the matching test build.", "Bee 会自动重试，不用更换 Key。如果一直这样，请更新 Bee；连接测试环境时，请使用对应的测试版。"))
+	explain(submissionUnreachable, categoryWaiting, "", title,
+		say("Bee could not reach TokHive, so it has not submitted the credential.", "Bee 暂时连不上 TokHive，所以没有提交凭证。"),
+		say("Bee retries by itself; you don't need to sign in again. If it stays like this, check this computer's network.", "Bee 会自动重试，不用重新登录。如果一直这样，请检查这台电脑的网络。"))
+	forKeys(submissionUnreachable,
+		say("Bee could not reach TokHive, so it has not submitted the key.", "Bee 暂时连不上 TokHive，所以没有提交凭证。"),
+		say("Bee retries by itself; you don't need to replace the key. If it stays like this, check this computer's network.", "Bee 会自动重试，不用更换 Key。如果一直这样，请检查这台电脑的网络。"))
+	explain(submissionRefused, categoryWaiting, "", title,
+		say("TokHive did not accept the credential Bee submitted.", "TokHive 暂时没有接受 Bee 提交的凭证。"),
+		say("Bee retries by itself. If it stays like this, export a diagnostic report and contact TokHive support.", "Bee 会自动重试。如果一直这样，请导出诊断报告并联系 TokHive 客服。"))
+	explain(submissionFailed, categoryWaiting, "", title,
+		say("Something went wrong while Bee was submitting the credential.", "Bee 提交凭证时出错。"),
+		say("Bee retries by itself. If it stays like this, export a diagnostic report and contact TokHive support.", "Bee 会自动重试。如果一直这样，请导出诊断报告并联系 TokHive 客服。"))
 }
 
 // explainCode returns the explanation for code, or a general one for a code

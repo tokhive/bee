@@ -29,7 +29,9 @@ func TestEveryCodeIsExplained(t *testing.T) {
 		"BEE-ANTIGRAVITY-LOGIN", "BEE-ANTIGRAVITY-OTHER-ACCOUNT", "BEE-ANTIGRAVITY-INELIGIBLE", "BEE-ANTIGRAVITY-PROJECT",
 		"BEE-ANTIGRAVITY-VERIFY", "BEE-ANTIGRAVITY-DISABLED", "BEE-ANTIGRAVITY-FORBIDDEN", "BEE-ANTIGRAVITY-UPSTREAM",
 		"BEE-ANTIGRAVITY-STORE", "BEE-ANTIGRAVITY-TIER", "authorize_expired", "authorize_finished",
-		"BEE-OAUTH-LOGIN", "BEE-OAUTH-OTHER-ACCOUNT", "BEE-OAUTH-ACCOUNT", "BEE-OAUTH-UPSTREAM", "BEE-OAUTH-STORE")
+		"BEE-OAUTH-LOGIN", "BEE-OAUTH-OTHER-ACCOUNT", "BEE-OAUTH-ACCOUNT", "BEE-OAUTH-UPSTREAM", "BEE-OAUTH-STORE",
+		// A credential Bee could not hand over.
+		submissionUntrustedTEE, submissionUnreachable, submissionRefused, submissionFailed)
 	for _, code := range codes {
 		if _, ok := explanations[code]; !ok {
 			t.Errorf("%s has no explanation", code)
@@ -50,6 +52,9 @@ func TestExplanationsAreComplete(t *testing.T) {
 		texts := []localized{e.Title, e.Cause, e.Fix}
 		if e.FixImport != nil {
 			texts = append(texts, *e.FixImport)
+		}
+		if e.CauseKey != nil {
+			texts = append(texts, *e.CauseKey, *e.FixKey)
 		}
 		for _, text := range texts {
 			if strings.TrimSpace(text.En) == "" || strings.TrimSpace(text.Zh) == "" {

@@ -27,7 +27,9 @@ type apiKey struct {
 	Project        string                     `json:"project,omitempty"`
 	Supply         *beewire.OfficialAPISupply `json:"supply,omitempty"`
 	Problem        *problem                   `json:"problem,omitempty"`
-	ListedModels   []string                   `json:"listed_models,omitempty"`
+	// SubmissionProblem is what kept Bee from handing Hive the key.
+	SubmissionProblem *problem `json:"submission_problem,omitempty"`
+	ListedModels      []string `json:"listed_models,omitempty"`
 	// Usage is what the vendor says a Zhipu or Kimi key has left.
 	Usage *keyUsage `json:"usage,omitempty"`
 	// UnselectedModels is only in the answer to adding an OpenAI API key.

@@ -184,8 +184,24 @@ func (session *sourceSession) run(ctx context.Context, source syncSource) {
 	slog.Info("authorization synchronization started", "module", "sync", "platform", source.label())
 	first := true
 	reported := ""
+	changed := controlEvent{Name: "supply", Data: map[string]string{"platform": source.platform}}
+	if source.platform != "" {
+		status := runStatusFrom(ctx)
+		status.beginSubmission(source.name)
+		defer func() {
+			// A source that was removed leaves nothing behind. One whose
+			// connection ended keeps its problem, which the next connection
+			// meets again before it can say anything newer.
+			if ctx.Err() != nil && session.ctx.Err() == nil {
+				status.setSubmission(source.name, nil, changed)
+			}
+		}()
+	}
 	for ctx.Err() == nil {
 		err := source.synchronize(ctx, session.state, session.lease, session.out, first)
+		if source.platform != "" && ctx.Err() == nil {
+			runStatusFrom(ctx).setSubmission(source.name, submissionProblemOf(err), changed)
+		}
 		source.announceStateChange(ctx, &reported)
 		if err != nil && ctx.Err() == nil {
 			var failure *apiFailure

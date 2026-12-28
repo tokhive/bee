@@ -1,0 +1,235 @@
+package bee
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/tokhive/bee/beewire"
+)
+
+func TestSubmissionProblemOf(t *testing.T) {
+	unreachable := &url.Error{Op: "Get", URL: "https://hive.example", Err: errors.New("connection refused")}
+	for name, c := range map[string]struct {
+		err  error
+		want string
+	}{
+		"none":          {nil, ""},
+		"untrusted TEE": {fmt.Errorf("%w: attested image %q", errUntrustedTEE, "snp-app:7b6e"), submissionUntrustedTEE},
+		"refused":       {&connectionRequestFailure{cause: &apiFailure{Status: 409, Code: "stale"}}, submissionRefused},
+		"unreachable":   {&connectionRequestFailure{cause: unreachable}, submissionUnreachable},
+		// Not reaching an official service says nothing of Hive.
+		"elsewhere": {fmt.Errorf("Google token refresh: %w", unreachable), submissionFailed},
+		"other":     {errors.New("TEE inbox public key changed"), submissionFailed},
+		// The sign-in itself could not be read: that is what to fix.
+		"unread sign-in": {&unreadSourceError{&connectionRequestFailure{cause: unreachable}}, ""},
+	} {
+		problem := submissionProblemOf(c.err)
+		if c.want == "" {
+			if problem != nil {
+				t.Errorf("%s: %+v, want none", name, problem)
+			}
+			continue
+		}
+		if problem == nil || problem.Code != c.want || problem.Message == "" {
+			t.Errorf("%s: %+v, want %s", name, problem, c.want)
+		}
+	}
+	if message := submissionProblemOf(fmt.Errorf("%w: attested image %q", errUntrustedTEE, "snp-app:7b6e")).Message; !strings.Contains(message, "snp-app:7b6e") {
+		t.Errorf("the image is not named: %s", message)
+	}
+}
+
+// An account whose credential Bee cannot hand over is not one whose sign-in
+// was lost, though Hive gives the same reason for both; and what Hive knows
+// for itself stands.
+func TestControlTellsAnUnsubmittedCredentialFromALostSignIn(t *testing.T) {
+	var supply atomic.Pointer[beewire.PlatformSupply]
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/capabilities") {
+			json.NewEncoder(w).Encode(beewire.Capabilities{Status: "unknown"})
+			return
+		}
+		json.NewEncoder(w).Encode(supply.Load())
+	}))
+	defer hive.Close()
+	client, status, state := startControl(t, hive.URL, nil)
+	events, unsubscribe := status.subscribe()
+	defer unsubscribe()
+	read := func(reasons ...string) controlPlatform {
+		t.Helper()
+		supply.Store(&beewire.PlatformSupply{Platform: "openai", Reasons: reasons, Paused: reasons[0] == "manually_paused"})
+		var platform controlPlatform
+		if code := getJSON(t, client, "GET", "/v1/platforms/openai", "", &platform); code != 200 {
+			t.Fatalf("platform = %d", code)
+		}
+		return platform
+	}
+
+	interval := SourceSyncInterval
+	SourceSyncInterval = 5 * time.Millisecond
+	defer func() { SourceSyncInterval = interval }()
+	var trusted atomic.Bool
+	ctx, cancel := context.WithCancel(withRunStatus(context.Background(), status))
+	set := &sourceSet{}
+	set.add(syncSource{name: "openai", platform: "openai", report: func(io.Writer, string, string) {},
+		synchronize: func(context.Context, localState, string, io.Writer, bool) error {
+			if trusted.Load() {
+				return nil
+			}
+			return fmt.Errorf("%w: attested image %q", errUntrustedTEE, "snp-app:7b6e")
+		}})
+	_, wait := set.begin(ctx, state, "lease", io.Discard)
+	defer func() { cancel(); wait() }()
+	waitUntil(t, "the failure is recorded", func() bool { problem, _ := status.submission("openai"); return problem != nil })
+	select {
+	case event := <-events:
+		if event.Name != "supply" {
+			t.Fatalf("event = %+v", event)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the desktop app was not told")
+	}
+
+	got := read("codex_source_unavailable", "authorization_unavailable")
+	if got.Status.ID != statusUnsubmitted || got.Status.Severity != beewire.SeverityWarning || got.Status.Reason != submissionUntrustedTEE {
+		t.Fatalf("status = %+v", got.Status)
+	}
+	if got.SubmissionProblem == nil || !strings.Contains(got.SubmissionProblem.Message, "snp-app:7b6e") {
+		t.Fatalf("problem = %+v", got.SubmissionProblem)
+	}
+	for want, reason := range map[string]string{"paused": "manually_paused", "rejected": "codex_authorization_rejected", "suspended": "banned", "syncing": "capabilities_unknown"} {
+		if got := read(reason); got.Status.ID != want || got.SubmissionProblem != nil {
+			t.Errorf("%s: status %s, problem %+v", reason, got.Status.ID, got.SubmissionProblem)
+		}
+	}
+
+	trusted.Store(true)
+	waitUntil(t, "the failure clears", func() bool { problem, _ := status.submission("openai"); return problem == nil })
+	if got := read("codex_source_unavailable"); got.Status.ID != "expired" || got.SubmissionProblem != nil {
+		t.Fatalf("a lost sign-in = %+v", got.Status)
+	}
+}
+
+// Hive holds no credential until a Bee that just connected has submitted it:
+// until then the account is syncing, and a reconnection keeps the known cause.
+func TestSubmissionAcrossConnections(t *testing.T) {
+	status := newRunStatus()
+	ctx := withRunStatus(context.Background(), status)
+	arrived, results := make(chan struct{}), make(chan error)
+	set := &sourceSet{}
+	set.add(syncSource{name: "openai", platform: "openai", report: func(io.Writer, string, string) {},
+		synchronize: func(ctx context.Context, _ localState, _ string, _ io.Writer, _ bool) error {
+			select {
+			case arrived <- struct{}{}:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			select {
+			case err := <-results:
+				return err
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}})
+	shown := func() string {
+		supply := beewire.PlatformSupply{Platform: "openai", Reasons: []string{"codex_source_unavailable"}}
+		platform := controlPlatform{Supply: supply, Status: beewire.SupplyStatusOf(supply, nil, time.Now())}
+		problem, submitting := status.submission("openai")
+		platform.explainSubmission("openai", problem, submitting)
+		return platform.Status.ID
+	}
+	state := localState{Hive: "http://127.0.0.1:1", Credential: "secret"}
+
+	first, cancel := context.WithCancel(ctx)
+	_, wait := set.begin(first, state, "lease", io.Discard)
+	<-arrived
+	if got := shown(); got != "syncing" {
+		t.Fatalf("while first submitting: %s", got)
+	}
+	results <- errUntrustedTEE
+	waitUntil(t, "the failure shows", func() bool { return shown() == statusUnsubmitted })
+	cancel()
+	wait()
+	if got := shown(); got != statusUnsubmitted {
+		t.Fatalf("after the connection ended: %s", got)
+	}
+
+	second, cancel := context.WithCancel(ctx)
+	defer cancel()
+	_, wait = set.begin(second, state, "lease", io.Discard)
+	<-arrived
+	if got := shown(); got != statusUnsubmitted {
+		t.Fatalf("while submitting on the next connection: %s", got)
+	}
+	set.remove("openai")
+	if problem, submitting := status.submission("openai"); problem != nil || submitting {
+		t.Fatalf("a removed source left %+v, %t", problem, submitting)
+	}
+	cancel()
+	wait()
+}
+
+// A sign-in that cannot be read is what stops the account, also while Hive
+// does not answer.
+func TestUnreadSignInIsNotASubmissionProblem(t *testing.T) {
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"error":{"code":"unavailable"}}`, http.StatusServiceUnavailable)
+	}))
+	defer hive.Close()
+	state := localState{Hive: hive.URL, Credential: "secret", Identity: &beewire.Identity{ID: "dev_1"}}
+	home := t.TempDir()
+	cfg := &egressConfig{Codex: &codexSource{Home: home, Store: "file"}}
+	if err := cfg.synchronize(context.Background(), state, "lease", io.Discard, true); err == nil || submissionProblemOf(err) != nil {
+		t.Fatalf("without a sign-in: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), codexAuth("codex@example.com", time.Now().Add(time.Hour), "refresh"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := cfg.synchronize(context.Background(), state, "lease", io.Discard, true)
+	if problem := submissionProblemOf(err); problem == nil || problem.Code != submissionRefused {
+		t.Fatalf("with a sign-in: %v, %+v", err, problem)
+	}
+}
+
+func TestAPIKeyListSaysWhyAKeyWasNotSubmitted(t *testing.T) {
+	r, _ := newKeysRunner(t)
+	added, err := r.addAPIKey(context.Background(), apiKeyRequest{Kind: "zhipu_api", Key: "good-add-BBBB"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"error":{"code":"unavailable"}}`, http.StatusServiceUnavailable)
+	}))
+	defer refusing.Close()
+	source := &officialAPISource{KeyFile: apiKeyFile(r.configPath, added.ID), platform: &zhipuAPI}
+	ctx := withRunStatus(context.Background(), r.status)
+	if err := source.synchronize(ctx, localState{Hive: refusing.URL, Credential: "secret", Identity: &beewire.Identity{ID: "dev_1"}}, "lease", io.Discard, true, ""); err == nil {
+		t.Fatal("a refusing Hive took the key")
+	}
+	keys, err := r.apiKeys(context.Background())
+	if err != nil || len(keys) != 1 || keys[0].SubmissionProblem == nil || keys[0].SubmissionProblem.Code != submissionRefused {
+		t.Fatalf("keys = %+v, %v", keys, err)
+	}
+	// Without its file the key is unreadable, which the list says by itself.
+	if err := os.Remove(source.KeyFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.synchronize(ctx, localState{Hive: refusing.URL, Credential: "secret", Identity: &beewire.Identity{ID: "dev_1"}}, "lease", io.Discard, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	if keys, _ := r.apiKeys(context.Background()); keys[0].SubmissionProblem != nil || keys[0].Problem == nil {
+		t.Fatalf("without its file: %+v", keys[0])
+	}
+}

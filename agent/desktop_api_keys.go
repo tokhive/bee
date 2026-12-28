@@ -85,6 +85,9 @@ type apiKeyView struct {
 	// Supply is what Hive says of the key, absent while it cannot be asked.
 	Supply  *beewire.OfficialAPISupply `json:"supply,omitempty"`
 	Problem *controlProblem            `json:"problem,omitempty"`
+	// SubmissionProblem is what kept Bee from handing Hive the key the last
+	// time it tried.
+	SubmissionProblem *controlProblem `json:"submission_problem,omitempty"`
 	// Usage, for a Zhipu or Kimi key, is what its vendor last said it has
 	// left: a plan's quota windows, a pay-as-you-go account's balance.
 	Usage *keyUsage `json:"usage,omitempty"`
@@ -247,6 +250,9 @@ func (r *desktopRunner) apiKeys(ctx context.Context) ([]apiKeyView, error) {
 		keySupplies(ctx, r.client, state, views)
 	}
 	wait.Wait()
+	for i := range views {
+		views[i].SubmissionProblem, _ = r.status.submission(submissionKey(views[i].file))
+	}
 	return views, nil
 }
 

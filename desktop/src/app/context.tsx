@@ -9,6 +9,9 @@ import { accountsOf, statusOf } from "../lib/model";
 /** Bee's explanation in the window's language; `both` is the cause and the fix as one passage. */
 export type Explained = { known: boolean; title: string; cause: string; fix: string; both: string; category: string; action?: string };
 
+/** What the explanation is about: an account by where its sign-in came from, or an official API key. */
+type ExplainedFor = Account["source"] | "key";
+
 type AppValue = {
   shell: Shell;
   snapshot: Snapshot | null;
@@ -16,7 +19,7 @@ type AppValue = {
   info: AppInfo | null;
   language: Language;
   t: Messages;
-  explain: (code: string | undefined, source?: Account["source"]) => Explained;
+  explain: (code: string | undefined, source?: ExplainedFor) => Explained;
   updateSettings: (change: SettingsChange) => Promise<void>;
   toast: (text: string) => void;
   toastText: string | null;
@@ -135,11 +138,11 @@ export function AppProvider({ shell, children }: { shell: Shell; children: React
   }, [language]);
 
   const explain = React.useCallback(
-    (code: string | undefined, source?: Account["source"]): Explained => {
+    (code: string | undefined, source?: ExplainedFor): Explained => {
       const entry = code ? catalog[code] : undefined;
       if (!entry) return { known: false, title: t.errors.generic, cause: t.errors.generic, fix: t.errors.tryAgain, both: t.errors.tryAgain, category: "error" };
-      const cause = localize(entry.cause, language);
-      const special = source === "import" ? entry.fix_import : source === "oauth" ? entry.fix_oauth : undefined;
+      const cause = localize((source === "key" && entry.cause_key) || entry.cause, language);
+      const special = source === "import" ? entry.fix_import : source === "oauth" ? entry.fix_oauth : source === "key" ? entry.fix_key : undefined;
       const fix = localize(special ?? entry.fix, language);
       return {
         known: true,

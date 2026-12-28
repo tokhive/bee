@@ -75,6 +75,7 @@ export const statusKinds: Record<StatusId, { severity: Severity; admin?: boolean
   pending: { severity: "warning", admin: true },
   suspended: { severity: "error", admin: true },
   blocked: { severity: "warning" },
+  unsubmitted: { severity: "warning" },
 };
 
 /** An account's one status, or null while a global issue hides it. */
@@ -214,7 +215,10 @@ export function keyKindOpen(keys: ApiKey[], kind: ApiKind): boolean {
 }
 
 /** A key's one status, from the reasons Hive gives for it. */
-export type KeyStatusId = "ready" | "syncing" | "paused" | "throttled" | "exhausted" | "offline" | "invalid" | "credit" | "nomodels" | "noplan" | "noquota" | "banned" | "blocked" | "unreadable";
+export type KeyStatusId = "ready" | "syncing" | "paused" | "throttled" | "exhausted" | "offline" | "invalid" | "credit" | "nomodels" | "noplan" | "noquota" | "banned" | "blocked" | "unreadable" | "unsubmitted";
+
+/** The statuses whose reason the window words itself; Bee explains why a key was not submitted. */
+export type ExplainedKeyStatus = Exclude<KeyStatusId, "unsubmitted">;
 
 export type KeyStatus = { id: KeyStatusId; severity: Severity; until?: string; reasons: string[] };
 
@@ -233,6 +237,7 @@ const keySeverity: Record<KeyStatusId, Severity> = {
   banned: "error",
   blocked: "warning",
   unreadable: "error",
+  unsubmitted: "warning",
 };
 
 /** A key's status, or null while a global issue hides it or Hive could not be asked. */
@@ -260,6 +265,8 @@ export function keyStatus(key: ApiKey, snapshot: Snapshot | null): KeyStatus | n
   else if (has("offline")) id = "offline";
   else if (ready) id = "ready";
   else id = "blocked";
+  // Hive waits for a key, or a reading of it, that Bee could not hand over.
+  if (key.submission_problem && (id === "syncing" || id === "noquota" || id === "offline")) id = "unsubmitted";
   return { id, severity: keySeverity[id], until: blocked_until, reasons };
 }
 

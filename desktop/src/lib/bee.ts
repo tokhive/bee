@@ -73,7 +73,9 @@ export type StatusId =
   | "unsupported"
   | "pending"
   | "suspended"
-  | "blocked";
+  | "blocked"
+  /** Not one of the docs' statuses: this Bee could not hand Hive the credential. */
+  | "unsubmitted";
 
 export type Severity = "ok" | "info" | "warning" | "error";
 
@@ -117,6 +119,8 @@ export type PlatformState = {
     observed_at?: string;
     windows: QuotaWindow[] | null;
   };
+  /** What kept Bee from handing Hive the credential, when the status is "unsubmitted". */
+  submission_problem?: Problem;
 };
 
 /** The proxy for Bee's connections to the official services, and optionally to Hive. */
@@ -234,6 +238,8 @@ export type ApiKey = {
   supply?: OfficialSupply;
   /** Why Bee cannot read the key's file. */
   problem?: Problem;
+  /** What kept Bee from handing Hive the key the last time it tried. */
+  submission_problem?: Problem;
   /** What Zhipu or Kimi last said the key has left; absent until Bee could ask. */
   usage?: KeyUsage;
   /** The models the key's listing showed when the app added or replaced it; none for a key written by hand. */
@@ -307,6 +313,9 @@ export type Explanation = {
   fix_import?: Localized;
   /** For an account Bee signed in to in the browser. */
   fix_oauth?: Localized;
+  /** For an official API key, which has no sign-in. */
+  cause_key?: Localized;
+  fix_key?: Localized;
 };
 
 export type Language = "zh" | "en";

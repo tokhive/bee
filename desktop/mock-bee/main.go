@@ -91,7 +91,8 @@ type window struct {
 }
 
 type platformState struct {
-	// Status is what a real Bee gives: beewire.SupplyStatusOf over the supply.
+	// Status is what a real Bee gives: beewire.SupplyStatusOf over the supply,
+	// or "unsubmitted" when Bee could not hand over the credential.
 	Status  beewire.SupplyStatus `json:"status"`
 	Sharing struct {
 		State  string `json:"state"`
@@ -111,6 +112,7 @@ type platformState struct {
 		ObservedAt time.Time `json:"observed_at"`
 		Windows    []window  `json:"windows"`
 	} `json:"capabilities"`
+	SubmissionProblem *problem `json:"submission_problem,omitempty"`
 }
 
 type login struct {
@@ -160,8 +162,11 @@ type world struct {
 	state map[string][2]string
 	// notice maps a platform to what the upstream asked of its owner.
 	notice map[string]*beewire.SupplyNotice
-	paused map[string]bool
-	quota  map[string][]window
+	// unsubmitted maps a platform to what kept Bee from handing Hive its
+	// credential.
+	unsubmitted map[string]*problem
+	paused      map[string]bool
+	quota       map[string][]window
 	// review is GET /v1/review for a paired Bee.
 	review review
 }
@@ -281,6 +286,18 @@ var scenarios = map[string]func(*world){
 	"authoauth": func(w *world) {
 		w.accounts[1].Source = "oauth"
 		w.state["openai"] = [2]string{"action", "codex_authorization_rejected"}
+	},
+	// Credentials Bee read but could not hand over: an OpenAI account and a
+	// Kimi key while this Bee does not trust Hive's secure environment, and a
+	// Claude account while Hive cannot be reached.
+	"unsubmitted": func(w *world) {
+		w.accounts[1].Source = "oauth"
+		w.state["openai"], w.state["claude"] = [2]string{"action", "codex_source_unavailable"}, [2]string{"action", "claude_source_unavailable"}
+		untrusted := &problem{"submission_untrusted_tee", `untrusted TEE release: credentials were not submitted; waiting for a signed TEE release catalog that admits it: TEE inbox attestation: untrusted TEE release: attested image "snp-app:` + strings.Repeat("7b6e22d0", 8) + `" is not one this release trusts`}
+		w.unsubmitted = map[string]*problem{"openai": untrusted, "claude": {"submission_unreachable", "dial tcp: connection refused"}}
+		kimi := keyPrint("kimi")
+		w.apiKeys = []apiKey{{ID: "acc_key0005", Kind: "kimi_coding", Last4: "k1Mi", KeyFingerprint: kimi, Managed: "desktop", Models: []string{"k3"},
+			Supply: supplyOf("kimi_coding", kimi, []string{"k3"}, beewire.ReasonQuotaUnknown, beewire.ReasonOffline), Usage: usageOf("kimi_coding", false), SubmissionProblem: untrusted}}
 	},
 	"restricted": func(w *world) { w.state["openai"] = [2]string{"restricted", "banned"} },
 	// The other statuses of docs.tokhive.ai/provider/account-status.
@@ -453,6 +470,10 @@ func (m *mock) platform(name string) (platformState, bool) {
 		windows = append(windows, beewire.QuotaWindow(w))
 	}
 	p.Status = beewire.SupplyStatusOf(supply, windows, time.Now())
+	if why := m.w.unsubmitted[name]; why != nil && p.Status.ID == "expired" {
+		p.Status = beewire.SupplyStatus{ID: "unsubmitted", Label: "Unsubmitted", Severity: beewire.SeverityWarning, Reason: why.Code}
+		p.SubmissionProblem = why
+	}
 	return p, true
 }
 

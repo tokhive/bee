@@ -345,6 +345,9 @@ func (cfg *egressConfig) fileSources() []syncSource {
 	if cfg.KimiAPI != nil {
 		sources = append(sources, syncSource{name: "kimi_api", synchronize: cfg.synchronizeKimiAPI, report: cfg.KimiAPI.message})
 	}
+	if cfg.DeepSeekAPI != nil {
+		sources = append(sources, syncSource{name: "deepseek_api", synchronize: cfg.synchronizeDeepSeekAPI, report: cfg.DeepSeekAPI.message})
+	}
 	if cfg.Reseller != nil {
 		sources = append(sources, syncSource{name: cfg.Reseller.Reseller, synchronize: cfg.synchronizeReseller, report: cfg.Reseller.message})
 	}

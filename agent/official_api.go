@@ -124,6 +124,9 @@ var (
 	// the models differently: k3.1-pro and kimi-k3.1-pro.
 	kimiCoding = vendorKey("kimi_coding", "Kimi Code", "BEE-CONFIG-KIMI-CODING", "/api/bee/kimi-coding/status", "api.kimi.com", "/coding/v1/models", beewire.KimiVendor, beewire.VendorModeCoding).withQuota(kimiCodingQuota, kimiQuotaInterval)
 	kimiAPI    = vendorKey("kimi_api", "Kimi API", "BEE-CONFIG-KIMI-API", "/api/bee/kimi-api/status", "api.moonshot.cn", "/v1/models", beewire.KimiVendor, beewire.VendorModePAYG)
+	// deepseekAPI is a DeepSeek key (Hive ADR 0066), which is always billed to
+	// the account's balance.
+	deepseekAPI = vendorKey("deepseek_api", "DeepSeek API", "BEE-CONFIG-DEEPSEEK-API", "/api/bee/deepseek-api/status", "api.deepseek.com", "/models", beewire.DeepSeekVendor, beewire.VendorModePAYG)
 )
 
 // zhipuKey is a Zhipu key of either mode. Zhipu lists the same models for
@@ -533,6 +536,10 @@ func (cfg *egressConfig) synchronizeKimiCoding(ctx context.Context, state localS
 
 func (cfg *egressConfig) synchronizeKimiAPI(ctx context.Context, state localState, lease string, out io.Writer, force bool) error {
 	return cfg.KimiAPI.synchronize(ctx, state, lease, out, force, cfg.InboxKeyID)
+}
+
+func (cfg *egressConfig) synchronizeDeepSeekAPI(ctx context.Context, state localState, lease string, out io.Writer, force bool) error {
+	return cfg.DeepSeekAPI.synchronize(ctx, state, lease, out, force, cfg.InboxKeyID)
 }
 
 func (s *officialAPISource) synchronize(ctx context.Context, state localState, lease string, out io.Writer, force bool, inboxKeyID string) error {

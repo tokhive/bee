@@ -33,8 +33,8 @@ const (
 	kimiQuotaInterval = time.Minute
 )
 
-// kimiGet asks Kimi for path with key and decodes its answer.
-func kimiGet(ctx context.Context, client *http.Client, origin, path, key string, answer any) error {
+// bearerGet asks a vendor that takes its key as a bearer token for path with key and decodes its answer.
+func bearerGet(ctx context.Context, client *http.Client, origin, path, key string, answer any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(origin, "/")+path, nil)
 	if err != nil {
 		return err
@@ -57,13 +57,13 @@ func kimiGet(ctx context.Context, client *http.Client, origin, path, key string,
 		return errors.New(unanswered(path, err))
 	}
 	if json.Unmarshal(body, answer) != nil {
-		return fmt.Errorf("%s %w", path, errKimiNotUnderstood)
+		return fmt.Errorf("%s %w", path, errNotUnderstood)
 	}
 	return nil
 }
 
-// errKimiNotUnderstood is an answer Kimi gave that Bee cannot read.
-var errKimiNotUnderstood = errors.New("not understood")
+// errNotUnderstood is an answer a vendor gave that Bee cannot read.
+var errNotUnderstood = errors.New("not understood")
 
 // kimiBalance reads a pay-as-you-go account's available balance: its cash and
 // vouchers together, which is what Kimi lets a call spend.
@@ -73,7 +73,7 @@ func kimiBalance(ctx context.Context, client *http.Client, origin, key string) (
 			Available *float64 `json:"available_balance"`
 		} `json:"data"`
 	}
-	if err := kimiGet(ctx, client, origin, kimiBalancePath, key, &answer); err != nil {
+	if err := bearerGet(ctx, client, origin, kimiBalancePath, key, &answer); err != nil {
 		return nil, err
 	}
 	amount := answer.Data.Available
@@ -145,7 +145,7 @@ func kimiCodingQuota(ctx context.Context, client *http.Client, origin, key strin
 	}
 	// unread is why the plan's use cannot be told.
 	unread := ""
-	if err := kimiGet(ctx, client, origin, kimiQuotaPath, key, &answer); errors.Is(err, errKimiNotUnderstood) {
+	if err := bearerGet(ctx, client, origin, kimiQuotaPath, key, &answer); errors.Is(err, errNotUnderstood) {
 		unread = "the answer is not in the form known"
 	} else if err != nil {
 		return nil, err
@@ -223,7 +223,7 @@ func kimiCodingQuota(ctx context.Context, client *http.Client, origin, key strin
 	var member struct {
 		Tier string `json:"user_level_name"`
 	}
-	if err := kimiGet(ctx, client, origin, kimiMemberPath, key, &member); err != nil {
+	if err := bearerGet(ctx, client, origin, kimiMemberPath, key, &member); err != nil {
 		slog.Warn("Kimi membership's tier could not be read", "module", "sync", "platform", "kimi_coding", "cause", err)
 	}
 	usage.Plan = strings.ToLower(strings.TrimSpace(member.Tier))

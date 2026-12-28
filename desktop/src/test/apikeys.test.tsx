@@ -154,7 +154,7 @@ describe("API keys", () => {
     const shell = await show([], (method, path) => {
       if (method === "POST" && path === "/v1/api-keys") return { ...company, id: "acc_new", name: "", last4: "9fK2", supply: undefined };
     });
-    expect(await screen.findByText(/或者 OpenAI、Claude、Google、智谱、Kimi 的 API Key/)).toBeInTheDocument();
+    expect(await screen.findByText(/或者 OpenAI、Claude、Google、智谱、Kimi、DeepSeek 的 API Key/)).toBeInTheDocument();
     const dialog = await openAdd();
     expect(within(dialog).getByText("订阅账号")).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: /^OpenAI API/ }));
@@ -341,6 +341,30 @@ describe("API keys", () => {
     expect(shell.calls).toContainEqual({ method: "POST", path: "/v1/api-keys", body: { kind: "kimi_api", key: "sk-kimi-Km1k" } });
     const row = await screen.findByRole("article", { name: "Kimi ·Km1k" });
     expect(within(row).getByText(/49\.58/)).toBeInTheDocument();
+  });
+
+  it("adds a DeepSeek key in two steps, says what its terms risk, and shows both currencies", async () => {
+    const shell = await show([], (method, path) => {
+      if (method === "POST" && path === "/v1/api-keys") return { ...company, id: "acc_ds", kind: "deepseek_api", name: "", last4: "Ds4k", models: ["deepseek-flash"], supply: undefined, usage: { observed_at: new Date().toISOString(), balance: "19.83", balance_usd: "4.50" } };
+    });
+    const dialog = await openAdd();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^DeepSeek/ }));
+    expect(screen.getByRole("heading", { name: "添加 DeepSeek Key" })).toBeInTheDocument();
+    expect(screen.getByText("第 2 步，共 2 步 · 粘贴 Key")).toBeInTheDocument();
+    expect(screen.getByText(/不允许与他人共享 Key/)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Key"), "sk-ds-Ds4k");
+    await userEvent.click(screen.getByRole("button", { name: "验证并开始共享" }));
+    expect(shell.calls).toContainEqual({ method: "POST", path: "/v1/api-keys", body: { kind: "deepseek_api", key: "sk-ds-Ds4k" } });
+    const row = await screen.findByRole("article", { name: "DeepSeek ·Ds4k" });
+    expect(within(row).getByText("余额 ¥19.83 + $4.50")).not.toHaveClass("text-warn");
+  });
+
+  it("warns of an empty balance only when no currency holds any", async () => {
+    const usage = (balance?: string, balance_usd?: string) => ({ observed_at: new Date().toISOString(), balance, balance_usd });
+    const key = (last4: string, left: ApiKey["usage"]): ApiKey => ({ ...company, id: `acc_${last4}`, kind: "deepseek_api", name: "", last4, usage: left });
+    await show([key("Us4d", usage(undefined, "4.50")), key("Em0t", usage("0.00"))]);
+    expect(within(await screen.findByRole("article", { name: "DeepSeek ·Us4d" })).getByText("余额 $4.50")).not.toHaveClass("text-warn");
+    expect(within(screen.getByRole("article", { name: "DeepSeek ·Em0t" })).getByText("余额 ¥0.00")).toHaveClass("text-warn");
   });
 
   it("Google asks which kind first, and a Vertex AI key needs its project", async () => {

@@ -200,7 +200,7 @@ const zh = {
   home: {
     add: "+ 添加账号",
     emptyTitle: "还没有添加 AI 账号",
-    emptyText: "添加 OpenAI、Claude 或 Google 订阅账号，或者 OpenAI、Claude、Google、智谱、Kimi 的 API Key，空闲额度就能为你赚取收益。",
+    emptyText: "添加 OpenAI、Claude 或 Google 订阅账号，或者 OpenAI、Claude、Google、智谱、Kimi、DeepSeek 的 API Key，空闲额度就能为你赚取收益。",
     emptyAdd: "+ 添加 AI 账号",
     columns: { platform: "厂商", account: "账号", plan: "类型", quota: "当前额度", status: "状态", actions: "操作" },
     full: "每个厂商只能添加一个账号",
@@ -600,6 +600,7 @@ const zh = {
       zhipu_coding: { name: "智谱 GLM", plan: "Coding Plan", where: "在智谱 Coding Plan 页面上找到套餐的 Key。" },
       kimi_coding: { name: "Kimi Code", plan: "会员", where: "在 Kimi Code 控制台（www.kimi.com/code）创建，需要含 Kimi Code 的会员。" },
       kimi_api: { name: "Kimi", plan: "按量", where: "在 platform.kimi.com 的 API Keys 页面创建。账户要先累计充值满 50 元，否则 Kimi 每分钟只允许 3 次请求。" },
+      deepseek_api: { name: "DeepSeek", plan: "按量", where: "在 platform.deepseek.com 的 API keys 页面创建，按调用从账户余额扣费。" },
     } satisfies Record<ApiKind, KeyKind>,
     cards: {
       openai: { name: "OpenAI API", sub: "按量付费的 API Key，可添加多把", full: "已添加 16 把，达到上限" },
@@ -607,6 +608,7 @@ const zh = {
       google: { name: "Google Gemini", sub: "Gemini API Key 或 Vertex AI Key", full: "两种 Key 都已添加" },
       zhipu: { name: "智谱 GLM", sub: "按量 Key 或 Coding Plan（大陆站）", full: "两种 Key 都已添加" },
       kimi: { name: "Kimi", sub: "Kimi Code 会员或按量 Key（大陆站）", full: "两种 Key 都已添加" },
+      deepseek: { name: "DeepSeek", sub: "按量付费的 API Key", full: "已添加，只能添加一把" },
     },
     kindTitle: { zhipu: "添加智谱 GLM Key", google: "添加 Google Gemini Key", kimi: "添加 Kimi Key" },
     kindStep: "第 2 步，共 3 步 · 选择 Key 类型",
@@ -626,6 +628,7 @@ const zh = {
       zhipu_coding: "Coding Plan 只接 Claude Code 和 Codex 的请求。智谱的条款只允许在它列出的编程工具里使用套餐。",
       kimi_coding: "请在 Kimi Code 控制台关掉 Extra Usage 或设上限，否则额度用完后可能从你的余额扣费。",
     } satisfies Record<PlanKind, string>,
+    deepseekWarning: "DeepSeek 的协议不允许与他人共享 Key，并要求 Key 的所有者对经它发送的内容负责，违反时 DeepSeek 可能限制或停用账户。添加即表示你接受这个风险。",
     extraUsage: {
       off: "Extra Usage 已关闭，额度用完后不会从你的余额扣费。",
       uncapped: "Extra Usage 已开启，而且没有设每月上限，额度用完后会从你的余额扣费。请在 Kimi Code 控制台关掉它或设上限。",
@@ -677,7 +680,7 @@ const zh = {
     egress: "配置文件",
     payg: "无额度窗口",
     noQuota: "还没读到额度",
-    balance: (amount: string) => `余额 ¥${amount}`,
+    balance: (amount: string) => `余额 ${amount}`,
     balanceHead: "账户余额",
     tier: (plan: string) => `${plan} 套餐`,
     quotaOut: (when: string) => `${when} 重置`,
@@ -963,7 +966,7 @@ const en: Messages = {
   home: {
     add: "+ Add account",
     emptyTitle: "No AI accounts yet",
-    emptyText: "Add an OpenAI, Claude or Google subscription, or an OpenAI, Claude, Google, Zhipu or Kimi API key, and its spare quota earns for you.",
+    emptyText: "Add an OpenAI, Claude or Google subscription, or an OpenAI, Claude, Google, Zhipu, Kimi or DeepSeek API key, and its spare quota earns for you.",
     emptyAdd: "+ Add AI account",
     columns: { platform: "Provider", account: "Account", plan: "Plan", quota: "Quota now", status: "Status", actions: "Actions" },
     full: "One account per provider",
@@ -1362,6 +1365,7 @@ const en: Messages = {
       zhipu_coding: { name: "Zhipu GLM", plan: "Coding Plan", where: "Find the plan's key on Zhipu's Coding Plan page." },
       kimi_coding: { name: "Kimi Code", plan: "Membership", where: "Create one in the Kimi Code console (www.kimi.com/code), with a membership that includes Kimi Code." },
       kimi_api: { name: "Kimi", plan: "Metered", where: "Create one on the API Keys page of platform.kimi.com. Top the account up by ¥50 in total first: below that Kimi allows 3 requests a minute." },
+      deepseek_api: { name: "DeepSeek", plan: "Metered", where: "Create one on the API keys page of platform.deepseek.com; calls are billed to the account's balance." },
     } satisfies Record<ApiKind, KeyKind>,
     cards: {
       openai: { name: "OpenAI API", sub: "Pay-as-you-go API keys, as many as you like", full: "16 keys added, the most allowed" },
@@ -1369,6 +1373,7 @@ const en: Messages = {
       google: { name: "Google Gemini", sub: "A Gemini API key or a Vertex AI key", full: "Both kinds of key are added" },
       zhipu: { name: "Zhipu GLM", sub: "A pay-as-you-go key or Coding Plan (mainland site)", full: "Both kinds of key are added" },
       kimi: { name: "Kimi", sub: "A Kimi Code membership or pay-as-you-go key (mainland site)", full: "Both kinds of key are added" },
+      deepseek: { name: "DeepSeek", sub: "A pay-as-you-go API key", full: "Added; one key is allowed" },
     },
     kindTitle: { zhipu: "Add a Zhipu GLM key", google: "Add a Google Gemini key", kimi: "Add a Kimi key" },
     kindStep: "Step 2 of 3 · Choose the kind of key",
@@ -1388,6 +1393,7 @@ const en: Messages = {
       zhipu_coding: "Coding Plan takes only Claude Code's and Codex's requests. Zhipu's terms allow the plan only in the coding tools it lists.",
       kimi_coding: "Turn Extra Usage off in the Kimi Code console, or cap it; otherwise your balance may be charged once the quota is spent.",
     } satisfies Record<PlanKind, string>,
+    deepseekWarning: "DeepSeek's terms forbid sharing a key with others and hold its owner to what is sent through it; DeepSeek may restrict or close an account that breaks them. By adding it you accept this risk.",
     extraUsage: {
       off: "Extra Usage is off: your balance is not charged once the quota is spent.",
       uncapped: "Extra Usage is on with no monthly cap: your balance is charged once the quota is spent. Turn it off in the Kimi Code console, or cap it.",
@@ -1439,7 +1445,7 @@ const en: Messages = {
     egress: "Configuration file",
     payg: "No quota window",
     noQuota: "Quota not read yet",
-    balance: (amount: string) => `Balance ¥${amount}`,
+    balance: (amount: string) => `Balance ${amount}`,
     balanceHead: "Account balance",
     tier: (plan: string) => `${plan} plan`,
     quotaOut: (when: string) => `Resets ${when}`,

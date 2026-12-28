@@ -234,7 +234,7 @@ func removeEgressSourceVerified(path, platform string, verify func(fields map[st
 // keyUpstreamsOf is keyUpstreams for an egress file still in raw fields.
 func keyUpstreamsOf(fields map[string]json.RawMessage) []string {
 	var targets []string
-	for field, platform := range map[string]*officialAPIPlatform{"openai_api": &openaiAPI, "claude_api": &claudeAPI, "gemini_api": &geminiAPI, "vertex_api": &vertexAPI, "zhipu_api": &zhipuAPI, "zhipu_coding": &zhipuCoding, "kimi_api": &kimiAPI, "kimi_coding": &kimiCoding} {
+	for field, platform := range map[string]*officialAPIPlatform{"openai_api": &openaiAPI, "claude_api": &claudeAPI, "gemini_api": &geminiAPI, "vertex_api": &vertexAPI, "zhipu_api": &zhipuAPI, "zhipu_coding": &zhipuCoding, "kimi_api": &kimiAPI, "kimi_coding": &kimiCoding, "deepseek_api": &deepseekAPI} {
 		if _, ok := fields[field]; ok {
 			targets = append(targets, platform.target)
 		}

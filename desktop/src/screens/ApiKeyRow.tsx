@@ -1,6 +1,6 @@
 // One official API key as a row of the shared accounts list, in the same
 // columns as an account: its provider, its name and last four characters,
-// pay-as-you-go or Coding Plan, what a Zhipu key has left (a Coding Plan's
+// pay-as-you-go or Coding Plan, what its vendor says it has left (a Coding Plan's
 // quota, a pay-as-you-go account's balance), its status in TokHive and what
 // can be done. Opening it shows why, every quota window, the models it shares
 // and its details. A key written into Bee's configuration by hand is only
@@ -13,7 +13,7 @@ import { Callout, PlatformMark } from "../components/ui/bits";
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogTitle } from "../components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../components/ui/dropdown-menu";
 import { Term } from "../components/ui/term";
-import type { ApiKey, ExtraUsage } from "../lib/bee";
+import type { ApiKey, ExtraUsage, KeyUsage } from "../lib/bee";
 import { describeError } from "../lib/errors";
 import { monthDay, planLabel, resetTime, shortFingerprint, staleMinutes, windowName } from "../lib/format";
 import { isPlanKind, keyNeedsPerson, keyQuotaSpent, severityTone, tightest, type KeyStatus, type PlanKind } from "../lib/model";
@@ -49,6 +49,12 @@ function KeyPill({ status }: { status: KeyStatus }) {
 function money(amount: string, currency = ""): string {
   const sign = { CNY: "¥", USD: "$" }[currency];
   return sign ? sign + amount : `${amount} ${currency}`.trim();
+}
+
+/** A pay-as-you-go account's balances: yuan, dollars, or both; undefined when none was read. */
+function balances(usage?: KeyUsage): string | undefined {
+  const held = [usage?.balance && money(usage.balance, "CNY"), usage?.balance_usd && money(usage.balance_usd, "USD")].filter(Boolean);
+  return held.length ? held.join(" + ") : undefined;
 }
 
 /** What a plan's key asks of the person. Kimi's says how Extra Usage is set, when a recent reading tells. */
@@ -184,7 +190,8 @@ export function ApiKeyRow({ apiKey: key, status }: { apiKey: ApiKey; status: Key
   // An old reading is not shown as what is left now; the details date it.
   const stale = staleMinutes(usage?.observed_at);
   const tight = tightest(usage?.windows);
-  const broke = usage?.balance !== undefined && Number(usage.balance) <= 0;
+  const balance = balances(usage);
+  const broke = balance !== undefined && Number(usage?.balance ?? 0) <= 0 && Number(usage?.balance_usd ?? 0) <= 0;
   const resets = resetTime(status?.until, t);
   // Hive may say either beside a reason that comes first in the status.
   const spent = status !== null && keyQuotaSpent(key, status.reasons);
@@ -195,7 +202,7 @@ export function ApiKeyRow({ apiKey: key, status }: { apiKey: ApiKey; status: Key
   else if (isPlanKind(key.kind) && stale !== null) quota = <span className="text-[12.5px] text-faint">{t.quota.updated(stale)}</span>;
   else if (isPlanKind(key.kind) && tight && !unknown) quota = <WindowSummary window={tight} name={windowName(tight, t)} />;
   else if (isPlanKind(key.kind)) quota = <span className="text-[12.5px] text-faint">{k.noQuota}</span>;
-  else if (usage?.balance !== undefined) quota = <span className={cn("text-[12.5px] tabular-nums", broke ? "text-warn" : "text-fg2")}>{k.balance(usage.balance)}</span>;
+  else if (balance !== undefined) quota = <span className={cn("text-[12.5px] tabular-nums", broke ? "text-warn" : "text-fg2")}>{k.balance(balance)}</span>;
   else quota = <span className="text-[12.5px] text-faint">{k.payg}</span>;
 
   // A key written by hand is mended in egress.json, as the note says.
@@ -372,11 +379,11 @@ export function ApiKeyRow({ apiKey: key, status }: { apiKey: ApiKey; status: Key
                   <dd className="m-0 font-mono text-[11.5px] break-all text-fg2">{key.project}</dd>
                 </>
               )}
-              {usage?.balance !== undefined && (
+              {balance !== undefined && (
                 <>
                   <dt>{k.balanceHead}</dt>
                   <dd className={cn("m-0 tabular-nums", broke ? "text-warn" : "text-fg2")}>
-                    ¥{usage.balance}
+                    {balance}
                     {stale !== null && <span className="text-muted"> · {t.quota.updated(stale)}</span>}
                   </dd>
                 </>

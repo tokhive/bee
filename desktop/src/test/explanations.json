@@ -1466,16 +1466,16 @@
     "zh": "无法提交凭证"
    },
    "cause": {
-    "en": "This version of Bee does not trust TokHive's current secure environment yet, so it has not submitted the credential. Your sign-in is fine.",
-    "zh": "这个版本的 Bee 还不信任 TokHive 当前的安全环境，所以没有提交凭证。你的登录没有问题。"
+    "en": "This version of Bee does not trust TokHive's current secure environment yet, so it has not submitted the credential. This has nothing to do with your sign-in.",
+    "zh": "这个版本的 Bee 还不信任 TokHive 当前的安全环境，所以没有提交凭证。这和你的登录无关。"
    },
    "fix": {
     "en": "Bee retries by itself; you don't need to sign in again. If it stays like this, update Bee. For a test environment, use the matching test build.",
     "zh": "Bee 会自动重试，不用重新登录。如果一直这样，请更新 Bee；连接测试环境时，请使用对应的测试版。"
    },
    "cause_key": {
-    "en": "This version of Bee does not trust TokHive's current secure environment yet, so it has not submitted the key. Your key is fine.",
-    "zh": "这个版本的 Bee 还不信任 TokHive 当前的安全环境，所以没有提交凭证。你的 Key 没有问题。"
+    "en": "This version of Bee does not trust TokHive's current secure environment yet, so it has not submitted the key. This has nothing to do with your key.",
+    "zh": "这个版本的 Bee 还不信任 TokHive 当前的安全环境，所以没有提交凭证。这和你的 Key 无关。"
    },
    "fix_key": {
     "en": "Bee retries by itself; you don't need to replace the key. If it stays like this, update Bee. For a test environment, use the matching test build.",

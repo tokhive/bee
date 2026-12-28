@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../app/App";
@@ -39,11 +39,11 @@ async function openRow(name: RegExp | string) {
 }
 
 describe("a credential Bee could not submit", () => {
-  it("says the sign-in is fine, and offers an update and a report instead of signing in again", async () => {
+  it("says the sign-in is not the cause, and offers an update and a report instead of signing in again", async () => {
     const shell = await show(untrusted);
     const row = await openRow(/OpenAI/);
     expect(within(row).getByText("无法提交凭证")).toHaveClass("text-warn");
-    expect(within(row).getByText(/这个版本的 Bee 还不信任 TokHive 当前的安全环境，所以没有提交凭证。你的登录没有问题。/)).toBeInTheDocument();
+    expect(within(row).getByText(/这个版本的 Bee 还不信任 TokHive 当前的安全环境，所以没有提交凭证。这和你的登录无关。/)).toBeInTheDocument();
     expect(within(row).getByText(/Bee 会自动重试，不用重新登录。如果一直这样，请更新 Bee；连接测试环境时，请使用对应的测试版。/)).toBeInTheDocument();
     expect(within(row).queryByRole("button", { name: "重新授权" })).not.toBeInTheDocument();
     expect(within(row).queryByText("登录失效")).not.toBeInTheDocument();
@@ -75,7 +75,7 @@ describe("a credential Bee could not submit", () => {
     const row = await openRow(/OpenAI/);
     expect(within(row).getByText("无法提交凭证")).toBeInTheDocument();
     expect(within(row).getByText(/Bee 暂时连不上 TokHive，无法确认凭证是否已提交。/)).toBeInTheDocument();
-    expect(within(row).queryByText(/你的登录没有问题/)).not.toBeInTheDocument();
+    expect(within(row).queryByText(/和你的登录无关/)).not.toBeInTheDocument();
     expect(within(row).getByText(/connection refused/)).toBeInTheDocument();
   });
 
@@ -83,7 +83,7 @@ describe("a credential Bee could not submit", () => {
     await show(untrusted, [kimi]);
     const row = await openRow("Kimi Code ·k1Mi");
     expect(within(row).getByText("无法提交凭证")).toHaveClass("text-warn");
-    expect(within(row).getByText(/你的 Key 没有问题。/)).toBeInTheDocument();
+    expect(within(row).getByText(/这和你的 Key 无关。/)).toBeInTheDocument();
     expect(within(row).getByText(/不用更换 Key。/)).toBeInTheDocument();
     expect(within(row).getAllByText(/已用 41%/).length).toBeGreaterThan(0);
     expect(within(row).queryByText("还没读到额度")).not.toBeInTheDocument();
@@ -105,7 +105,7 @@ describe("a credential Bee could not submit", () => {
     for (const last4 of ["a1a1", "b2b2"]) {
       const row = await openRow(`Kimi Code ·${last4}`);
       expect(within(row).getByText("无法提交凭证")).toBeInTheDocument();
-      expect(within(row).getByText(/你的 Key 没有问题。/)).toBeInTheDocument();
+      expect(within(row).getByText(/这和你的 Key 无关。/)).toBeInTheDocument();
     }
   });
 
@@ -117,5 +117,30 @@ describe("a credential Bee could not submit", () => {
     expect(within(row).getByText("无法提交凭证")).toBeInTheDocument();
     expect(within(row).getByText(/重置$/)).toBeInTheDocument();
     expect(within(row).queryByText(/41%/)).not.toBeInTheDocument();
+  });
+
+  it("does not let a listing that answers late bring the failure back", async () => {
+    const shell = await show(untrusted, [kimi]);
+    const row = await screen.findByRole("article", { name: "Kimi Code ·k1Mi" });
+    const ready: ApiKey = { ...kimi, supply: { ...kimi.supply!, ready: true, reasons: [] }, submission_problem: undefined };
+    let answerLate: (answer: unknown) => void = () => {};
+    const answers: unknown[] = [
+      new Promise((resolve) => (answerLate = resolve)), // waits for the vendor
+      { keys: [{ ...ready, usage: undefined }] },
+      { keys: [ready] },
+    ];
+    let asked = 0;
+    shell.answer((method, path) => (method === "GET" && path === "/v1/api-keys" ? answers[Math.min(asked++, 2)] : undefined));
+    const next = snapshot({ overview: overview({ accounts: [codex] }), platforms: { openai: platform("ready") } });
+    act(() => shell.push(next));
+    await waitFor(() => expect(asked).toBe(1));
+    act(() => shell.push({ ...next }));
+    expect(await within(row).findByText("可接单")).toBeInTheDocument();
+    expect(within(row).queryByText(/41%/)).not.toBeInTheDocument();
+    await act(async () => answerLate({ keys: [kimi] }));
+    // The quota it waited for is read again rather than taken from it.
+    expect(await within(row).findByText(/41%/)).toBeInTheDocument();
+    expect(within(row).getByText("可接单")).toBeInTheDocument();
+    expect(asked).toBe(3);
   });
 });

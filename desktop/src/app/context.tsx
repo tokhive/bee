@@ -111,19 +111,31 @@ export function AppProvider({ shell, children }: { shell: Shell; children: React
   // whenever the snapshot changes, which a read does not cause, and every
   // 15 seconds besides, since what Hive says of a key comes with no event.
   const desktop = snapshot?.overview?.mode === "desktop";
+  // A listing can wait seconds for a vendor's quota while a later one answers
+  // at once, so each has a turn and none replaces the list of a later one. It
+  // still waited for a quota that list lacks and Bee now has: ask again.
+  const keysAsked = React.useRef(0);
+  const keysShown = React.useRef(0);
+  const [keysLate, setKeysLate] = React.useState(0);
   const reloadKeys = React.useCallback(async () => {
-    if (!desktop) return setApiKeys(null);
+    const turn = ++keysAsked.current;
+    const show = (keys: ApiKey[] | null) => {
+      if (turn < keysShown.current) return setKeysLate((count) => count + 1);
+      keysShown.current = turn;
+      setApiKeys(keys);
+    };
+    if (!desktop) return show(null);
     try {
       const answer = await shell.request<{ keys?: ApiKey[] } | undefined>("GET", "/v1/api-keys");
-      setApiKeys(Array.isArray(answer?.keys) ? answer.keys : null);
+      show(Array.isArray(answer?.keys) ? answer.keys : null);
     } catch (err) {
       // A Bee from before API keys in the app answers 404.
-      if (toBeeError(err).status === 404) setApiKeys(null);
+      if (toBeeError(err).status === 404) show(null);
     }
   }, [shell, desktop]);
   React.useEffect(() => {
     reloadKeys();
-  }, [reloadKeys, snapshot]);
+  }, [reloadKeys, snapshot, keysLate]);
   React.useEffect(() => {
     if (!desktop) return;
     const timer = window.setInterval(reloadKeys, 15000);

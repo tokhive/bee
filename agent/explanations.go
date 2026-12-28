@@ -393,10 +393,10 @@ func init() {
 		explanations[code] = e
 	}
 	explain(submissionUntrustedTEE, categoryWaiting, "", title,
-		say("This version of Bee does not trust TokHive's current secure environment yet, so it has not submitted the credential. Your sign-in is fine.", "这个版本的 Bee 还不信任 TokHive 当前的安全环境，所以没有提交凭证。你的登录没有问题。"),
+		say("This version of Bee does not trust TokHive's current secure environment yet, so it has not submitted the credential. This has nothing to do with your sign-in.", "这个版本的 Bee 还不信任 TokHive 当前的安全环境，所以没有提交凭证。这和你的登录无关。"),
 		say("Bee retries by itself; you don't need to sign in again. If it stays like this, update Bee. For a test environment, use the matching test build.", "Bee 会自动重试，不用重新登录。如果一直这样，请更新 Bee；连接测试环境时，请使用对应的测试版。"))
 	forKeys(submissionUntrustedTEE,
-		say("This version of Bee does not trust TokHive's current secure environment yet, so it has not submitted the key. Your key is fine.", "这个版本的 Bee 还不信任 TokHive 当前的安全环境，所以没有提交凭证。你的 Key 没有问题。"),
+		say("This version of Bee does not trust TokHive's current secure environment yet, so it has not submitted the key. This has nothing to do with your key.", "这个版本的 Bee 还不信任 TokHive 当前的安全环境，所以没有提交凭证。这和你的 Key 无关。"),
 		say("Bee retries by itself; you don't need to replace the key. If it stays like this, update Bee. For a test environment, use the matching test build.", "Bee 会自动重试，不用更换 Key。如果一直这样，请更新 Bee；连接测试环境时，请使用对应的测试版。"))
 	explain(submissionUnreachable, categoryWaiting, "", title,
 		say("Bee could not reach TokHive, so it could not confirm that the credential was submitted.", "Bee 暂时连不上 TokHive，无法确认凭证是否已提交。"),

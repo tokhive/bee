@@ -13,8 +13,8 @@ import (
 
 // Hive only knows that it holds no credential for an account, and says so with
 // the reason it gives for a lost sign-in. Why the credential did not arrive is
-// known here: when Bee read it but could not hand it over, the sign-in is fine
-// and signing in again would change nothing. The codes below say what stopped
+// known here: when Bee read it but could not hand it over, signing in again
+// would change nothing. The codes below say what stopped
 // it; each has its explanation.
 const (
 	submissionUntrustedTEE = "submission_untrusted_tee"

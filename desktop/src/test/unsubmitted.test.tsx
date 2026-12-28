@@ -108,4 +108,14 @@ describe("a credential Bee could not submit", () => {
       expect(within(row).getByText(/你的 Key 没有问题。/)).toBeInTheDocument();
     }
   });
+
+  it("still says a Zhipu key's quota ran out, over what Bee read before", async () => {
+    const until = new Date(Date.now() + 2 * 3600e3).toISOString();
+    const supply = { ...kimi.supply!, platform: "zhipu_coding" as const, reasons: ["rate_limited", "offline"], blocked_until: until };
+    await show(untrusted, [{ ...kimi, kind: "zhipu_coding", supply }]);
+    const row = await screen.findByRole("article", { name: /·k1Mi/ });
+    expect(within(row).getByText("无法提交凭证")).toBeInTheDocument();
+    expect(within(row).getByText(/重置$/)).toBeInTheDocument();
+    expect(within(row).queryByText(/41%/)).not.toBeInTheDocument();
+  });
 });

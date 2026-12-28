@@ -471,8 +471,15 @@ func (m *mock) platform(name string) (platformState, bool) {
 	}
 	p.Status = beewire.SupplyStatusOf(supply, windows, time.Now())
 	if why := m.w.unsubmitted[name]; why != nil && p.Status.ID == "expired" {
-		p.Status = beewire.SupplyStatus{ID: "unsubmitted", Label: "Unsubmitted", Severity: beewire.SeverityWarning, Reason: why.Code}
-		p.SubmissionProblem = why
+		// A pause stands beside the missing credential, as in a real Bee.
+		rest := supply
+		rest.Reasons = slices.DeleteFunc(slices.Clone(rest.Reasons), func(reason string) bool { return reason == state[1] })
+		if behind := beewire.SupplyStatusOf(rest, windows, time.Now()); behind.ID == "paused" {
+			p.Status = behind
+		} else {
+			p.Status = beewire.SupplyStatus{ID: "unsubmitted", Label: "Unsubmitted", Severity: beewire.SeverityWarning, Reason: why.Code}
+			p.SubmissionProblem = why
+		}
 	}
 	return p, true
 }

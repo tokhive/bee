@@ -132,7 +132,9 @@ func usageOf(kind string, low bool) *keyUsage {
 }
 
 // read gives k what the mock's vendor and Hive say of key, the one it holds.
+// What kept Bee from submitting the key before it goes with that key.
 func (k *apiKey) read(key string) {
+	k.SubmissionProblem = nil
 	low := strings.HasPrefix(key, "low")
 	k.Usage = usageOf(k.Kind, low)
 	k.Supply = supplyOf(k.Kind, k.KeyFingerprint, k.Models)

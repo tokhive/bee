@@ -240,6 +240,15 @@ const keySeverity: Record<KeyStatusId, Severity> = {
   unsubmitted: "warning",
 };
 
+/**
+ * Whether Hive says a key's quota ran out, whatever its status puts first. A
+ * Zhipu Coding Plan key held back is one whose window ran out; Hive says so of
+ * a Kimi one by itself.
+ */
+export function keyQuotaSpent(key: ApiKey, reasons: string[]): boolean {
+  return reasons.includes("quota_exhausted") || (key.kind === "zhipu_coding" && reasons.includes("rate_limited"));
+}
+
 /** A key's status, or null while a global issue hides it or Hive could not be asked. */
 export function keyStatus(key: ApiKey, snapshot: Snapshot | null): KeyStatus | null {
   if (!snapshot || globalIssue(snapshot)) return null;
@@ -260,9 +269,7 @@ export function keyStatus(key: ApiKey, snapshot: Snapshot | null): KeyStatus | n
   else if (has("plan_not_configured")) id = "noplan";
   else if (has("quota_exhausted")) id = "exhausted";
   else if (has("quota_unknown")) id = "noquota";
-  // A Zhipu Coding Plan key held back is one whose window ran out; Hive says
-  // so of a Kimi one by itself.
-  else if (has("rate_limited")) id = key.kind === "zhipu_coding" ? "exhausted" : "throttled";
+  else if (has("rate_limited")) id = keyQuotaSpent(key, reasons) ? "exhausted" : "throttled";
   else if (has("offline")) id = "offline";
   else if (ready) id = "ready";
   else id = "blocked";

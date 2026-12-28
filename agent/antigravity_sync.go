@@ -292,7 +292,7 @@ func (source *antigravitySource) synchronize(ctx context.Context, state localSta
 			if errors.As(err, &failure) && failure.Code == "capability_metadata_required" {
 				source.metadataReportedAt = time.Time{}
 			}
-			return err
+			return &submittedError{err}
 		}
 		slog.Debug("google capability report accepted", "module", "capabilities", "status", snapshot.Status, "models", len(snapshot.Models))
 		source.lastCapabilitySync = wallNow()

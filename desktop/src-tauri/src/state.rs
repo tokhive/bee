@@ -117,9 +117,11 @@ pub fn key_status(key: &Value) -> Option<&'static str> {
     if !key["problem"].is_null() {
         return Some("unreadable");
     }
+    let unsubmitted = !key["submission_problem"].is_null();
     let supply = &key["supply"];
     if supply.is_null() {
-        return None;
+        // Without Hive's word, what Bee last met is all there is to say.
+        return unsubmitted.then_some("unsubmitted");
     }
     let reasons: Vec<&str> = supply["reasons"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     let has = |reason: &str| reasons.contains(&reason);
@@ -152,8 +154,10 @@ pub fn key_status(key: &Value) -> Option<&'static str> {
     } else {
         "blocked"
     };
-    // Hive waits for a key, or a reading of it, that Bee could not hand over.
-    if !key["submission_problem"].is_null() && matches!(status, "syncing" | "noquota" | "offline") {
+    // Hive waits for a key, or a reading of it, that Bee could not hand over. A
+    // limit that ends by itself does not hide that Hive holds no key (offline).
+    let waits = matches!(status, "syncing" | "noquota" | "offline") || matches!(status, "throttled" | "exhausted") && has("offline");
+    if unsubmitted && waits {
         return Some("unsubmitted");
     }
     Some(status)
@@ -268,6 +272,10 @@ mod tests {
         assert_eq!(key_status(&unsubmitted(&["manually_paused"])), Some("paused"), "what Hive knows for itself stands");
         assert_eq!(key_status(&unsubmitted(&["api_key_invalid"])), Some("invalid"));
         assert_eq!(key_status(&unsubmitted(&[])), Some("ready"));
+        assert_eq!(key_status(&unsubmitted(&["rate_limited", "offline"])), Some("unsubmitted"));
+        assert_eq!(key_status(&unsubmitted(&["rate_limited"])), Some("throttled"), "Hive still holds the key");
+        let unanswered = json!({"kind": "kimi_coding", "submission_problem": {"code": "submission_unreachable", "message": ""}});
+        assert_eq!(key_status(&unanswered), Some("unsubmitted"), "Hive could not be asked");
         let got = summarise_with_keys(ServiceState::Running, Some(&paired(1)), &platforms(&["unsubmitted"]), &[unsubmitted(&["offline"])], "zh");
         assert_eq!(got, (TrayState::Good, "2 个暂时不能接单".into()));
     }

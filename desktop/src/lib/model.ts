@@ -246,7 +246,8 @@ export function keyStatus(key: ApiKey, snapshot: Snapshot | null): KeyStatus | n
   // A key whose file Bee cannot read takes no work, whatever Hive last
   // said of it; the tray (key_status in state.rs) says the same.
   if (key.problem) return { id: "unreadable", severity: keySeverity.unreadable, reasons: [] };
-  if (!key.supply) return null;
+  // Without Hive's word, what Bee last met is all there is to say.
+  if (!key.supply) return key.submission_problem ? { id: "unsubmitted", severity: keySeverity.unsubmitted, reasons: [] } : null;
   const { reasons, key_fingerprint, ready, blocked_until } = key.supply;
   const has = (reason: string) => reasons.includes(reason);
   let id: KeyStatusId;
@@ -265,8 +266,12 @@ export function keyStatus(key: ApiKey, snapshot: Snapshot | null): KeyStatus | n
   else if (has("offline")) id = "offline";
   else if (ready) id = "ready";
   else id = "blocked";
-  // Hive waits for a key, or a reading of it, that Bee could not hand over.
-  if (key.submission_problem && (id === "syncing" || id === "noquota" || id === "offline")) id = "unsubmitted";
+  // Hive waits for a key, or a reading of it, that Bee could not hand over. A
+  // limit that ends by itself does not hide that Hive holds no key (offline);
+  // a key Hive calls ready is held, whatever a later attempt met.
+  const waits = id === "syncing" || id === "noquota" || id === "offline";
+  const limited = id === "throttled" || id === "exhausted";
+  if (key.submission_problem && (waits || (limited && has("offline")))) id = "unsubmitted";
   return { id, severity: keySeverity[id], until: blocked_until, reasons };
 }
 

@@ -33,7 +33,8 @@ func TestSubmissionProblemOf(t *testing.T) {
 		"elsewhere": {fmt.Errorf("Google token refresh: %w", unreachable), submissionFailed},
 		"other":     {errors.New("TEE inbox public key changed"), submissionFailed},
 		// The sign-in itself could not be read: that is what to fix.
-		"unread sign-in": {&unreadSourceError{&connectionRequestFailure{cause: unreachable}}, ""},
+		"after submitting": {&submittedError{&connectionRequestFailure{cause: &apiFailure{Status: 503}}}, ""},
+		"unread sign-in":   {&unreadSourceError{&connectionRequestFailure{cause: unreachable}}, ""},
 	} {
 		problem := submissionProblemOf(c.err)
 		if c.want == "" {

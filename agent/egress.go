@@ -692,7 +692,7 @@ func (cfg *egressConfig) synchronize(ctx context.Context, state localState, leas
 		cfg.capabilityWanted.Store(false)
 		cfg.capabilityReportPending = true
 		if err := cfg.synchronizeCapabilities(ctx, state, lease, force); err != nil {
-			return err
+			return &submittedError{err}
 		}
 		if cfg.announceReady {
 			cfg.announceReady = false

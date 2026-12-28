@@ -299,7 +299,7 @@ func (source *claudeSource) synchronize(ctx context.Context, state localState, l
 			if errors.As(err, &failure) && failure.Code == "capability_metadata_required" {
 				source.metadataReportedAt = time.Time{}
 			}
-			return err
+			return &submittedError{err}
 		}
 		slog.Debug("claude capability report accepted", "module", "capabilities", "status", snapshot.Status, "models", len(snapshot.Models))
 		source.lastCapabilitySync = wallNow()

@@ -92,9 +92,20 @@ describe("a credential Bee could not submit", () => {
 
   it("keeps what TokHive knows of a key for itself", async () => {
     const said = (id: string, reasons: string[]): ApiKey => ({ ...kimi, id, last4: id, supply: { ...kimi.supply!, reasons, ready: reasons.length === 0 } });
-    await show(untrusted, [said("a1a1", ["manually_paused"]), said("b2b2", ["api_key_invalid"]), said("c3c3", [])]);
+    await show(untrusted, [said("a1a1", ["manually_paused"]), said("b2b2", ["api_key_invalid"]), said("c3c3", []), said("d4d4", ["rate_limited"])]);
     expect(within(await screen.findByRole("article", { name: "Kimi Code ·a1a1" })).getByText("已暂停")).toBeInTheDocument();
     expect(within(screen.getByRole("article", { name: "Kimi Code ·b2b2" })).getByText("Key 无效")).toBeInTheDocument();
     expect(within(screen.getByRole("article", { name: "Kimi Code ·c3c3" })).getByText("可接单")).toBeInTheDocument();
+    expect(within(screen.getByRole("article", { name: "Kimi Code ·d4d4" })).getByText("被限流")).toBeInTheDocument();
+  });
+
+  it("says so of a key TokHive holds no copy of behind a limit, or could not be asked about", async () => {
+    const limited: ApiKey = { ...kimi, id: "a1a1", last4: "a1a1", supply: { ...kimi.supply!, reasons: ["rate_limited", "offline"] } };
+    await show(untrusted, [limited, { ...kimi, id: "b2b2", last4: "b2b2", supply: undefined }]);
+    for (const last4 of ["a1a1", "b2b2"]) {
+      const row = await openRow(`Kimi Code ·${last4}`);
+      expect(within(row).getByText("无法提交凭证")).toBeInTheDocument();
+      expect(within(row).getByText(/你的 Key 没有问题。/)).toBeInTheDocument();
+    }
   });
 });

@@ -35,11 +35,20 @@ type unreadSourceError struct{ cause error }
 func (e *unreadSourceError) Error() string { return e.cause.Error() }
 func (e *unreadSourceError) Unwrap() error { return e.cause }
 
+// submittedError marks a failure met after Hive took the credential, such as
+// one of the capability report that follows it.
+type submittedError struct{ cause error }
+
+func (e *submittedError) Error() string { return e.cause.Error() }
+func (e *submittedError) Unwrap() error { return e.cause }
+
 // submissionProblemOf is why a synchronization that failed with err did not
-// hand the credential over, or nil when it did not fail or never had one.
+// hand the credential over, or nil when it did not fail, never had one or failed
+// only after Hive took it.
 func submissionProblemOf(err error) *controlProblem {
 	var unread *unreadSourceError
-	if err == nil || errors.As(err, &unread) {
+	var submitted *submittedError
+	if err == nil || errors.As(err, &unread) || errors.As(err, &submitted) {
 		return nil
 	}
 	code := submissionFailed

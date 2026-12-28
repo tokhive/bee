@@ -142,7 +142,7 @@ func TestSubmissionAcrossConnections(t *testing.T) {
 	ctx := withRunStatus(context.Background(), status)
 	arrived, results := make(chan struct{}), make(chan error)
 	set := &sourceSet{}
-	set.add(syncSource{name: "openai", platform: "openai", report: func(io.Writer, string, string) {},
+	source := syncSource{name: "openai", platform: "openai", report: func(io.Writer, string, string) {},
 		synchronize: func(ctx context.Context, _ localState, _ string, _ io.Writer, _ bool) error {
 			select {
 			case arrived <- struct{}{}:
@@ -155,7 +155,8 @@ func TestSubmissionAcrossConnections(t *testing.T) {
 			case <-ctx.Done():
 				return ctx.Err()
 			}
-		}})
+		}}
+	set.add(source)
 	shown := func() string {
 		supply := beewire.PlatformSupply{Platform: "openai", Reasons: []string{"codex_source_unavailable"}}
 		platform := controlPlatform{Supply: supply, Status: beewire.SupplyStatusOf(supply, nil, time.Now())}
@@ -192,6 +193,64 @@ func TestSubmissionAcrossConnections(t *testing.T) {
 	}
 	cancel()
 	wait()
+
+	// Removed once the connection has ended, or in the middle of its first
+	// attempt there, a source leaves nothing behind either.
+	for name, attempted := range map[string]bool{"after a failure": true, "during the first attempt": false} {
+		if err := set.add(source); err != nil {
+			t.Fatal(err)
+		}
+		third, cancel := context.WithCancel(ctx)
+		_, wait = set.begin(third, state, "lease", io.Discard)
+		<-arrived
+		if attempted {
+			results <- errUntrustedTEE
+			waitUntil(t, "the failure shows again", func() bool { return shown() == statusUnsubmitted })
+		}
+		cancel()
+		wait()
+		if got := shown(); got == "expired" {
+			t.Fatalf("%s: the end of the connection cleared it", name)
+		}
+		set.remove("openai")
+		if problem, submitting := status.submission("openai", ""); problem != nil || submitting {
+			t.Fatalf("%s: a source removed while disconnected left %+v, %t", name, problem, submitting)
+		}
+	}
+}
+
+// A submission that finishes while Hive is being asked leaves an answer from
+// before it, which must not pass for a lost sign-in.
+func TestSubmissionFinishingDuringAReading(t *testing.T) {
+	var during func()
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/capabilities") {
+			during()
+			json.NewEncoder(w).Encode(beewire.Capabilities{Status: "unknown"})
+			return
+		}
+		json.NewEncoder(w).Encode(beewire.PlatformSupply{Platform: "openai", Reasons: []string{"codex_source_unavailable"}})
+	}))
+	defer hive.Close()
+	client, status, _ := startControl(t, hive.URL, nil)
+	untrusted := submissionProblemOf(errUntrustedTEE)
+	finish := func() { status.setSubmission("openai", "", nil, supplyChanged("openai")) }
+	for name, test := range map[string]struct {
+		before, during func()
+		want           string
+	}{
+		"first attempt succeeds": {func() { status.beginSubmission("openai") }, finish, "syncing"},
+		"recovery succeeds":      {func() { status.setSubmission("openai", "", untrusted, supplyChanged("openai")) }, finish, statusUnsubmitted},
+		"attempt fails":          {finish, func() { status.setSubmission("openai", "", untrusted, supplyChanged("openai")) }, statusUnsubmitted},
+		"nothing happens":        {finish, func() {}, "expired"},
+	} {
+		test.before()
+		during = test.during
+		var platform controlPlatform
+		if code := getJSON(t, client, "GET", "/v1/platforms/openai", "", &platform); code != 200 || platform.Status.ID != test.want {
+			t.Errorf("%s: %d, status %s, want %s", name, code, platform.Status.ID, test.want)
+		}
+	}
 }
 
 // A sign-in that cannot be read is what stops the account, also while Hive
@@ -256,5 +315,13 @@ func TestAPIKeyListSaysWhyAKeyWasNotSubmitted(t *testing.T) {
 	}
 	if keys, _ := r.apiKeys(context.Background()); keys[0].SubmissionProblem != nil || keys[0].Problem == nil {
 		t.Fatalf("without its file: %+v", keys[0])
+	}
+	// A removed key leaves nothing behind.
+	r.status.setSubmission(submissionKey("zhipu_api", source.KeyFile), added.KeyFingerprint, submissionProblemOf(errUntrustedTEE), controlEvent{Name: "api_keys"})
+	if err := r.removeAPIKey(context.Background(), added.ID); err != nil {
+		t.Fatal(err)
+	}
+	if left := r.status.submissions; len(left) != 0 {
+		t.Fatalf("after its removal: %+v", left)
 	}
 }

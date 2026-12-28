@@ -118,7 +118,8 @@ func (s *runStatus) setSubmission(source, print string, problem *controlProblem,
 }
 
 // submission is what last kept source's credential, for an API key the one
-// with fingerprint print, from Hive, if anything, and whether its first synchronization on this connection is still running.
+// with fingerprint print, from Hive, if anything, and whether its first
+// synchronization on this connection is still running.
 func (s *runStatus) submission(source, print string) (problem *controlProblem, submitting bool) {
 	if s == nil {
 		return nil, false
@@ -129,6 +130,21 @@ func (s *runStatus) submission(source, print string) (problem *controlProblem, s
 		problem = failure.problem
 	}
 	return problem, s.submitting[source]
+}
+
+// watchSubmission is submission for a reading of Hive that begins now: call
+// the returned function once Hive has answered. A submission that finished
+// meanwhile leaves no trace here, while the answer may be from before Hive had
+// the credential, so what held at the beginning then still explains it; the
+// event setSubmission published has the app read again.
+func (s *runStatus) watchSubmission(source, print string) func() (problem *controlProblem, submitting bool) {
+	before, wasSubmitting := s.submission(source, print)
+	return func() (*controlProblem, bool) {
+		if problem, submitting := s.submission(source, print); problem != nil || submitting {
+			return problem, submitting
+		}
+		return before, wasSubmitting
+	}
 }
 
 // submissionKey names an official API key among the submissions by its kind

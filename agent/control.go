@@ -320,8 +320,9 @@ type controlSource struct {
 type controlPlatform struct {
 	// Status is the one status to show, the same SupplyStatusOf gives
 	// `bee status` and Hive's device page, or "unsubmitted" when Hive only
-	// lacks a credential this Bee could not hand over (explainSubmission). Sharing is the older, coarser
-	// conclusion, kept for apps that predate Status. Supply keeps every reason.
+	// lacks a credential this Bee could not hand over (explainSubmission).
+	// Sharing is the older, coarser conclusion, kept for apps that predate
+	// Status. Supply keeps every reason.
 	Status       beewire.SupplyStatus   `json:"status"`
 	Sharing      sharingState           `json:"sharing"`
 	Supply       beewire.PlatformSupply `json:"supply"`
@@ -347,6 +348,7 @@ func (c *controlServer) handler() http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
+		submission := c.status.watchSubmission(sourceName(platform), "")
 		var result controlPlatform
 		// The detailed reasons tell apart what the person and TokHive must fix.
 		if err := callState(ctx, c.client, state, "/api/bee/platforms/"+platform+"?reason_detail=1", "GET", nil, &result.Supply); err != nil {
@@ -359,7 +361,7 @@ func (c *controlServer) handler() http.Handler {
 		}
 		result.Status = beewire.SupplyStatusOf(result.Supply, result.Capabilities.Windows, time.Now())
 		result.Sharing = sharingOf(result.Supply)
-		problem, submitting := c.status.submission(sourceName(platform), "")
+		problem, submitting := submission()
 		result.explainSubmission(platform, problem, submitting)
 		writeControlJSON(w, http.StatusOK, result)
 	})

@@ -399,13 +399,13 @@ func init() {
 		say("This version of Bee does not trust TokHive's current secure environment yet, so it has not submitted the key. Your key is fine.", "这个版本的 Bee 还不信任 TokHive 当前的安全环境，所以没有提交凭证。你的 Key 没有问题。"),
 		say("Bee retries by itself; you don't need to replace the key. If it stays like this, update Bee. For a test environment, use the matching test build.", "Bee 会自动重试，不用更换 Key。如果一直这样，请更新 Bee；连接测试环境时，请使用对应的测试版。"))
 	explain(submissionUnreachable, categoryWaiting, "", title,
-		say("Bee could not reach TokHive, so it has not submitted the credential.", "Bee 暂时连不上 TokHive，所以没有提交凭证。"),
+		say("Bee could not reach TokHive, so it could not confirm that the credential was submitted.", "Bee 暂时连不上 TokHive，无法确认凭证是否已提交。"),
 		say("Bee retries by itself; you don't need to sign in again. If it stays like this, check this computer's network.", "Bee 会自动重试，不用重新登录。如果一直这样，请检查这台电脑的网络。"))
 	forKeys(submissionUnreachable,
-		say("Bee could not reach TokHive, so it has not submitted the key.", "Bee 暂时连不上 TokHive，所以没有提交凭证。"),
+		say("Bee could not reach TokHive, so it could not confirm that the key was submitted.", "Bee 暂时连不上 TokHive，无法确认凭证是否已提交。"),
 		say("Bee retries by itself; you don't need to replace the key. If it stays like this, check this computer's network.", "Bee 会自动重试，不用更换 Key。如果一直这样，请检查这台电脑的网络。"))
 	explain(submissionRefused, categoryWaiting, "", title,
-		say("TokHive answered with an error while Bee was trying to submit the credential, so it has not been submitted.", "Bee 准备提交凭证时，TokHive 返回了错误，所以还没有提交成功。"),
+		say("TokHive answered with an error while Bee was trying to submit the credential, so Bee could not confirm that it was submitted.", "Bee 准备提交凭证时，TokHive 返回了错误，所以还没有确认提交成功。"),
 		say("Bee retries by itself. If it stays like this, export a diagnostic report and contact TokHive support.", "Bee 会自动重试。如果一直这样，请导出诊断报告并联系 TokHive 客服。"))
 	explain(submissionFailed, categoryWaiting, "", title,
 		say("Something went wrong while Bee was submitting the credential.", "Bee 提交凭证时出错。"),

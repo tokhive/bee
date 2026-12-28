@@ -74,7 +74,7 @@ describe("a credential Bee could not submit", () => {
     await show({ code: "submission_unreachable", message: "dial tcp: connection refused" });
     const row = await openRow(/OpenAI/);
     expect(within(row).getByText("无法提交凭证")).toBeInTheDocument();
-    expect(within(row).getByText(/Bee 暂时连不上 TokHive，所以没有提交凭证。/)).toBeInTheDocument();
+    expect(within(row).getByText(/Bee 暂时连不上 TokHive，无法确认凭证是否已提交。/)).toBeInTheDocument();
     expect(within(row).queryByText(/你的登录没有问题/)).not.toBeInTheDocument();
     expect(within(row).getByText(/connection refused/)).toBeInTheDocument();
   });

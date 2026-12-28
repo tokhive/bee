@@ -243,6 +243,10 @@ func (r *desktopRunner) apiKeys(ctx context.Context) ([]apiKeyView, error) {
 	if err != nil {
 		return nil, err
 	}
+	submissions := make([]func() (*controlProblem, bool), len(views))
+	for i, view := range views {
+		submissions[i] = r.status.watchSubmission(submissionKey(view.Kind, view.file), view.KeyFingerprint)
+	}
 	var wait sync.WaitGroup
 	wait.Go(func() { r.keyUsage.fill(ctx, r.keyTransport(), r.keyListing, views) })
 	state, binding := r.status.device()
@@ -251,7 +255,7 @@ func (r *desktopRunner) apiKeys(ctx context.Context) ([]apiKeyView, error) {
 	}
 	wait.Wait()
 	for i := range views {
-		views[i].SubmissionProblem, _ = r.status.submission(submissionKey(views[i].Kind, views[i].file), views[i].KeyFingerprint)
+		views[i].SubmissionProblem, _ = submissions[i]()
 	}
 	return views, nil
 }
@@ -614,6 +618,9 @@ func (r *desktopRunner) removeAPIKey(ctx context.Context, id string) error {
 	// Not supplied any more, so its source stops and Hive forgets it even if
 	// a file of it could not be deleted, which err then says.
 	r.reloadKeySource(view.Kind, true)
+	// The source no longer reads this file, so nothing else would clear what
+	// kept its key from Hive.
+	r.status.setSubmission(submissionKey(view.Kind, view.file), "", nil, controlEvent{Name: "api_keys", Data: map[string]string{"removed": id}})
 	if binding == bindingPaired && view.KeyFingerprint != "" {
 		if err := releaseKey(ctx, r.client, state, view); err != nil {
 			// The key takes no more work: no Bee carries it.

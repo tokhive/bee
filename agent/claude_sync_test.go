@@ -157,7 +157,7 @@ func TestClaudeRuntimeSynchronizesOnlyVerifiedCurrentAccessToken(t *testing.T) {
 			case "profile_forbidden":
 				// Claude turned the sign-in down, also while the query waits.
 				again := source.synchronize(context.Background(), state, "lease", &output, false)
-				if err != nil || again != nil || uploads.Load() != 0 || stops.Load() != 2 || profiles != 1 {
+				if err != nil || again != nil || uploads.Load() != 0 || stops.Load() != 1 || profiles != 1 {
 					t.Fatal("a sign-in Claude turned down is not lost", err, again, stops.Load(), profiles)
 				}
 			default:

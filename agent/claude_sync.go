@@ -32,7 +32,8 @@ type claudeSource struct {
 	lastCapabilitySync    time.Time
 	lastCapabilityAttempt time.Time
 	// unverified is the sign-in the identity query retryAt holds back was last
-	// made with, and why it failed.
+	// made with, and why it cannot be used: the query's own failure, or, once
+	// Hive was told, what kept a refused sign-in from being refreshed.
 	unverified struct {
 		credential claudeCredential
 		err        error
@@ -119,11 +120,9 @@ func (source *claudeSource) authorization(ctx context.Context) (claudeCredential
 	}
 	if source.verifiedAt.IsZero() || source.credential != credential || time.Since(source.verifiedAt) >= 5*time.Minute {
 		if time.Now().Before(source.retryAt) {
-			err := errors.New("official Claude identity query temporarily unavailable; waiting to retry")
+			err := source.unverified.err
 			if source.unverified.credential != credential {
-				err = signInUsable(err)
-			} else if !claudeProfileDenied(source.unverified.err) {
-				err = source.unverified.err
+				err = signInUsable(errors.New("official Claude identity query temporarily unavailable; waiting to retry"))
 			}
 			return claudeCredential{}, beewire.Authorization{}, err
 		}
@@ -185,15 +184,18 @@ func (source *claudeSource) synchronize(ctx context.Context, state localState, l
 	if observed.Platform != "claude" {
 		return errors.New("Hive returned an unexpected platform for the Claude account")
 	}
+	profileRejected := errors.Is(err, errClaudeProfileRejected)
 	stop := func(reason error) error {
 		if err := callState(ctx, httpClient(), state, path+"/source", "PUT", map[string]string{"lease": lease}, nil); err != nil {
 			return sourceStopFailed(reason, err)
 		}
 		source.suspended.reason, source.suspended.lease, source.suspended.at = reason.Error(), lease, time.Now()
+		if profileRejected && !signInChanged(reason) {
+			source.unverified.err = reason
+		}
 		source.message(out, "source_unavailable", "new Claude jobs paused; waiting for official authorization recovery: "+reason.Error())
 		return sourceStopped(reason)
 	}
-	profileRejected := errors.Is(err, errClaudeProfileRejected)
 	if err != nil && source.maintenance != nil && (errors.Is(err, errClaudeExpired) || errors.Is(err, errClaudeProfileRejected) || observed.Status == "authorization_rejected") {
 		credential, auth, err = source.maintenance.binding(ctx)
 	}

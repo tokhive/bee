@@ -198,7 +198,13 @@ func (session *sourceSession) run(ctx context.Context, source syncSource) {
 	for ctx.Err() == nil {
 		err := source.synchronize(ctx, session.state, session.lease, session.out, first)
 		if source.platform != "" && ctx.Err() == nil {
-			runStatusFrom(ctx).setSubmission(source.name, "", submissionProblemOf(err), supplyChanged(source.platform))
+			if signInChanged(err) {
+				// Nothing was tried with the new sign-in yet; the next cycle
+				// reads and submits it.
+				runStatusFrom(ctx).beginSubmission(source.name)
+			} else {
+				runStatusFrom(ctx).setSubmission(source.name, "", submissionProblemOf(err), supplyChanged(source.platform))
+			}
 		}
 		source.announceStateChange(ctx, &reported)
 		if err != nil && ctx.Err() == nil {

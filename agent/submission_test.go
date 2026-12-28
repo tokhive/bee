@@ -219,6 +219,42 @@ func TestSubmissionAcrossConnections(t *testing.T) {
 	}
 }
 
+// A sign-in replaced while it was being submitted is neither lost nor
+// impossible to submit: the account is syncing until the new one was tried.
+func TestSignInReplacedDuringASubmission(t *testing.T) {
+	interval := SourceSyncInterval
+	SourceSyncInterval = 5 * time.Millisecond
+	defer func() { SourceSyncInterval = interval }()
+	for name, replaced := range map[string]error{"openai": errSourceChanged, "antigravity": errAntigravitySourceChanged} {
+		status := newRunStatus()
+		ctx, cancel := context.WithCancel(withRunStatus(context.Background(), status))
+		arrived, results := make(chan struct{}), make(chan error)
+		set := &sourceSet{}
+		set.add(syncSource{name: name, platform: "openai", report: func(io.Writer, string, string) {},
+			synchronize: func(ctx context.Context, _ localState, _ string, _ io.Writer, _ bool) error {
+				select {
+				case arrived <- struct{}{}:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				return <-results
+			}})
+		_, wait := set.begin(ctx, localState{Hive: "http://127.0.0.1:1", Credential: "secret"}, "lease", io.Discard)
+		// Both on the first attempt and after one that succeeded.
+		for _, result := range []error{fmt.Errorf("synchronize: %w", replaced), nil, replaced} {
+			<-arrived
+			results <- result
+			<-arrived
+			if problem, submitting := status.submission(name, ""); problem != nil || submitting != (result != nil) {
+				t.Errorf("%s after %v: %+v, submitting %t", name, result, problem, submitting)
+			}
+			results <- result
+		}
+		cancel()
+		wait()
+	}
+}
+
 // A submission that finishes while Hive is being asked leaves an answer from
 // before it, which must not pass for a lost sign-in.
 func TestSubmissionFinishingDuringAReading(t *testing.T) {

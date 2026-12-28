@@ -68,6 +68,12 @@ func submissionProblemOf(err error) *controlProblem {
 	return &controlProblem{Code: code, Message: connectionMessage(err, "")}
 }
 
+// signInChanged reports whether a synchronization gave up because the local
+// sign-in was replaced while it ran: it says nothing of the new one.
+func signInChanged(err error) bool {
+	return errors.Is(err, errSourceChanged) || errors.Is(err, errAntigravitySourceChanged)
+}
+
 // submissionFailure is a problem that kept a credential from Hive, and the
 // fingerprint of the API key it was met with.
 type submissionFailure struct {
@@ -75,8 +81,9 @@ type submissionFailure struct {
 	print   string
 }
 
-// beginSubmission marks source as not having finished a synchronization on
-// this connection, until setSubmission says how it went.
+// beginSubmission marks source as not having finished a synchronization, on
+// this connection or of a sign-in just replaced, until setSubmission says how
+// it went.
 func (s *runStatus) beginSubmission(source string) {
 	if s == nil {
 		return
@@ -118,8 +125,8 @@ func (s *runStatus) setSubmission(source, print string, problem *controlProblem,
 }
 
 // submission is what last kept source's credential, for an API key the one
-// with fingerprint print, from Hive, if anything, and whether its first
-// synchronization on this connection is still running.
+// with fingerprint print, from Hive, if anything, and whether a
+// synchronization begun with beginSubmission is still to finish.
 func (s *runStatus) submission(source, print string) (problem *controlProblem, submitting bool) {
 	if s == nil {
 		return nil, false

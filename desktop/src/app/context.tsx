@@ -49,6 +49,16 @@ export function useApp(): AppValue {
   return value;
 }
 
+/** The shown keys with what a listing that came too late still says anew: the quota it waited for. */
+function withNewerUsage(shown: ApiKey[] | null, late: ApiKey[] | null): ApiKey[] | null {
+  if (!shown || !late) return shown;
+  return shown.map((key) => {
+    const usage = late.find((other) => other.id === key.id && other.key_fingerprint === key.key_fingerprint)?.usage;
+    const newer = usage && (!key.usage || Date.parse(usage.observed_at) > Date.parse(key.usage.observed_at));
+    return newer ? { ...key, usage } : key;
+  });
+}
+
 export function AppProvider({ shell, children }: { shell: Shell; children: React.ReactNode }) {
   const [snapshot, setSnapshot] = React.useState<Snapshot | null>(null);
   const [settings, setSettings] = React.useState<Settings | null>(null);
@@ -112,15 +122,13 @@ export function AppProvider({ shell, children }: { shell: Shell; children: React
   // 15 seconds besides, since what Hive says of a key comes with no event.
   const desktop = snapshot?.overview?.mode === "desktop";
   // A listing can wait seconds for a vendor's quota while a later one answers
-  // at once, so each has a turn and none replaces the list of a later one. It
-  // still waited for a quota that list lacks and Bee now has: ask again.
+  // at once, so each has a turn and none replaces the list of a later one.
   const keysAsked = React.useRef(0);
   const keysShown = React.useRef(0);
-  const [keysLate, setKeysLate] = React.useState(0);
   const reloadKeys = React.useCallback(async () => {
     const turn = ++keysAsked.current;
     const show = (keys: ApiKey[] | null) => {
-      if (turn < keysShown.current) return setKeysLate((count) => count + 1);
+      if (turn < keysShown.current) return setApiKeys((shown) => withNewerUsage(shown, keys));
       keysShown.current = turn;
       setApiKeys(keys);
     };
@@ -135,7 +143,7 @@ export function AppProvider({ shell, children }: { shell: Shell; children: React
   }, [shell, desktop]);
   React.useEffect(() => {
     reloadKeys();
-  }, [reloadKeys, snapshot, keysLate]);
+  }, [reloadKeys, snapshot]);
   React.useEffect(() => {
     if (!desktop) return;
     const timer = window.setInterval(reloadKeys, 15000);

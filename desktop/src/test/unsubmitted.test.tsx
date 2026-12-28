@@ -127,10 +127,9 @@ describe("a credential Bee could not submit", () => {
     const answers: unknown[] = [
       new Promise((resolve) => (answerLate = resolve)), // waits for the vendor
       { keys: [{ ...ready, usage: undefined }] },
-      { keys: [ready] },
     ];
     let asked = 0;
-    shell.answer((method, path) => (method === "GET" && path === "/v1/api-keys" ? answers[Math.min(asked++, 2)] : undefined));
+    shell.answer((method, path) => (method === "GET" && path === "/v1/api-keys" ? answers[Math.min(asked++, 1)] : undefined));
     const next = snapshot({ overview: overview({ accounts: [codex] }), platforms: { openai: platform("ready") } });
     act(() => shell.push(next));
     await waitFor(() => expect(asked).toBe(1));
@@ -138,9 +137,9 @@ describe("a credential Bee could not submit", () => {
     expect(await within(row).findByText("可接单")).toBeInTheDocument();
     expect(within(row).queryByText(/41%/)).not.toBeInTheDocument();
     await act(async () => answerLate({ keys: [kimi] }));
-    // The quota it waited for is read again rather than taken from it.
+    // Only the quota it waited for is taken from it, without asking again.
     expect(await within(row).findByText(/41%/)).toBeInTheDocument();
     expect(within(row).getByText("可接单")).toBeInTheDocument();
-    expect(asked).toBe(3);
+    expect(asked).toBe(2);
   });
 });

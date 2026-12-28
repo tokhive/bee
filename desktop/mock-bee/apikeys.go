@@ -28,7 +28,7 @@ type apiKey struct {
 	Supply         *beewire.OfficialAPISupply `json:"supply,omitempty"`
 	Problem        *problem                   `json:"problem,omitempty"`
 	ListedModels   []string                   `json:"listed_models,omitempty"`
-	// Usage is what the vendor says a Zhipu or Kimi key has left.
+	// Usage is what the vendor says a Zhipu, Kimi or DeepSeek key has left.
 	Usage *keyUsage `json:"usage,omitempty"`
 	// UnselectedModels is only in the answer to adding an OpenAI API key.
 	UnselectedModels []string `json:"unselected_models,omitempty"`
@@ -44,12 +44,13 @@ var keyListings = map[string][]string{
 	"zhipu_coding": {"glm-5.4", "glm-5.3", "glm-5.3-air"},
 	"kimi_coding":  {"kimi-for-coding", "k3.1-pro", "k3"},
 	"kimi_api":     {"kimi-k3.1-pro", "kimi-k3"},
+	"deepseek_api": {"deepseek-flash", "deepseek-v4-pro"},
 }
 
 // Hive sells some of what the listings show.
-var soldModels = []string{"gpt-6", "gpt-6-mini", "gpt-5.5", "o5", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash", "glm-5.4", "glm-5.3", "glm-5.3-air", "kimi-k3.1-pro", "kimi-k3", "k3.1-pro", "k3"}
+var soldModels = []string{"gpt-6", "gpt-6-mini", "gpt-5.5", "o5", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash", "glm-5.4", "glm-5.3", "glm-5.3-air", "kimi-k3.1-pro", "kimi-k3", "k3.1-pro", "k3", "deepseek-flash", "deepseek-v4-pro"}
 
-var kindLabels = map[string]string{"openai_api": "OpenAI API", "claude_api": "Claude API", "gemini_api": "Gemini API", "vertex_api": "Vertex AI API", "zhipu_api": "Zhipu GLM", "zhipu_coding": "Zhipu GLM Coding Plan", "kimi_coding": "Kimi Code", "kimi_api": "Kimi API"}
+var kindLabels = map[string]string{"openai_api": "OpenAI API", "claude_api": "Claude API", "gemini_api": "Gemini API", "vertex_api": "Vertex AI API", "zhipu_api": "Zhipu GLM", "zhipu_coding": "Zhipu GLM Coding Plan", "kimi_coding": "Kimi Code", "kimi_api": "Kimi API", "deepseek_api": "DeepSeek API"}
 
 func keyPrint(seed string) string {
 	sum := sha256.Sum256([]byte(seed))
@@ -74,6 +75,7 @@ type keyUsage struct {
 	Plan       string                `json:"plan,omitempty"`
 	Windows    []beewire.QuotaWindow `json:"windows,omitempty"`
 	Balance    string                `json:"balance,omitempty"`
+	BalanceUSD string                `json:"balance_usd,omitempty"`
 	ExtraUsage *extraUsage           `json:"extra_usage,omitempty"`
 }
 
@@ -125,6 +127,11 @@ func usageOf(kind string, low bool) *keyUsage {
 			return &keyUsage{ObservedAt: now, Balance: "0.00"}
 		}
 		return &keyUsage{ObservedAt: now, Balance: "14.68"}
+	case "deepseek_api":
+		if low {
+			return &keyUsage{ObservedAt: now, Balance: "0.00"}
+		}
+		return &keyUsage{ObservedAt: now, Balance: "19.83", BalanceUSD: "4.50"}
 	}
 	return nil
 }
@@ -174,7 +181,7 @@ func baseKeys() []apiKey {
 func (m *mock) keyCheck(kind, key, project string) (int, string, string, []string) {
 	key, project = strings.TrimSpace(key), strings.TrimSpace(project)
 	if _, ok := keyListings[kind]; !ok {
-		return 400, "invalid_request", "kind must be openai_api, claude_api, gemini_api, vertex_api, zhipu_api, zhipu_coding, kimi_coding or kimi_api", nil
+		return 400, "invalid_request", "kind must be openai_api, claude_api, gemini_api, vertex_api, zhipu_api, zhipu_coding, kimi_coding, kimi_api or deepseek_api", nil
 	}
 	if kind == "vertex_api" && project == "" {
 		return 400, "invalid_request", "a Vertex AI API key needs the ID of the Google Cloud project it belongs to", nil

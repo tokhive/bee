@@ -167,6 +167,7 @@ export function AddAccount({ initialStep, platform: initialPlatform, replacing: 
       { id: "google", mark: "gemini_api" as const, card: t.keys.cards.google, open: groupOpen("google"), pick: grouped("google") },
       { id: "zhipu", mark: "zhipu_api" as const, card: t.keys.cards.zhipu, open: groupOpen("zhipu"), pick: grouped("zhipu") },
       { id: "kimi", mark: "kimi_api" as const, card: t.keys.cards.kimi, open: groupOpen("kimi"), pick: grouped("kimi") },
+      { id: "deepseek", mark: "deepseek_api" as const, card: t.keys.cards.deepseek, open: keyKindOpen(keys, "deepseek_api"), pick: single("deepseek_api") },
     ];
     return (
       <AddPanel

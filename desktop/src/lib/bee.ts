@@ -195,8 +195,8 @@ export type Review = {
   paused_until?: string;
 };
 
-/** The official API keys the app adds: OpenAI's, Claude's, Google's two (Gemini API and Vertex AI), Zhipu's two and Kimi's two. */
-export type ApiKind = "openai_api" | "claude_api" | "gemini_api" | "vertex_api" | "zhipu_api" | "zhipu_coding" | "kimi_coding" | "kimi_api";
+/** The official API keys the app adds: OpenAI's, Claude's, Google's two (Gemini API and Vertex AI), Zhipu's two, Kimi's two and DeepSeek's. */
+export type ApiKind = "openai_api" | "claude_api" | "gemini_api" | "vertex_api" | "zhipu_api" | "zhipu_coding" | "kimi_coding" | "kimi_api" | "deepseek_api";
 
 /** What Hive says of one official key, Bee's beewire.OfficialAPISupply. */
 export type OfficialSupply = {
@@ -234,7 +234,7 @@ export type ApiKey = {
   supply?: OfficialSupply;
   /** Why Bee cannot read the key's file. */
   problem?: Problem;
-  /** What Zhipu or Kimi last said the key has left; absent until Bee could ask. */
+  /** What Zhipu, Kimi or DeepSeek last said the key has left; absent until Bee could ask. */
   usage?: KeyUsage;
   /** The models the key's listing showed when the app added or replaced it; none for a key written by hand. */
   listed_models?: string[];
@@ -242,7 +242,7 @@ export type ApiKey = {
   unselected_models?: string[];
 };
 
-/** What a Zhipu or Kimi key has left: a Coding Plan's windows, a pay-as-you-go account's balance. */
+/** What a Zhipu, Kimi or DeepSeek key has left: a Coding Plan's windows, a pay-as-you-go account's balance. */
 export type KeyUsage = {
   observed_at: string;
   /** The Coding Plan's tier, as Zhipu names it: lite, pro, max. */
@@ -250,6 +250,8 @@ export type KeyUsage = {
   windows?: QuotaWindow[];
   /** The account's available balance in yuan, two places. */
   balance?: string;
+  /** The balance in dollars, for a DeepSeek account that holds some; it may hold yuan as well. */
+  balance_usd?: string;
   /** A Kimi membership's Extra Usage setting; absent when Kimi does not say. */
   extra_usage?: ExtraUsage;
 };

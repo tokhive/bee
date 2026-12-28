@@ -50,6 +50,15 @@ export function ZhipuLogo(props: LogoProps) {
   );
 }
 
+/** DeepSeek: a plain D, standing in for its mark. */
+export function DeepSeekLogo(props: LogoProps) {
+  return (
+    <Svg {...props}>
+      <path d="M7.5 5.5v13h3.5a6.5 6.5 0 000-13H7.5z" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+    </Svg>
+  );
+}
+
 /** Kimi: a plain K, standing in for its mark. */
 export function KimiLogo(props: LogoProps) {
   return (

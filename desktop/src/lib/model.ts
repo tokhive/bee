@@ -192,7 +192,7 @@ export const severityTone: Record<Severity, Tone> = {
 };
 
 /** The official keys in the order the window lists them. */
-export const API_KINDS: ApiKind[] = ["openai_api", "claude_api", "gemini_api", "vertex_api", "zhipu_api", "zhipu_coding", "kimi_coding", "kimi_api"];
+export const API_KINDS: ApiKind[] = ["openai_api", "claude_api", "gemini_api", "vertex_api", "zhipu_api", "zhipu_coding", "kimi_coding", "kimi_api", "deepseek_api"];
 
 /** The providers that offer more than one kind of key, asked for which first. */
 export const KEY_GROUPS = { google: ["gemini_api", "vertex_api"], zhipu: ["zhipu_api", "zhipu_coding"], kimi: ["kimi_coding", "kimi_api"] } as const satisfies Record<string, readonly ApiKind[]>;

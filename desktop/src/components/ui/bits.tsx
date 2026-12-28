@@ -1,7 +1,7 @@
 import * as React from "react";
 import type { ApiKind, PlatformId } from "../../lib/bee";
 import { cn } from "../../lib/utils";
-import { ClaudeLogo, GoogleLogo, KimiLogo, OpenAILogo, ZhipuLogo } from "./logos";
+import { ClaudeLogo, DeepSeekLogo, GoogleLogo, KimiLogo, OpenAILogo, ZhipuLogo } from "./logos";
 
 type Tone = "info" | "warn" | "bad";
 
@@ -41,6 +41,7 @@ const logos: Record<string, (props: { size?: number }) => React.ReactNode> = {
   zhipu_coding: ZhipuLogo,
   kimi_coding: KimiLogo,
   kimi_api: KimiLogo,
+  deepseek_api: DeepSeekLogo,
 };
 
 /** The platform's own mark on a neutral tile. */

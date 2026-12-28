@@ -21,7 +21,7 @@ import (
 )
 
 func TestClaudeRuntimeSynchronizesOnlyVerifiedCurrentAccessToken(t *testing.T) {
-	for _, scenario := range []string{"ready", "upload_retry", "changed_before_upload", "expired_before_upload", "wrong_task_platform", "wrong_task_revision", "wrong_recipient", "profile_failure", "source_missing"} {
+	for _, scenario := range []string{"ready", "upload_retry", "changed_during_profile", "changed_before_upload", "expired_before_upload", "wrong_task_platform", "wrong_task_revision", "wrong_recipient", "profile_failure", "profile_forbidden", "source_missing"} {
 		t.Run(scenario, func(t *testing.T) {
 			credential, _ := parseClaudeCredential(claudeSample(time.Now().Add(time.Hour)))
 			inbox, _ := tee.GenerateInboxKey()
@@ -86,6 +86,9 @@ func TestClaudeRuntimeSynchronizesOnlyVerifiedCurrentAccessToken(t *testing.T) {
 				if scenario == "source_missing" {
 					return claudeCredential{}, errClaudeKeychainMissing
 				}
+				if scenario == "changed_during_profile" && reads == 2 {
+					credential.secret.Token = "synthetic-new-access"
+				}
 				if reads == 3 {
 					if scenario == "changed_before_upload" {
 						credential.secret.Token = "synthetic-new-access"
@@ -99,6 +102,9 @@ func TestClaudeRuntimeSynchronizesOnlyVerifiedCurrentAccessToken(t *testing.T) {
 				profiles++
 				if r.URL.String() != "https://api.anthropic.com/api/oauth/profile" {
 					t.Fatal("nonofficial profile endpoint")
+				}
+				if scenario == "profile_forbidden" {
+					return claudeProfileResponse(403, "{}"), nil
 				}
 				if scenario == "profile_failure" {
 					return claudeProfileResponse(429, "rate limit exceeded; credential="+credential.secret.Token), nil
@@ -126,6 +132,33 @@ func TestClaudeRuntimeSynchronizesOnlyVerifiedCurrentAccessToken(t *testing.T) {
 			case "wrong_task_platform", "wrong_task_revision", "wrong_recipient":
 				if err == nil || uploads.Load() != 0 {
 					t.Fatal("invalid task/key was accepted")
+				}
+			case "changed_during_profile", "changed_before_upload", "expired_before_upload":
+				var replaced *sourceStoppedError
+				if !errors.As(err, &replaced) || !signInChanged(err) || uploads.Load() != 0 || stops.Load() != 1 {
+					t.Fatal("a replaced source was not stopped and told apart", err)
+				}
+			case "profile_failure":
+				// Claude not answering is not a lost sign-in: not at first, nor
+				// while the query waits to be tried again, whether that is news
+				// to Hive or not. What went wrong stays said meanwhile.
+				first := err
+				for cycle := range 3 {
+					var stopped *sourceStoppedError
+					problem := submissionProblemOf(err)
+					if !errors.As(err, &stopped) || problem == nil || problem.Code != submissionFailed || err.Error() != first.Error() || strings.Contains(problem.Message, "synthetic-") {
+						t.Fatalf("cycle %d: %v, %+v", cycle, err, problem)
+					}
+					err = source.synchronize(context.Background(), state, "lease", &output, false)
+				}
+				if uploads.Load() != 0 || stops.Load() != 1 || profiles != 1 {
+					t.Fatal("unverified source was not stopped", stops.Load(), profiles)
+				}
+			case "profile_forbidden":
+				// Claude turned the sign-in down, also while the query waits.
+				again := source.synchronize(context.Background(), state, "lease", &output, false)
+				if err != nil || again != nil || uploads.Load() != 0 || stops.Load() != 1 || profiles != 1 {
+					t.Fatal("a sign-in Claude turned down is not lost", err, again, stops.Load(), profiles)
 				}
 			default:
 				if err != nil || uploads.Load() != 0 || stops.Load() != 1 {

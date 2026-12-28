@@ -117,13 +117,15 @@ pub fn key_status(key: &Value) -> Option<&'static str> {
     if !key["problem"].is_null() {
         return Some("unreadable");
     }
+    let unsubmitted = !key["submission_problem"].is_null();
     let supply = &key["supply"];
     if supply.is_null() {
-        return None;
+        // Without Hive's word, what Bee last met is all there is to say.
+        return unsubmitted.then_some("unsubmitted");
     }
     let reasons: Vec<&str> = supply["reasons"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     let has = |reason: &str| reasons.contains(&reason);
-    Some(if has("banned") {
+    let status = if has("banned") {
         "banned"
     } else if has("api_key_invalid") {
         "invalid"
@@ -151,7 +153,14 @@ pub fn key_status(key: &Value) -> Option<&'static str> {
         "ready"
     } else {
         "blocked"
-    })
+    };
+    // Hive waits for a key, or a reading of it, that Bee could not hand over. A
+    // limit that ends by itself does not hide that Hive holds no key (offline).
+    let waits = matches!(status, "syncing" | "noquota" | "offline") || matches!(status, "throttled" | "exhausted") && has("offline");
+    if unsubmitted && waits {
+        return Some("unsubmitted");
+    }
+    Some(status)
 }
 
 /// Decides the tray icon and the one line its menu shows.
@@ -249,6 +258,26 @@ mod tests {
         assert_eq!(key_status(&key("openai_api", &["api_key_no_models"], false)), Some("nomodels"));
         assert_eq!(key_status(&json!({"kind": "openai_api"})), None, "Hive not asked");
         assert_eq!(key_status(&json!({"kind": "openai_api", "problem": {"code": "BEE-CONFIG-OPENAI-API-KEY"}})), Some("unreadable"));
+    }
+
+    #[test]
+    fn what_bee_could_not_submit_waits_without_the_person() {
+        let unsubmitted = |reasons: &[&str]| {
+            let mut key = key("kimi_coding", reasons, reasons.is_empty());
+            key["submission_problem"] = json!({"code": "submission_untrusted_tee", "message": "untrusted TEE release"});
+            key
+        };
+        assert_eq!(key_status(&unsubmitted(&["quota_unknown", "offline"])), Some("unsubmitted"));
+        assert_eq!(key_status(&unsubmitted(&["api_key_not_registered"])), Some("unsubmitted"));
+        assert_eq!(key_status(&unsubmitted(&["manually_paused"])), Some("paused"), "what Hive knows for itself stands");
+        assert_eq!(key_status(&unsubmitted(&["api_key_invalid"])), Some("invalid"));
+        assert_eq!(key_status(&unsubmitted(&[])), Some("ready"));
+        assert_eq!(key_status(&unsubmitted(&["rate_limited", "offline"])), Some("unsubmitted"));
+        assert_eq!(key_status(&unsubmitted(&["rate_limited"])), Some("throttled"), "Hive still holds the key");
+        let unanswered = json!({"kind": "kimi_coding", "submission_problem": {"code": "submission_unreachable", "message": ""}});
+        assert_eq!(key_status(&unanswered), Some("unsubmitted"), "Hive could not be asked");
+        let got = summarise_with_keys(ServiceState::Running, Some(&paired(1)), &platforms(&["unsubmitted"]), &[unsubmitted(&["offline"])], "zh");
+        assert_eq!(got, (TrayState::Good, "2 个暂时不能接单".into()));
     }
 
     #[test]

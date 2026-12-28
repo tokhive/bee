@@ -110,6 +110,7 @@ fn status_word(status: &str, language: &str) -> &'static str {
         "pending" => say(language, "等待开通", "Pending"),
         "suspended" => say(language, "已停用", "Suspended"),
         "blocked" => say(language, "无法接单", "Blocked"),
+        "unsubmitted" => say(language, "无法提交凭证", "Can't submit"),
         _ => say(language, "正在同步", "Syncing"),
     }
 }
@@ -277,6 +278,8 @@ mod tests {
         assert_eq!(syncing.rows[0].label, "Claude · Syncing");
         assert_eq!(syncing.rows[0].action, Some(Action::Pause));
         assert_eq!(model(&snapshot(desktop(&["claude"]), &[("claude", "exhausted")]), "zh").rows[0].action, Some(Action::Pause));
+        let unsubmitted = model(&snapshot(desktop(&["openai"]), &[("openai", "unsubmitted")]), "zh");
+        assert_eq!((unsubmitted.rows[0].label.as_str(), unsubmitted.rows[0].action), ("OpenAI · 无法提交凭证", Some(Action::Pause)));
         assert_eq!(model(&snapshot(desktop(&["claude"]), &[("claude", "suspended")]), "zh").rows[0].action, Some(Action::Open));
     }
 

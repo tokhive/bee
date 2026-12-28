@@ -27,7 +27,9 @@ type apiKey struct {
 	Project        string                     `json:"project,omitempty"`
 	Supply         *beewire.OfficialAPISupply `json:"supply,omitempty"`
 	Problem        *problem                   `json:"problem,omitempty"`
-	ListedModels   []string                   `json:"listed_models,omitempty"`
+	// SubmissionProblem is what kept Bee from handing Hive the key.
+	SubmissionProblem *problem `json:"submission_problem,omitempty"`
+	ListedModels      []string `json:"listed_models,omitempty"`
 	// Usage is what the vendor says a Zhipu, Kimi or DeepSeek key has left.
 	Usage *keyUsage `json:"usage,omitempty"`
 	// UnselectedModels is only in the answer to adding an OpenAI API key.
@@ -137,7 +139,9 @@ func usageOf(kind string, low bool) *keyUsage {
 }
 
 // read gives k what the mock's vendor and Hive say of key, the one it holds.
+// What kept Bee from submitting the key before it goes with that key.
 func (k *apiKey) read(key string) {
+	k.SubmissionProblem = nil
 	low := strings.HasPrefix(key, "low")
 	k.Usage = usageOf(k.Kind, low)
 	k.Supply = supplyOf(k.Kind, k.KeyFingerprint, k.Models)

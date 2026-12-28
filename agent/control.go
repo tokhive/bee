@@ -37,12 +37,18 @@ const (
 // runStatus is what the running Bee knows about itself that a control client
 // cannot ask Hive for, and the subscribers waiting to hear when it changes.
 type runStatus struct {
-	mu          sync.Mutex
-	connection  string
-	state       localState
-	binding     string
-	problem     *controlProblem
-	drain       *drainController
+	mu         sync.Mutex
+	connection string
+	state      localState
+	binding    string
+	problem    *controlProblem
+	drain      *drainController
+	// submissions is why each source's credential could not be handed to Hive,
+	// by source name, or by submissionKey for an official API key.
+	submissions map[string]submissionFailure
+	// submitting holds the account sources whose first synchronization on this
+	// connection has not finished.
+	submitting  map[string]bool
 	subscribers map[chan controlEvent]struct{}
 }
 
@@ -313,12 +319,17 @@ type controlSource struct {
 // controlPlatform is Hive's view of one platform on this device.
 type controlPlatform struct {
 	// Status is the one status to show, the same SupplyStatusOf gives
-	// `bee status` and Hive's device page. Sharing is the older, coarser
-	// conclusion, kept for apps that predate Status. Supply keeps every reason.
+	// `bee status` and Hive's device page, or "unsubmitted" when Hive only
+	// lacks a credential this Bee could not hand over (explainSubmission).
+	// Sharing is the older, coarser conclusion, kept for apps that predate
+	// Status. Supply keeps every reason.
 	Status       beewire.SupplyStatus   `json:"status"`
 	Sharing      sharingState           `json:"sharing"`
 	Supply       beewire.PlatformSupply `json:"supply"`
 	Capabilities beewire.Capabilities   `json:"capabilities"`
+	// SubmissionProblem is what kept Bee from handing Hive the account's
+	// credential, when Status is "unsubmitted".
+	SubmissionProblem *controlProblem `json:"submission_problem,omitempty"`
 }
 
 func (c *controlServer) handler() http.Handler {
@@ -337,6 +348,7 @@ func (c *controlServer) handler() http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
+		submission := c.status.watchSubmission(sourceName(platform), "")
 		var result controlPlatform
 		// The detailed reasons tell apart what the person and TokHive must fix.
 		if err := callState(ctx, c.client, state, "/api/bee/platforms/"+platform+"?reason_detail=1", "GET", nil, &result.Supply); err != nil {
@@ -349,6 +361,8 @@ func (c *controlServer) handler() http.Handler {
 		}
 		result.Status = beewire.SupplyStatusOf(result.Supply, result.Capabilities.Windows, time.Now())
 		result.Sharing = sharingOf(result.Supply)
+		problem, submitting := submission()
+		result.explainSubmission(platform, problem, submitting)
 		writeControlJSON(w, http.StatusOK, result)
 	})
 	mux.HandleFunc("PUT /v1/platforms/{platform}/supply", func(w http.ResponseWriter, r *http.Request) {

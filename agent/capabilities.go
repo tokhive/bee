@@ -550,7 +550,10 @@ func (cfg *egressConfig) synchronizeCapabilities(ctx context.Context, state loca
 	if err != nil || !current.sameAuthorization(credential) {
 		// Do not publish a query from a source that changed while the requests ran.
 		cfg.authorization = nil
-		return callState(ctx, httpClient(), state, "/api/bee/platforms/openai/account/source", "PUT", map[string]string{"lease": lease}, nil)
+		if err := callState(ctx, httpClient(), state, "/api/bee/platforms/openai/account/source", "PUT", map[string]string{"lease": lease}, nil); err != nil {
+			return sourceStopFailed(errSourceChanged, err)
+		}
+		return sourceStopped(errSourceChanged)
 	}
 	fingerprint := sha256.Sum256([]byte(credential.AccountID + "\x00" + credential.UserID))
 	revision := sha256.Sum256([]byte(credential.Secret.Token))

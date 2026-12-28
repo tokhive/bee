@@ -75,6 +75,7 @@ export const statusKinds: Record<StatusId, { severity: Severity; admin?: boolean
   pending: { severity: "warning", admin: true },
   suspended: { severity: "error", admin: true },
   blocked: { severity: "warning" },
+  unsubmitted: { severity: "warning" },
 };
 
 /** An account's one status, or null while a global issue hides it. */
@@ -214,7 +215,10 @@ export function keyKindOpen(keys: ApiKey[], kind: ApiKind): boolean {
 }
 
 /** A key's one status, from the reasons Hive gives for it. */
-export type KeyStatusId = "ready" | "syncing" | "paused" | "throttled" | "exhausted" | "offline" | "invalid" | "credit" | "nomodels" | "noplan" | "noquota" | "banned" | "blocked" | "unreadable";
+export type KeyStatusId = "ready" | "syncing" | "paused" | "throttled" | "exhausted" | "offline" | "invalid" | "credit" | "nomodels" | "noplan" | "noquota" | "banned" | "blocked" | "unreadable" | "unsubmitted";
+
+/** The statuses whose reason the window words itself; Bee explains why a key was not submitted. */
+export type ExplainedKeyStatus = Exclude<KeyStatusId, "unsubmitted">;
 
 export type KeyStatus = { id: KeyStatusId; severity: Severity; until?: string; reasons: string[] };
 
@@ -233,7 +237,17 @@ const keySeverity: Record<KeyStatusId, Severity> = {
   banned: "error",
   blocked: "warning",
   unreadable: "error",
+  unsubmitted: "warning",
 };
+
+/**
+ * Whether Hive says a key's quota ran out, whatever its status puts first. A
+ * Zhipu Coding Plan key held back is one whose window ran out; Hive says so of
+ * a Kimi one by itself.
+ */
+export function keyQuotaSpent(key: ApiKey, reasons: string[]): boolean {
+  return reasons.includes("quota_exhausted") || (key.kind === "zhipu_coding" && reasons.includes("rate_limited"));
+}
 
 /** A key's status, or null while a global issue hides it or Hive could not be asked. */
 export function keyStatus(key: ApiKey, snapshot: Snapshot | null): KeyStatus | null {
@@ -241,7 +255,8 @@ export function keyStatus(key: ApiKey, snapshot: Snapshot | null): KeyStatus | n
   // A key whose file Bee cannot read takes no work, whatever Hive last
   // said of it; the tray (key_status in state.rs) says the same.
   if (key.problem) return { id: "unreadable", severity: keySeverity.unreadable, reasons: [] };
-  if (!key.supply) return null;
+  // Without Hive's word, what Bee last met is all there is to say.
+  if (!key.supply) return key.submission_problem ? { id: "unsubmitted", severity: keySeverity.unsubmitted, reasons: [] } : null;
   const { reasons, key_fingerprint, ready, blocked_until } = key.supply;
   const has = (reason: string) => reasons.includes(reason);
   let id: KeyStatusId;
@@ -254,12 +269,16 @@ export function keyStatus(key: ApiKey, snapshot: Snapshot | null): KeyStatus | n
   else if (has("plan_not_configured")) id = "noplan";
   else if (has("quota_exhausted")) id = "exhausted";
   else if (has("quota_unknown")) id = "noquota";
-  // A Zhipu Coding Plan key held back is one whose window ran out; Hive says
-  // so of a Kimi one by itself.
-  else if (has("rate_limited")) id = key.kind === "zhipu_coding" ? "exhausted" : "throttled";
+  else if (has("rate_limited")) id = keyQuotaSpent(key, reasons) ? "exhausted" : "throttled";
   else if (has("offline")) id = "offline";
   else if (ready) id = "ready";
   else id = "blocked";
+  // Hive waits for a key, or a reading of it, that Bee could not hand over. A
+  // limit that ends by itself does not hide that Hive holds no key (offline);
+  // a key Hive calls ready is held, whatever a later attempt met.
+  const waits = id === "syncing" || id === "noquota" || id === "offline";
+  const limited = id === "throttled" || id === "exhausted";
+  if (key.submission_problem && (waits || (limited && has("offline")))) id = "unsubmitted";
   return { id, severity: keySeverity[id], until: blocked_until, reasons };
 }
 

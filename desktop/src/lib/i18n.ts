@@ -1,7 +1,7 @@
 // The window's words in Chinese and English. Reasons and errors come from
 // Bee's /v1/explanations; everything else is here.
 import type { ApiKind, Language, PlatformId, StatusId } from "./bee";
-import type { KeyStatusId, PlanKind } from "./model";
+import type { ExplainedKeyStatus, KeyStatusId, PlanKind } from "./model";
 
 /** What Google asked of an account's owner, as the app words it. */
 export type NoticeKind = "validation_required" | "terms_of_service" | "other";
@@ -236,6 +236,7 @@ const zh = {
     pending: "等待开通",
     suspended: "已停用",
     blocked: "无法接单",
+    unsubmitted: "无法提交凭证",
   } satisfies Record<StatusId, string>,
   card: {
     local: "本机登录",
@@ -535,6 +536,7 @@ const zh = {
   update: {
     check: "检查更新",
     checking: "正在检查…",
+    busy: "Bee 正在后台检查更新，请稍后再试。",
     upToDate: "已是最新版本。",
     unconfigured: "这个版本没有配置更新（开发版）。",
     available: (v: string) => `有新版本 Bee ${v}。`,
@@ -698,6 +700,7 @@ const zh = {
       banned: "已停用",
       blocked: "无法接单",
       unreadable: "读不到 Key 文件",
+      unsubmitted: "无法提交凭证",
     } satisfies Record<KeyStatusId, string>,
     reason: {
       ready: "这把 Key 可以接收 TokHive 的请求。",
@@ -714,7 +717,7 @@ const zh = {
       banned: "TokHive 停用了这把 Key 的共享。",
       blocked: "这个版本的 Bee 还不认识 TokHive 给的原因，请更新 Bee。",
       unreadable: "它暂时不接单。",
-    } satisfies Record<KeyStatusId, string>,
+    } satisfies Record<ExplainedKeyStatus, string>,
     fix: {
       invalid: "点“更换 Key”换一把可用的。",
       unreadable: "点“更换 Key”贴回同一把 Key 即可恢复，或者移除它。",
@@ -998,6 +1001,7 @@ const en: Messages = {
     pending: "Pending",
     suspended: "Suspended",
     blocked: "Blocked",
+    unsubmitted: "Can't submit",
   },
   card: {
     local: "Signed in here",
@@ -1297,6 +1301,7 @@ const en: Messages = {
   update: {
     check: "Check for updates",
     checking: "Checking…",
+    busy: "Bee is already checking in the background. Try again in a moment.",
     upToDate: "Bee is up to date.",
     unconfigured: "This build has no updates configured (development build).",
     available: (v: string) => `Bee ${v} is available.`,
@@ -1460,6 +1465,7 @@ const en: Messages = {
       banned: "Suspended",
       blocked: "Cannot take work",
       unreadable: "Key file unreadable",
+      unsubmitted: "Can't submit",
     } satisfies Record<KeyStatusId, string>,
     reason: {
       ready: "This key takes requests from TokHive.",
@@ -1476,7 +1482,7 @@ const en: Messages = {
       banned: "TokHive suspended sharing for this key.",
       blocked: "This version of Bee does not know the reason TokHive gave. Update Bee.",
       unreadable: "It takes no work for now.",
-    } satisfies Record<KeyStatusId, string>,
+    } satisfies Record<ExplainedKeyStatus, string>,
     fix: {
       invalid: "Use “Replace key” to put in one that works.",
       unreadable: "Use “Replace key” and paste the same key to restore it, or remove it.",

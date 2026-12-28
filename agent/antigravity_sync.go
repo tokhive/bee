@@ -147,6 +147,9 @@ func (source *antigravitySource) synchronize(ctx context.Context, state localSta
 	source.pacer.unsettled()
 	if !known {
 		if readErr := callState(ctx, httpClient(), state, path, "GET", nil, &observed); readErr != nil {
+			if err != nil {
+				return &unreadSourceError{readErr}
+			}
 			return readErr
 		}
 	}
@@ -155,11 +158,11 @@ func (source *antigravitySource) synchronize(ctx context.Context, state localSta
 	}
 	stop := func(reason error) error {
 		if err := callState(ctx, httpClient(), state, path+"/source", "PUT", map[string]string{"lease": lease}, nil); err != nil {
-			return err
+			return sourceStopFailed(reason, err)
 		}
 		source.suspended.reason, source.suspended.lease, source.suspended.at = reason.Error(), lease, time.Now()
 		source.message(out, "source_unavailable", "new Google jobs paused; waiting for the Antigravity sign-in: "+reason.Error())
-		return nil
+		return sourceStopped(reason)
 	}
 	if err != nil {
 		return stop(err)
@@ -289,7 +292,7 @@ func (source *antigravitySource) synchronize(ctx context.Context, state localSta
 			if errors.As(err, &failure) && failure.Code == "capability_metadata_required" {
 				source.metadataReportedAt = time.Time{}
 			}
-			return err
+			return &submittedError{err}
 		}
 		slog.Debug("google capability report accepted", "module", "capabilities", "status", snapshot.Status, "models", len(snapshot.Models))
 		source.lastCapabilitySync = wallNow()

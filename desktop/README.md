@@ -202,7 +202,7 @@ account shows the status `bee status` and docs.tokhive.ai/provider/account-statu
 give it; besides the ones above, `busy`, `throttled`, `unsupported`, `pending`,
 `replacing`, `blocked` (a reason this Bee does not know), `unverified` and
 `appeal` (Google asks to verify the account, or has suspended it) show the
-rest. PR review
+rest. `unsubmitted` has credentials Bee read but could not hand to TokHive. PR review
 is off with Claude Code ready in every scenario; `review` turns it on with a
 review in progress, `reviewblocked` with Claude Code refused by a setting and
 `reviewpaused` held back by Claude's usage limit (`opfail` also makes the

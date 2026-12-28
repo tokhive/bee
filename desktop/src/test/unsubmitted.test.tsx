@@ -119,27 +119,64 @@ describe("a credential Bee could not submit", () => {
     expect(within(row).queryByText(/41%/)).not.toBeInTheDocument();
   });
 
-  it("does not let a listing that answers late bring the failure back", async () => {
-    const shell = await show(untrusted, [kimi]);
-    const row = await screen.findByRole("article", { name: "Kimi Code ·k1Mi" });
+  describe("listings of the keys that run together", () => {
     const ready: ApiKey = { ...kimi, supply: { ...kimi.supply!, ready: true, reasons: [] }, submission_problem: undefined };
-    let answerLate: (answer: unknown) => void = () => {};
-    const answers: unknown[] = [
-      new Promise((resolve) => (answerLate = resolve)), // waits for the vendor
-      { keys: [{ ...ready, usage: undefined }] },
-    ];
-    let asked = 0;
-    shell.answer((method, path) => (method === "GET" && path === "/v1/api-keys" ? answers[Math.min(asked++, 1)] : undefined));
-    const next = snapshot({ overview: overview({ accounts: [codex] }), platforms: { openai: platform("ready") } });
-    act(() => shell.push(next));
-    await waitFor(() => expect(asked).toBe(1));
-    act(() => shell.push({ ...next }));
-    expect(await within(row).findByText("可接单")).toBeInTheDocument();
-    expect(within(row).queryByText(/41%/)).not.toBeInTheDocument();
-    await act(async () => answerLate({ keys: [kimi] }));
-    // Only the quota it waited for is taken from it, without asking again.
-    expect(await within(row).findByText(/41%/)).toBeInTheDocument();
-    expect(within(row).getByText("可接单")).toBeInTheDocument();
-    expect(asked).toBe(2);
+    const older: ApiKey = { ...ready, usage: { ...ready.usage!, windows: [{ ...ready.usage!.windows![0], used_percent: 23 }] } };
+    const unread: ApiKey = { ...ready, usage: undefined };
+
+    /** Two listings asked one after the other, each answered by hand, and what Bee says from then on. */
+    async function together(settled: ApiKey) {
+      const shell = await show(untrusted, [kimi]);
+      const row = await screen.findByRole("article", { name: "Kimi Code ·k1Mi" });
+      const answer: ((key: ApiKey) => Promise<void>)[] = [];
+      const waiting = [0, 1].map((at) => new Promise((resolve) => (answer[at] = (key) => act(async () => resolve({ keys: [key] })))));
+      let asked = 0;
+      shell.answer((method, path) => (method === "GET" && path === "/v1/api-keys" ? (waiting[asked++] ?? { keys: [settled] }) : undefined));
+      const next = snapshot({ overview: overview({ accounts: [codex] }), platforms: { openai: platform("ready") } });
+      act(() => shell.push(next));
+      await waitFor(() => expect(asked).toBe(1));
+      act(() => shell.push({ ...next }));
+      await waitFor(() => expect(asked).toBe(2));
+      return { row, first: answer[0], second: answer[1], asked: () => asked };
+    }
+
+    it("do not let the one that answers late bring the failure back", async () => {
+      const { row, first, second, asked } = await together(ready);
+      await second(unread);
+      expect(within(row).getByText("可接单")).toBeInTheDocument();
+      expect(within(row).queryByText(/41%/)).not.toBeInTheDocument();
+      // It waited for the quota the shown list lacks.
+      await first(kimi);
+      expect(await within(row).findByText(/41%/)).toBeInTheDocument();
+      expect(within(row).getByText("可接单")).toBeInTheDocument();
+      expect(asked()).toBe(3);
+    });
+
+    it("drop a quota the late one found withdrawn", async () => {
+      const { row, first, second, asked } = await together(unread);
+      await second(ready);
+      expect(within(row).getByText(/41%/)).toBeInTheDocument();
+      await first(unread);
+      await waitFor(() => expect(within(row).queryByText(/41%/)).not.toBeInTheDocument());
+      expect(asked()).toBe(3);
+    });
+
+    it("do not leave an older quota over a fresh one", async () => {
+      const { row, first, second, asked } = await together(ready);
+      await first(ready);
+      await second(older);
+      expect(await within(row).findByText(/41%/)).toBeInTheDocument();
+      expect(within(row).queryByText(/23%/)).not.toBeInTheDocument();
+      expect(asked()).toBe(3);
+    });
+
+    it("are not followed by another when they agree", async () => {
+      const { row, first, second, asked } = await together(older);
+      await second(ready);
+      await first(kimi);
+      expect(within(row).getByText(/41%/)).toBeInTheDocument();
+      expect(within(row).getByText("可接单")).toBeInTheDocument();
+      expect(asked()).toBe(2);
+    });
   });
 });

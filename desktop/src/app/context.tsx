@@ -49,15 +49,8 @@ export function useApp(): AppValue {
   return value;
 }
 
-/** The shown keys with what a listing that came too late still says anew: the quota it waited for. */
-function withNewerUsage(shown: ApiKey[] | null, late: ApiKey[] | null): ApiKey[] | null {
-  if (!shown || !late) return shown;
-  return shown.map((key) => {
-    const usage = late.find((other) => other.id === key.id && other.key_fingerprint === key.key_fingerprint)?.usage;
-    const newer = usage && (!key.usage || Date.parse(usage.observed_at) > Date.parse(key.usage.observed_at));
-    return newer ? { ...key, usage } : key;
-  });
-}
+/** What each listed key has left, to tell whether two listings agree on it. */
+const usagesOf = (keys: ApiKey[]) => keys.map((key) => [`${key.id} ${key.key_fingerprint}`, JSON.stringify(key.usage ?? null)] as const);
 
 export function AppProvider({ shell, children }: { shell: Shell; children: React.ReactNode }) {
   const [snapshot, setSnapshot] = React.useState<Snapshot | null>(null);
@@ -123,27 +116,44 @@ export function AppProvider({ shell, children }: { shell: Shell; children: React
   const desktop = snapshot?.overview?.mode === "desktop";
   // A listing can wait seconds for a vendor's quota while a later one answers
   // at once, so each has a turn and none replaces the list of a later one.
+  // The order they were asked in does not say which quota is the newer, nor
+  // whether a missing one was withdrawn: when listings that ran together
+  // disagree on one, Bee is asked once more after the last of them.
   const keysAsked = React.useRef(0);
   const keysShown = React.useRef(0);
+  const listing = React.useRef({ running: 0, usages: new Map<string, string>(), disagree: false });
+  const [keysUnsettled, setKeysUnsettled] = React.useState(0);
   const reloadKeys = React.useCallback(async () => {
     const turn = ++keysAsked.current;
     const show = (keys: ApiKey[] | null) => {
-      if (turn < keysShown.current) return setApiKeys((shown) => withNewerUsage(shown, keys));
+      if (turn < keysShown.current) return;
       keysShown.current = turn;
       setApiKeys(keys);
     };
     if (!desktop) return show(null);
+    const together = listing.current;
+    together.running++;
     try {
       const answer = await shell.request<{ keys?: ApiKey[] } | undefined>("GET", "/v1/api-keys");
-      show(Array.isArray(answer?.keys) ? answer.keys : null);
+      const keys = Array.isArray(answer?.keys) ? answer.keys : null;
+      for (const [key, usage] of usagesOf(keys ?? [])) {
+        if ((together.usages.get(key) ?? usage) !== usage) together.disagree = true;
+        together.usages.set(key, usage);
+      }
+      show(keys);
     } catch (err) {
       // A Bee from before API keys in the app answers 404.
       if (toBeeError(err).status === 404) show(null);
+    } finally {
+      if (--together.running === 0) {
+        if (together.disagree) setKeysUnsettled((count) => count + 1);
+        listing.current = { running: 0, usages: new Map(), disagree: false };
+      }
     }
   }, [shell, desktop]);
   React.useEffect(() => {
     reloadKeys();
-  }, [reloadKeys, snapshot]);
+  }, [reloadKeys, snapshot, keysUnsettled]);
   React.useEffect(() => {
     if (!desktop) return;
     const timer = window.setInterval(reloadKeys, 15000);

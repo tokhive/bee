@@ -68,7 +68,7 @@ func submissionProblemOf(err error) *controlProblem {
 	case errors.As(err, &toHive) && (errors.As(toHive.cause, &request) || errors.Is(toHive.cause, context.DeadlineExceeded)):
 		code = submissionUnreachable
 	}
-	return &controlProblem{Code: code, Message: connectionMessage(err, "")}
+	return &controlProblem{Code: code, Message: safeText(err.Error())}
 }
 
 // signInChanged reports whether a synchronization gave up because the local

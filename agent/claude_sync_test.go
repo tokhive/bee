@@ -141,16 +141,17 @@ func TestClaudeRuntimeSynchronizesOnlyVerifiedCurrentAccessToken(t *testing.T) {
 			case "profile_failure":
 				// Claude not answering is not a lost sign-in: not at first, nor
 				// while the query waits to be tried again, whether that is news
-				// to Hive or not.
+				// to Hive or not. What went wrong stays said meanwhile.
+				first := err
 				for cycle := range 3 {
 					var stopped *sourceStoppedError
 					problem := submissionProblemOf(err)
-					if !errors.As(err, &stopped) || problem == nil || problem.Code != submissionFailed || strings.Contains(problem.Message, "synthetic-") {
+					if !errors.As(err, &stopped) || problem == nil || problem.Code != submissionFailed || err.Error() != first.Error() || strings.Contains(problem.Message, "synthetic-") {
 						t.Fatalf("cycle %d: %v, %+v", cycle, err, problem)
 					}
 					err = source.synchronize(context.Background(), state, "lease", &output, false)
 				}
-				if uploads.Load() != 0 || stops.Load() != 2 || profiles != 1 {
+				if uploads.Load() != 0 || stops.Load() != 1 || profiles != 1 {
 					t.Fatal("unverified source was not stopped", stops.Load(), profiles)
 				}
 			case "profile_forbidden":

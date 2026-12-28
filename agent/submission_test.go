@@ -34,7 +34,7 @@ func TestSubmissionProblemOf(t *testing.T) {
 		"elsewhere": {fmt.Errorf("Google token refresh: %w", unreachable), submissionFailed},
 		"other":     {errors.New("TEE inbox public key changed"), submissionFailed},
 		// Hive was told to stop, though the sign-in is good.
-		"usable sign-in": {sourceStopped(signInUsable(errRefreshRecovery)), submissionFailed},
+		"usable sign-in": {sourceStopped(signInUsable(errors.New("no lock"))), submissionFailed},
 		"lost sign-in":   {sourceStopped(errRefreshRecovery), ""},
 		// The sign-in itself could not be read: that is what to fix.
 		"after submitting": {&submittedError{&connectionRequestFailure{cause: &apiFailure{Status: 503}}}, ""},
@@ -49,6 +49,11 @@ func TestSubmissionProblemOf(t *testing.T) {
 		}
 		if problem == nil || problem.Code != c.want || problem.Message == "" {
 			t.Errorf("%s: %+v, want %s", name, problem, c.want)
+		}
+	}
+	for _, path := range []string{"/Users/someone/.codex/.bee-oauth.lock", "/home/someone/.codex/.bee-oauth.lock"} {
+		if message := submissionProblemOf(&os.PathError{Op: "open", Path: path, Err: os.ErrPermission}).Message; strings.Contains(message, "someone") || !strings.Contains(message, "permission denied") {
+			t.Errorf("a private path is shown, or not why it failed: %s", message)
 		}
 	}
 	if message := submissionProblemOf(fmt.Errorf("%w: attested image %q", errUntrustedTEE, "snp-app:7b6e")).Message; !strings.Contains(message, "snp-app:7b6e") {
@@ -378,6 +383,30 @@ func TestCodexLockFailureIsASubmissionProblem(t *testing.T) {
 	problem := submissionProblemOf(err)
 	if !errors.As(err, &stopped) || problem == nil || problem.Code != submissionFailed || !strings.Contains(problem.Message, "lock") {
 		t.Fatalf("%v, %+v", err, problem)
+	}
+}
+
+// A record Bee cannot keep is not a refresh gone wrong, so it does not send
+// anyone to sign in again.
+func TestMaintenanceRecordFailuresLeaveTheSignInUsable(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, []byte("not a record"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	credential, err := parseClaudeCredential(claudeSample(time.Now().Add(time.Hour)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	maintenance := &claudeMaintenance{directory: filepath.Join(file, "records"), readRaw: func(context.Context) ([]byte, error) { return claudeSample(credential.expiresAt), nil }}
+	_, invalid := readRefreshJournal(file)
+	for name, err := range map[string]error{
+		"directory": maintenance.remember(context.Background(), credential, credential.metadata(claudeIdentity{})),
+		"journal":   saveRefreshJournal(filepath.Join(file, "journal"), refreshJournal{State: "started"}),
+		"invalid":   invalid,
+	} {
+		if err == nil || signInLost(err) || signInChanged(err) || errors.Is(err, errRefreshRecovery) || strings.Contains(err.Error(), "sign in again") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 

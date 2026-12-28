@@ -38,14 +38,26 @@ func privateReplace(path string, raw []byte) error {
 	return nil
 }
 
+// saveMaintenanceRecord writes one of the files Bee keeps beside a sign-in to
+// maintain it. Failing to says nothing of the sign-in, nor of a refresh.
+func saveMaintenanceRecord(path string, raw []byte) error {
+	if err := writePrivateFile(path, raw, ".bee-save-*"); err != nil {
+		return signInUsable(fmt.Errorf("Bee could not save the record it maintains this sign-in with: %w", err))
+	}
+	return nil
+}
+
 func readRefreshJournal(path string) (refreshJournal, error) {
 	var journal refreshJournal
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		return journal, nil
 	}
 	raw, err := readCodexFile(path)
-	if err != nil || json.Unmarshal(raw, &journal) != nil || (journal.State != "started" && journal.State != "saved") {
-		return journal, errRefreshRecovery
+	if err != nil {
+		return journal, signInUsable(fmt.Errorf("Bee could not read the record it maintains this sign-in with: %w", err))
+	}
+	if json.Unmarshal(raw, &journal) != nil || (journal.State != "started" && journal.State != "saved") {
+		return journal, signInUsable(errors.New("the record Bee maintains this sign-in with is not valid"))
 	}
 	return journal, nil
 }
@@ -55,7 +67,7 @@ func saveRefreshJournal(path string, journal refreshJournal) error {
 	if err != nil {
 		return errRefreshRecovery
 	}
-	return privateReplace(path, raw)
+	return saveMaintenanceRecord(path, raw)
 }
 
 func (source codexSource) executeMaintenance(ctx context.Context, task beewire.MaintenanceTask) (codexCredential, error) {
@@ -100,7 +112,7 @@ func (source codexSource) executeMaintenance(ctx context.Context, task beewire.M
 	journalPath := filepath.Join(filepath.Dir(current.path), ".bee-maintenance.json")
 	journal, err := readRefreshJournal(journalPath)
 	if err != nil {
-		return empty, signInUsable(err)
+		return empty, err
 	}
 	digest := sha256.Sum256([]byte(current.refreshToken))
 	if journal.State == "started" && journal.Revision == meta.CredentialRevision && journal.RefreshDigest == hex.EncodeToString(digest[:]) {
@@ -120,7 +132,7 @@ func (source codexSource) executeMaintenance(ctx context.Context, task beewire.M
 	}
 	journal = refreshJournal{TaskID: task.ID, Revision: meta.CredentialRevision, RefreshDigest: hex.EncodeToString(digest[:]), State: "started"}
 	if err = saveRefreshJournal(journalPath, journal); err != nil {
-		return empty, signInUsable(err)
+		return empty, err
 	}
 	updated, err := refreshCodex(ctx, current, source.transport, localCodexVersion(ctx, source.Home))
 	if err != nil {
@@ -140,7 +152,7 @@ func (source codexSource) executeMaintenance(ctx context.Context, task beewire.M
 	}
 	journal.State, journal.ResultRevision = "saved", updated.metadata().CredentialRevision
 	if err = saveRefreshJournal(journalPath, journal); err != nil {
-		return empty, signInUsable(err)
+		return empty, err
 	}
 	latest, err = source.read(ctx)
 	if err != nil || latest.metadata().AccountFingerprint != task.AccountFingerprint {

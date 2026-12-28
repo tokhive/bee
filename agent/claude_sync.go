@@ -31,9 +31,12 @@ type claudeSource struct {
 	capabilityRevision    string
 	lastCapabilitySync    time.Time
 	lastCapabilityAttempt time.Time
-	// denied is the sign-in Claude turned down in the identity query retryAt
-	// holds back, if it did rather than not answer.
-	denied claudeCredential
+	// unverified is the sign-in the identity query retryAt holds back was last
+	// made with, and why it failed.
+	unverified struct {
+		credential claudeCredential
+		err        error
+	}
 	// announceReady is a capability recovery whose readiness line waits for
 	// Hive to accept the report.
 	announceReady bool
@@ -117,20 +120,21 @@ func (source *claudeSource) authorization(ctx context.Context) (claudeCredential
 	if source.verifiedAt.IsZero() || source.credential != credential || time.Since(source.verifiedAt) >= 5*time.Minute {
 		if time.Now().Before(source.retryAt) {
 			err := errors.New("official Claude identity query temporarily unavailable; waiting to retry")
-			if source.denied != credential {
+			if source.unverified.credential != credential {
 				err = signInUsable(err)
+			} else if !claudeProfileDenied(source.unverified.err) {
+				err = source.unverified.err
 			}
 			return claudeCredential{}, beewire.Authorization{}, err
 		}
 		source.verifiedAt = time.Time{}
 		identity, err := queryClaudeProfile(ctx, credential, source.transport)
 		if err != nil {
-			source.retryAt, source.denied = time.Now().Add(30*time.Second), claudeCredential{}
-			if claudeProfileDenied(err) {
-				source.denied = credential
-			} else {
+			if !claudeProfileDenied(err) {
 				err = signInUsable(err)
 			}
+			source.retryAt = time.Now().Add(30 * time.Second)
+			source.unverified.credential, source.unverified.err = credential, err
 			return claudeCredential{}, beewire.Authorization{}, err
 		}
 		current, err := source.read(ctx)

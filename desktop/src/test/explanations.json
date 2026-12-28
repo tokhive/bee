@@ -1419,7 +1419,7 @@
    }
   },
   {
-   "code": "submission_refused",
+   "code": "submission_hive_error",
    "category": "waiting",
    "title": {
     "en": "Can't submit",

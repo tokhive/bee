@@ -28,7 +28,7 @@ func TestSubmissionProblemOf(t *testing.T) {
 	}{
 		"none":          {nil, ""},
 		"untrusted TEE": {fmt.Errorf("%w: attested image %q", errUntrustedTEE, "snp-app:7b6e"), submissionUntrustedTEE},
-		"refused":       {&connectionRequestFailure{cause: &apiFailure{Status: 409, Code: "stale"}}, submissionRefused},
+		"Hive error":    {&connectionRequestFailure{cause: &apiFailure{Status: 409, Code: "stale"}}, submissionHiveError},
 		"unreachable":   {&connectionRequestFailure{cause: unreachable}, submissionUnreachable},
 		// Not reaching an official service says nothing of Hive.
 		"elsewhere": {fmt.Errorf("Google token refresh: %w", unreachable), submissionFailed},
@@ -390,7 +390,7 @@ func TestUnreadSignInIsNotASubmissionProblem(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := cfg.synchronize(context.Background(), state, "lease", io.Discard, true)
-	if problem := submissionProblemOf(err); problem == nil || problem.Code != submissionRefused {
+	if problem := submissionProblemOf(err); problem == nil || problem.Code != submissionHiveError {
 		t.Fatalf("with a sign-in: %v, %+v", err, problem)
 	}
 }
@@ -411,7 +411,7 @@ func TestAPIKeyListSaysWhyAKeyWasNotSubmitted(t *testing.T) {
 		t.Fatal("a refusing Hive took the key")
 	}
 	keys, err := r.apiKeys(context.Background())
-	if err != nil || len(keys) != 1 || keys[0].SubmissionProblem == nil || keys[0].SubmissionProblem.Code != submissionRefused {
+	if err != nil || len(keys) != 1 || keys[0].SubmissionProblem == nil || keys[0].SubmissionProblem.Code != submissionHiveError {
 		t.Fatalf("keys = %+v, %v", keys, err)
 	}
 	// Another kind's key in the same file has its own result.

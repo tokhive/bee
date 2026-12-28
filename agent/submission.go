@@ -19,8 +19,10 @@ import (
 const (
 	submissionUntrustedTEE = "submission_untrusted_tee"
 	submissionUnreachable  = "submission_unreachable"
-	submissionRefused      = "submission_refused"
-	submissionFailed       = "submission_failed"
+	// submissionHiveError is any error Hive answered with on the way, also to
+	// what Bee asks before it registers the credential: not a refusal of it.
+	submissionHiveError = "submission_hive_error"
+	submissionFailed    = "submission_failed"
 )
 
 // statusUnsubmitted is the status of an account or key whose credential Bee
@@ -62,7 +64,7 @@ func submissionProblemOf(err error) *controlProblem {
 	case errors.Is(err, errUntrustedTEE):
 		code = submissionUntrustedTEE
 	case errors.As(err, &refused):
-		code = submissionRefused
+		code = submissionHiveError
 	case errors.As(err, &toHive) && (errors.As(toHive.cause, &request) || errors.Is(toHive.cause, context.DeadlineExceeded)):
 		code = submissionUnreachable
 	}

@@ -31,7 +31,7 @@ func TestEveryCodeIsExplained(t *testing.T) {
 		"BEE-ANTIGRAVITY-STORE", "BEE-ANTIGRAVITY-TIER", "authorize_expired", "authorize_finished",
 		"BEE-OAUTH-LOGIN", "BEE-OAUTH-OTHER-ACCOUNT", "BEE-OAUTH-ACCOUNT", "BEE-OAUTH-UPSTREAM", "BEE-OAUTH-STORE",
 		// A credential Bee could not hand over.
-		submissionUntrustedTEE, submissionUnreachable, submissionRefused, submissionFailed)
+		submissionUntrustedTEE, submissionUnreachable, submissionHiveError, submissionFailed)
 	for _, code := range codes {
 		if _, ok := explanations[code]; !ok {
 			t.Errorf("%s has no explanation", code)

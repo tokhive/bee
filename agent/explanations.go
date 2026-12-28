@@ -404,7 +404,7 @@ func init() {
 	forKeys(submissionUnreachable,
 		say("Bee could not reach TokHive, so it could not confirm that the key was submitted.", "Bee 暂时连不上 TokHive，无法确认凭证是否已提交。"),
 		say("Bee retries by itself; you don't need to replace the key. If it stays like this, check this computer's network.", "Bee 会自动重试，不用更换 Key。如果一直这样，请检查这台电脑的网络。"))
-	explain(submissionRefused, categoryWaiting, "", title,
+	explain(submissionHiveError, categoryWaiting, "", title,
 		say("TokHive answered with an error while Bee was trying to submit the credential, so Bee could not confirm that it was submitted.", "Bee 准备提交凭证时，TokHive 返回了错误，所以还没有确认提交成功。"),
 		say("Bee retries by itself. If it stays like this, export a diagnostic report and contact TokHive support.", "Bee 会自动重试。如果一直这样，请导出诊断报告并联系 TokHive 客服。"))
 	explain(submissionFailed, categoryWaiting, "", title,

@@ -1426,8 +1426,8 @@
     "zh": "无法提交凭证"
    },
    "cause": {
-    "en": "TokHive did not accept the credential Bee submitted.",
-    "zh": "TokHive 暂时没有接受 Bee 提交的凭证。"
+    "en": "TokHive answered with an error while Bee was trying to submit the credential, so it has not been submitted.",
+    "zh": "Bee 准备提交凭证时，TokHive 返回了错误，所以还没有提交成功。"
    },
    "fix": {
     "en": "Bee retries by itself. If it stays like this, export a diagnostic report and contact TokHive support.",

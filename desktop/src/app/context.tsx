@@ -142,7 +142,10 @@ export function AppProvider({ shell, children }: { shell: Shell; children: React
       const entry = code ? catalog[code] : undefined;
       if (!entry) return { known: false, title: t.errors.generic, cause: t.errors.generic, fix: t.errors.tryAgain, both: t.errors.tryAgain, category: "error" };
       const cause = localize((source === "key" && entry.cause_key) || entry.cause, language);
-      const special = source === "import" ? entry.fix_import : source === "oauth" ? entry.fix_oauth : source === "key" ? entry.fix_key : undefined;
+      let special: Explanation["fix"] | undefined;
+      if (source === "import") special = entry.fix_import;
+      else if (source === "oauth") special = entry.fix_oauth;
+      else if (source === "key") special = entry.fix_key;
       const fix = localize(special ?? entry.fix, language);
       return {
         known: true,

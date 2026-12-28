@@ -251,7 +251,7 @@ func (r *desktopRunner) apiKeys(ctx context.Context) ([]apiKeyView, error) {
 	}
 	wait.Wait()
 	for i := range views {
-		views[i].SubmissionProblem, _ = r.status.submission(submissionKey(views[i].file))
+		views[i].SubmissionProblem, _ = r.status.submission(submissionKey(views[i].Kind, views[i].file), views[i].KeyFingerprint)
 	}
 	return views, nil
 }

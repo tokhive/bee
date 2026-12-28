@@ -22,6 +22,8 @@ export function Unsubmitted({ problem, source }: { problem?: Problem; source: Ac
     setChecking(false);
     if (found?.state === "up_to_date") toast(t.update.upToDate);
     else if (found?.state === "unconfigured") toast(t.update.unconfigured);
+    // The check that runs by itself holds the updater and reports nothing yet.
+    else if (found?.state === "idle") toast(t.update.busy);
     else if (!found || found.state === "failed") toast(t.update.checkFailed);
     else go({ name: "settings" });
   };

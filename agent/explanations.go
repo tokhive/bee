@@ -405,7 +405,7 @@ func init() {
 		say("Bee could not reach TokHive, so it has not submitted the key.", "Bee 暂时连不上 TokHive，所以没有提交凭证。"),
 		say("Bee retries by itself; you don't need to replace the key. If it stays like this, check this computer's network.", "Bee 会自动重试，不用更换 Key。如果一直这样，请检查这台电脑的网络。"))
 	explain(submissionRefused, categoryWaiting, "", title,
-		say("TokHive did not accept the credential Bee submitted.", "TokHive 暂时没有接受 Bee 提交的凭证。"),
+		say("TokHive answered with an error while Bee was trying to submit the credential, so it has not been submitted.", "Bee 准备提交凭证时，TokHive 返回了错误，所以还没有提交成功。"),
 		say("Bee retries by itself. If it stays like this, export a diagnostic report and contact TokHive support.", "Bee 会自动重试。如果一直这样，请导出诊断报告并联系 TokHive 客服。"))
 	explain(submissionFailed, categoryWaiting, "", title,
 		say("Something went wrong while Bee was submitting the credential.", "Bee 提交凭证时出错。"),

@@ -536,6 +536,7 @@ const zh = {
   update: {
     check: "检查更新",
     checking: "正在检查…",
+    busy: "Bee 正在后台检查更新，请稍后再试。",
     upToDate: "已是最新版本。",
     unconfigured: "这个版本没有配置更新（开发版）。",
     available: (v: string) => `有新版本 Bee ${v}。`,
@@ -1297,6 +1298,7 @@ const en: Messages = {
   update: {
     check: "Check for updates",
     checking: "Checking…",
+    busy: "Bee is already checking in the background. Try again in a moment.",
     upToDate: "Bee is up to date.",
     unconfigured: "This build has no updates configured (development build).",
     available: (v: string) => `Bee ${v} is available.`,

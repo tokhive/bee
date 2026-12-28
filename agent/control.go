@@ -45,7 +45,7 @@ type runStatus struct {
 	drain      *drainController
 	// submissions is why each source's credential could not be handed to Hive,
 	// by source name, or by submissionKey for an official API key.
-	submissions map[string]*controlProblem
+	submissions map[string]submissionFailure
 	// submitting holds the account sources whose first synchronization on this
 	// connection has not finished.
 	submitting  map[string]bool
@@ -359,7 +359,7 @@ func (c *controlServer) handler() http.Handler {
 		}
 		result.Status = beewire.SupplyStatusOf(result.Supply, result.Capabilities.Windows, time.Now())
 		result.Sharing = sharingOf(result.Supply)
-		problem, submitting := c.status.submission(sourceName(platform))
+		problem, submitting := c.status.submission(sourceName(platform), "")
 		result.explainSubmission(platform, problem, submitting)
 		writeControlJSON(w, http.StatusOK, result)
 	})

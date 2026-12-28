@@ -92,7 +92,7 @@ func TestControlTellsAnUnsubmittedCredentialFromALostSignIn(t *testing.T) {
 		}})
 	_, wait := set.begin(ctx, state, "lease", io.Discard)
 	defer func() { cancel(); wait() }()
-	waitUntil(t, "the failure is recorded", func() bool { problem, _ := status.submission("openai"); return problem != nil })
+	waitUntil(t, "the failure is recorded", func() bool { problem, _ := status.submission("openai", ""); return problem != nil })
 	select {
 	case event := <-events:
 		if event.Name != "supply" {
@@ -115,8 +115,20 @@ func TestControlTellsAnUnsubmittedCredentialFromALostSignIn(t *testing.T) {
 		}
 	}
 
+	// Behind the missing credential, what submitting it would not clear shows;
+	// what follows from it, or clears by itself, does not.
+	for want, reasons := range map[string][]string{
+		"paused":          {"manually_paused", "codex_source_unavailable", "authorization_unavailable"},
+		"pending":         {"codex_source_unavailable", "plan_not_configured"},
+		statusUnsubmitted: {"codex_source_unavailable", "authorization_unavailable", "capabilities_unknown", "quota_exhausted"},
+	} {
+		if got := read(reasons...); got.Status.ID != want {
+			t.Errorf("%v: status %s, want %s", reasons, got.Status.ID, want)
+		}
+	}
+
 	trusted.Store(true)
-	waitUntil(t, "the failure clears", func() bool { problem, _ := status.submission("openai"); return problem == nil })
+	waitUntil(t, "the failure clears", func() bool { problem, _ := status.submission("openai", ""); return problem == nil })
 	if got := read("codex_source_unavailable"); got.Status.ID != "expired" || got.SubmissionProblem != nil {
 		t.Fatalf("a lost sign-in = %+v", got.Status)
 	}
@@ -146,7 +158,7 @@ func TestSubmissionAcrossConnections(t *testing.T) {
 	shown := func() string {
 		supply := beewire.PlatformSupply{Platform: "openai", Reasons: []string{"codex_source_unavailable"}}
 		platform := controlPlatform{Supply: supply, Status: beewire.SupplyStatusOf(supply, nil, time.Now())}
-		problem, submitting := status.submission("openai")
+		problem, submitting := status.submission("openai", "")
 		platform.explainSubmission("openai", problem, submitting)
 		return platform.Status.ID
 	}
@@ -174,7 +186,7 @@ func TestSubmissionAcrossConnections(t *testing.T) {
 		t.Fatalf("while submitting on the next connection: %s", got)
 	}
 	set.remove("openai")
-	if problem, submitting := status.submission("openai"); problem != nil || submitting {
+	if problem, submitting := status.submission("openai", ""); problem != nil || submitting {
 		t.Fatalf("a removed source left %+v, %t", problem, submitting)
 	}
 	cancel()
@@ -221,6 +233,18 @@ func TestAPIKeyListSaysWhyAKeyWasNotSubmitted(t *testing.T) {
 	keys, err := r.apiKeys(context.Background())
 	if err != nil || len(keys) != 1 || keys[0].SubmissionProblem == nil || keys[0].SubmissionProblem.Code != submissionRefused {
 		t.Fatalf("keys = %+v, %v", keys, err)
+	}
+	// Another kind's key in the same file has its own result.
+	r.status.setSubmission(submissionKey("zhipu_coding", source.KeyFile), added.KeyFingerprint, nil, controlEvent{Name: "api_keys"})
+	if keys, _ := r.apiKeys(context.Background()); keys[0].SubmissionProblem == nil {
+		t.Fatal("another kind's success cleared the failure")
+	}
+	// A replaced key has not been tried yet, though its file is the same.
+	if _, err := r.replaceAPIKey(context.Background(), added.ID, "good-new-CCCC"); err != nil {
+		t.Fatal(err)
+	}
+	if keys, _ := r.apiKeys(context.Background()); keys[0].SubmissionProblem != nil {
+		t.Fatalf("the new key shows the old key's failure: %+v", keys[0].SubmissionProblem)
 	}
 	// Without its file the key is unreadable, which the list says by itself.
 	if err := os.Remove(source.KeyFile); err != nil {

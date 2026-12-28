@@ -59,6 +59,11 @@ describe("a credential Bee could not submit", () => {
     vi.mocked(shell.checkUpdate).mockRejectedValueOnce(new Error("offline"));
     await userEvent.click(within(row).getByRole("button", { name: "检查更新" }));
     expect(await screen.findByText("检查更新失败，请检查网络后重试。")).toBeInTheDocument();
+    // The app's own check is running: Settings would have nothing to show.
+    vi.mocked(shell.checkUpdate).mockResolvedValueOnce({ state: "idle" });
+    await userEvent.click(within(row).getByRole("button", { name: "检查更新" }));
+    expect(await screen.findByText("Bee 正在后台检查更新，请稍后再试。")).toBeInTheDocument();
+    expect(row).toBeInTheDocument();
     // A new version is installed from Settings.
     vi.mocked(shell.checkUpdate).mockResolvedValueOnce({ state: "available", version: "1.1.0", notes: null });
     await userEvent.click(within(row).getByRole("button", { name: "检查更新" }));

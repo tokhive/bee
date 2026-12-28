@@ -59,6 +59,13 @@ func submissionProblemOf(err error) *controlProblem {
 	return &controlProblem{Code: code, Message: connectionMessage(err, "")}
 }
 
+// submissionFailure is a problem that kept a credential from Hive, and the
+// fingerprint of the API key it was met with.
+type submissionFailure struct {
+	problem *controlProblem
+	print   string
+}
+
 // beginSubmission marks source as not having finished a synchronization on
 // this connection, until setSubmission says how it went.
 func (s *runStatus) beginSubmission(source string) {
@@ -75,50 +82,69 @@ func (s *runStatus) beginSubmission(source string) {
 
 // setSubmission records why source's credential could not be handed to Hive,
 // nil once it was, and tells the desktop app with event when that changes.
-func (s *runStatus) setSubmission(source string, problem *controlProblem, event controlEvent) {
+//
+// print is the fingerprint of the API key the attempt read, empty for an
+// account: a file whose key is replaced must not pass the old key's problem on
+// to the new one.
+func (s *runStatus) setSubmission(source, print string, problem *controlProblem, event controlEvent) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	before, first := s.submissions[source], s.submitting[source]
+	changed := (before.problem == nil) != (problem == nil) || problem != nil && (before.print != print || before.problem.Code != problem.Code)
 	delete(s.submitting, source)
 	if problem == nil {
 		delete(s.submissions, source)
 	} else {
 		if s.submissions == nil {
-			s.submissions = map[string]*controlProblem{}
+			s.submissions = map[string]submissionFailure{}
 		}
-		s.submissions[source] = problem
+		s.submissions[source] = submissionFailure{problem, print}
 	}
 	s.mu.Unlock()
-	if first || (before == nil) != (problem == nil) || before != nil && before.Code != problem.Code {
+	if first || changed {
 		s.publish(event)
 	}
 }
 
-// submission is what last kept source's credential from Hive, if anything,
-// and whether its first synchronization on this connection is still running.
-func (s *runStatus) submission(source string) (problem *controlProblem, submitting bool) {
+// submission is what last kept source's credential, for an API key the one
+// with fingerprint print, from Hive, if anything, and whether its first synchronization on this connection is still running.
+func (s *runStatus) submission(source, print string) (problem *controlProblem, submitting bool) {
 	if s == nil {
 		return nil, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.submissions[source], s.submitting[source]
+	if failure := s.submissions[source]; failure.print == print {
+		problem = failure.problem
+	}
+	return problem, s.submitting[source]
 }
 
-// submissionKey names an official API key among the submissions by its file,
-// since several keys share one source.
-func submissionKey(file string) string { return "key:" + file }
+// submissionKey names an official API key among the submissions by its kind
+// and file: several keys share one source, and two kinds may name one file.
+func submissionKey(kind, file string) string { return "key:" + kind + ":" + file }
 
 // explainSubmission replaces the status Hive's reasons lead to when all they
 // say is that Hive has no credential and this Bee knows why: problem kept it
 // from handing the credential over, or it is submitting it for the first time
-// since it connected. Anything else Hive says, such as a pause or a rejected
-// sign-in, stands.
+// since it connected. Anything else Hive says that submitting would not clear,
+// such as a pause or a rejected sign-in, stands, also beside a missing
+// credential, which SupplyStatusOf puts before a pause.
 func (p *controlPlatform) explainSubmission(platform string, problem *controlProblem, submitting bool) {
 	missing := []string{beewire.AccountReason(platform, "source_unavailable"), beewire.ReasonAccountNotRegistered, beewire.ReasonAuthorizationUnavailable}
-	if !slices.Contains(missing, p.Status.Reason) {
+	if !slices.Contains(missing, p.Status.Reason) || problem == nil && !submitting {
+		return
+	}
+	rest := p.Supply
+	rest.Reasons = slices.DeleteFunc(slices.Clone(rest.Reasons), func(reason string) bool { return slices.Contains(missing, reason) })
+	switch behind := beewire.SupplyStatusOf(rest, p.Capabilities.Windows, time.Now()); behind.ID {
+	case "ready", "syncing", "exhausted", "throttled", "busy", "blocked":
+		// Follows from the missing credential, clears by itself, or is not
+		// known to this Bee.
+	default:
+		p.Status = behind
 		return
 	}
 	if problem != nil {
@@ -126,7 +152,7 @@ func (p *controlPlatform) explainSubmission(platform string, problem *controlPro
 		p.Status = beewire.SupplyStatus{ID: statusUnsubmitted, Label: "Unsubmitted", Severity: beewire.SeverityWarning,
 			Summary: why.Cause.En, Steps: []string{why.Fix.En}, Reason: problem.Code}
 		p.SubmissionProblem = problem
-	} else if submitting {
+	} else {
 		p.Status = beewire.SupplyStatusOf(beewire.PlatformSupply{Platform: platform, Reasons: []string{beewire.ReasonAuthorizationUnavailable}}, nil, time.Now())
 	}
 }

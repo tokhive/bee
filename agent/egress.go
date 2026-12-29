@@ -25,7 +25,6 @@ import (
 	"github.com/tokhive/bee/beewire"
 	"github.com/tokhive/bee/logx"
 	"github.com/tokhive/bee/relay"
-	"github.com/tokhive/bee/workspace"
 	"github.com/tokhive/tee/tee"
 	"github.com/tokhive/tee/tunnel"
 )
@@ -50,11 +49,6 @@ type egressConfig struct {
 	VertexAPI          *officialAPISource `json:"vertex_api,omitempty"`
 	Reseller           *resellerSource    `json:"reseller,omitempty"`
 	Capabilities       *capabilitySource  `json:"capabilities,omitempty"`
-	Workspace          *workspaceSettings `json:"workspace,omitempty"`
-	workspaceOnce      sync.Once
-	workspaceMgr       *workspace.Manager
-	workspaceErr       error
-	workspaceLive      atomic.Pointer[workspace.Manager]
 	sessionMu          sync.Mutex
 	session            *relay.Session
 	sessionGen         uint64
@@ -658,124 +652,6 @@ func (c *countingConn) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// workspaceSettings is the Provider's consent to host buyer sandboxes: the
-// Manager's own Config, so a key cannot mean one thing to the Bee's startup
-// check and another to the manager that runs the sessions. It is absent by
-// default: a Bee that never asks to host one is never sent one, and its
-// connection does not advertise the capability.
-type workspaceSettings = workspace.Config
-
-// Open metadata bounds. An egress open is a host name and a few bytes; a
-// workspace spec carries the buyer's command — Hive allows 768 bytes of JSON
-// for it — plus the tier and harness settings, so it needs more room.
-const (
-	egressOpenLimit    = 1024
-	workspaceOpenLimit = 4 << 10
-)
-
-// workspaces builds the sandbox manager on first use. The root is kept out of
-// the egress schema so an older Bee that only reads that file still loads.
-func (cfg *egressConfig) workspaces() (*workspace.Manager, error) {
-	cfg.workspaceOnce.Do(func() {
-		if cfg.Workspace == nil {
-			cfg.workspaceErr = errors.New("workspace hosting is not configured")
-			return
-		}
-		root := os.Getenv("BEE_WORKSPACE_ROOT")
-		if root == "" {
-			directory, err := os.UserConfigDir()
-			if err != nil {
-				cfg.workspaceErr = err
-				return
-			}
-			root = filepath.Join(directory, "tokhive", "workspaces")
-		}
-		cfg.workspaceMgr, cfg.workspaceErr = workspace.New(*cfg.Workspace, root)
-		if cfg.workspaceErr == nil {
-			cfg.workspaceMgr.SetExitNotifier(cfg.reportWorkspaceExit)
-			cfg.workspaceMgr.SetInferenceDialer(cfg.dialWorkspaceInference)
-			cfg.workspaceLive.Store(cfg.workspaceMgr)
-		}
-	})
-	return cfg.workspaceMgr, cfg.workspaceErr
-}
-
-// workspaceLimits is what Hive may schedule against. An unset ceiling means the
-// Manager's default of one sandbox.
-func (cfg *egressConfig) workspaceLimits() beewire.WorkspaceLimits {
-	limits := beewire.WorkspaceLimits{MaxSessions: 1}
-	if cfg != nil && cfg.Workspace != nil {
-		if cfg.Workspace.MaxSessions > 0 {
-			limits.MaxSessions = cfg.Workspace.MaxSessions
-		}
-		limits.Harnesses = append([]string(nil), cfg.Workspace.Harnesses...)
-		limits.Inference = cfg.Workspace.InferenceBridge != ""
-	}
-	return limits
-}
-
-// dialWorkspaceInference opens the stream a harness sandbox's model requests
-// travel on. Hive authenticates the Provider from the tunnel and the workspace
-// from the stream's open metadata, so the sandbox never holds a buyer key.
-func (cfg *egressConfig) dialWorkspaceInference(id string) (io.ReadWriteCloser, error) {
-	cfg.sessionMu.Lock()
-	session := cfg.session
-	cfg.sessionMu.Unlock()
-	if session == nil || session.Context.Err() != nil {
-		return nil, errors.New("workspace inference: the tunnel to Hive is offline")
-	}
-	return session.Mux.Dial(beewire.WorkspaceInferenceMetadata(id))
-}
-
-// reportLost sends the sandboxes the previous tunnel could not be told about.
-func (cfg *egressConfig) reportLost() {
-	mgr := cfg.workspaceLive.Load()
-	if mgr == nil {
-		return
-	}
-	for _, id := range mgr.TakeLost() {
-		cfg.sendWorkspaceEvent(beewire.WorkspaceEvent{ID: id, State: beewire.WorkspaceLost})
-	}
-}
-
-// closeWorkspaces destroys every sandbox when the Bee itself is going away.
-func (cfg *egressConfig) closeWorkspaces() {
-	if mgr := cfg.workspaceLive.Load(); mgr != nil {
-		mgr.Close()
-	}
-}
-
-// reportWorkspaceExit tells Hive that a sandbox ended while nobody was
-// attached. It runs in its own goroutine and skips reporting when the tunnel
-// is gone; the status query on the next connection covers that case.
-func (cfg *egressConfig) reportWorkspaceExit(id string, code int) {
-	cfg.sendWorkspaceEvent(beewire.WorkspaceEvent{ID: id, State: beewire.WorkspaceExited, Code: code})
-}
-
-// sendWorkspaceEvent opens a Bee-initiated stream carrying one notification.
-// The stream carries no payload: the metadata is the message, and Hive closes
-// it after reading.
-func (cfg *egressConfig) sendWorkspaceEvent(event beewire.WorkspaceEvent) {
-	cfg.sessionMu.Lock()
-	session := cfg.session
-	cfg.sessionMu.Unlock()
-	if session == nil || session.Context.Err() != nil {
-		return
-	}
-	metadata, err := json.Marshal(struct {
-		WorkspaceEvent beewire.WorkspaceEvent `json:"workspace_event"`
-	}{WorkspaceEvent: event})
-	if err != nil {
-		return
-	}
-	stream, err := session.Mux.Dial(metadata)
-	if err != nil {
-		egressDebug("workspace event %s for %s not reported: %v", event.State, event.ID, err)
-		return
-	}
-	_ = stream.Close()
-}
-
 func (cfg *egressConfig) start(ctx context.Context, conn *websocket.Conn, out io.Writer) *relay.Session {
 	if cfg.failures == nil {
 		cfg.failures = newEgressFailures()
@@ -788,11 +664,7 @@ func (cfg *egressConfig) start(ctx context.Context, conn *websocket.Conn, out io
 	cfg.session = session
 	cfg.sessionGen++
 	generation := cfg.sessionGen
-	if mgr := cfg.workspaceLive.Load(); mgr != nil {
-		mgr.Connected()
-	}
 	cfg.sessionMu.Unlock()
-	go cfg.reportLost()
 	go func() {
 		<-session.Context.Done()
 		cfg.sessionMu.Lock()
@@ -801,46 +673,31 @@ func (cfg *egressConfig) start(ctx context.Context, conn *websocket.Conn, out io
 			return
 		}
 		cfg.session = nil
-		if mgr := cfg.workspaceLive.Load(); mgr != nil {
-			mgr.Disconnected(workspace.DisconnectGrace)
-		}
 		cfg.sessionMu.Unlock()
 	}()
 	return session
 }
 
-// serveStream bridges one stream Hive opened to its upstream target. A
-// workspace stream carries the buyer's command and harness settings, so it is
-// allowed more open metadata than an egress stream's 1 KiB.
+// egressOpenLimit bounds the open metadata of an egress stream. A control
+// stream is small too; anything larger is not one this Bee sent.
+const egressOpenLimit = 1024
+
+// serveStream bridges one stream Hive opened to its upstream target. The
+// Bee hosts no sandboxes: it carries only TEE-mediated egress and sends its
+// own control streams.
 func (cfg *egressConfig) serveStream(out io.Writer) func(context.Context, *tunnel.Stream, []byte) {
 	return func(live context.Context, stream *tunnel.Stream, metadata []byte) {
 		var open struct {
 			Host string `json:"host"`
 			beewire.Control
-			Workspace *beewire.WorkspaceSpec `json:"workspace,omitempty"`
 		}
-		if len(metadata) > workspaceOpenLimit || json.Unmarshal(metadata, &open) != nil {
+		if len(metadata) > egressOpenLimit || json.Unmarshal(metadata, &open) != nil {
 			egressDebug("stream rejected: unreadable open metadata (%d bytes)", len(metadata))
-			cfg.failures.report(out, failf("BEE-EGRESS-METADATA", "%d bytes", len(metadata)), "")
-			return
-		}
-		if open.Workspace == nil && len(metadata) > egressOpenLimit {
-			egressDebug("stream rejected: metadata past the egress bound (%d bytes)", len(metadata))
 			cfg.failures.report(out, failf("BEE-EGRESS-METADATA", "%d bytes", len(metadata)), "")
 			return
 		}
 		if open.Control.Control != "" {
 			cfg.control(open.Control)
-			return
-		}
-		if open.Workspace != nil {
-			manager, err := cfg.workspaces()
-			if err != nil {
-				egressDebug("workspace stream rejected: %v", err)
-				cfg.failures.report(out, failf("BEE-WORKSPACE-CONFIG", "%v", err), "")
-				return
-			}
-			manager.Serve(live, stream, *open.Workspace)
 			return
 		}
 		egressDebug("stream opened for %q", open.Host)

@@ -44,7 +44,7 @@ started=$(date +%s)
 "$second" //S //UPDATE || fail "the second installer failed with $?"
 echo "took $(($(date +%s) - started))s"
 "$app/bee.exe" version
-"$app/bee.exe" version | grep -qF "v$version" || fail "bee.exe was not replaced"
+"$app/bee.exe" version | grep -qF "bee $version " || fail "bee.exe was not replaced"
 start_app
 
 echo "== uninstall the running app"

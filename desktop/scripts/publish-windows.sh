@@ -44,9 +44,18 @@ digest() {
   echo "sha256:$(shasum -a 256 "$1" | cut -d ' ' -f 1)"
 }
 
-# The names and SHA-256 digests of a release's files, one per line.
+# A release's files, one per line: name, state and SHA-256 digest. The state is
+# "uploaded" unless the upload broke off.
 assets() {
-  gh release view "$1" --repo "$repo" --json assets --jq '.assets[] | .name + " " + (.digest // "")'
+  gh api "repos/$repo/releases/tags/$1" --jq '.assets[] | "\(.name) \(.state) \(.digest // "")"'
+}
+
+# The digest of the uploaded file $2 of the release $1, whose digest GitHub gave
+# as $3. It may give none, for old files; then the file itself is read.
+published_digest() {
+  if [ -n "$3" ]; then echo "$3"; return; fi
+  gh release download "$1" --repo "$repo" --pattern "$2" --output out/published-file --clobber || return 1
+  digest out/published-file
 }
 
 upload() {
@@ -60,8 +69,9 @@ upload() {
       [ -f "$file" ] || { echo "missing $file; build it with scripts/package-windows.sh and the updater key" >&2; exit 1; }
     done
   done
-  # Only a check here: it refuses signatures made for another version.
-  node scripts/updater-manifest.mjs --version "$version" --base-url "https://github.com/$repo/releases/download/$tag" out/windows-x64/windows-x86_64.json out/windows-arm64/windows-aarch64.json >/dev/null
+  # Installed apps would refuse files signed with another key, and published ones
+  # are not replaced.
+  node scripts/verify-update.mjs --version "$version" "out/windows-x64/Bee_${version}_x64-setup.exe" "out/windows-arm64/Bee_${version}_arm64-setup.exe"
 
   published=$(assets "$tag")
   present=0
@@ -71,16 +81,16 @@ upload() {
     installer=out/windows-$arch/Bee_${version}_$arch-setup.exe
     for file in "$installer" "$installer.sig"; do
       name=$(basename "$file")
-      if echo "$published" | grep -qxF "$name $(digest "$file")"; then
-        echo "$name is already in $tag"
+      state=$(echo "$published" | awk -v name="$name" '$1 == name { print $2 }')
+      if [ "$state" = uploaded ]; then
         present=$((present + 1))
-        continue
+        there=$(published_digest "$tag" "$name" "$(echo "$published" | awk -v name="$name" '$1 == name { print $3 }')") || { echo "cannot read $name in $tag" >&2; exit 1; }
+        if [ "$there" = "$(digest "$file")" ]; then
+          echo "$name is already in $tag"
+          continue
+        fi
       fi
-      if echo "$published" | grep -qF "$name "; then
-        different="$different $name"
-        # One without a digest is an upload that broke off.
-        if echo "$published" | grep -qF "$name sha256:"; then present=$((present + 1)); fi
-      fi
+      [ -z "$state" ] || different="$different $name"
       set -- "$@" "$file"
     done
   done
@@ -161,6 +171,12 @@ offer() {
   fi
 
   current=$(asset_id latest-windows.json)
+  previous=$(asset_id latest-windows.previous.json)
+  if [ -z "$current" ] && [ -n "$previous" ]; then
+    echo "an earlier run broke off; putting the manifest before it back first"
+    rename_asset "$previous" latest-windows.json
+    current=$previous previous=
+  fi
   if [ -n "$current" ]; then
     gh release download "$manifest_tag" --repo "$repo" --pattern latest-windows.json --output out/offered-windows.json --clobber
     # Never backwards, even if the newest release was withdrawn.
@@ -192,18 +208,24 @@ offer() {
 
   # Uploaded under another name and renamed into place: replacing a file by
   # uploading deletes it first, and an upload that then failed would leave
-  # installed apps without a manifest. The one before stays as a copy.
+  # installed apps without a manifest. The one before stays as a copy, which the
+  # app reads when it finds no latest-windows.json (tauri.windows.conf.json).
   gh release upload "$manifest_tag" --repo "$repo" --clobber out/latest-windows.next.json
-  assets "$manifest_tag" | grep -qxF "latest-windows.next.json $(digest out/latest-windows.next.json)" || { echo "the uploaded manifest is not the one written here" >&2; exit 1; }
+  there=$(assets "$manifest_tag" | awk '$1 == "latest-windows.next.json" && $2 == "uploaded" { print $3 }')
+  [ "$(published_digest "$manifest_tag" latest-windows.next.json "$there")" = "$(digest out/latest-windows.next.json)" ] || { echo "the uploaded manifest is not the one written here" >&2; exit 1; }
   next=$(asset_id latest-windows.next.json)
   if [ -n "$current" ]; then
-    if [ -n "$(asset_id latest-windows.previous.json)" ]; then
+    if [ -n "$previous" ]; then
       gh release delete-asset "$manifest_tag" latest-windows.previous.json --repo "$repo" --yes
     fi
-    rename_asset "$current" latest-windows.previous.json
+    rename_asset "$current" latest-windows.previous.json || true
   fi
-  if ! rename_asset "$next" latest-windows.json; then
-    [ -z "$current" ] || rename_asset "$current" latest-windows.json
+  rename_asset "$next" latest-windows.json || true
+  # What counts is what GitHub has now: a rename can work although its answer
+  # is lost.
+  there=$(asset_id latest-windows.json)
+  if [ "$there" != "$next" ]; then
+    if [ -z "$there" ] && [ -n "$current" ]; then rename_asset "$current" latest-windows.json; fi
     echo "could not put the new manifest in place; run this again" >&2
     exit 1
   fi

@@ -10,7 +10,8 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/tokhive/bee/releases/download/desktop-latest/latest-windows.json"
+        "https://github.com/tokhive/bee/releases/download/desktop-latest/latest-windows.json",
+        "https://github.com/tokhive/bee/releases/download/desktop-latest/latest-windows.previous.json"
       ]
     }
   }

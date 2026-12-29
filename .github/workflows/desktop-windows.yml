@@ -126,4 +126,5 @@ jobs:
         run: |
           npx tauri signer generate --ci -w "$RUNNER_TEMP/test.key" >/dev/null
           BEE_VERSION=0.0.1 TAURI_SIGNING_PRIVATE_KEY_PATH="$RUNNER_TEMP/test.key" TAURI_SIGNING_PRIVATE_KEY_PASSWORD= sh scripts/package-windows.sh arm64
+          node scripts/verify-update.mjs --version 0.0.1 --pubkey "$(cat "$RUNNER_TEMP/test.key.pub")" out/windows-arm64/Bee_0.0.1_arm64-setup.exe
           node scripts/updater-manifest.mjs --version 0.0.1 --base-url https://example.com out/windows-arm64/windows-aarch64.json

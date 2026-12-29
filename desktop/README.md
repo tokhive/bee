@@ -437,7 +437,9 @@ Once a release has all its Windows files the script never replaces them, since
 installed apps check them against the published signatures: re-running only the
 failed jobs is fine, and a rebuild needs a new version. If the manifest itself is
 missing or old, `sh scripts/publish-windows.sh offer` writes it again from the
-releases; `latest-windows.previous.json` beside it is the one before.
+releases; `latest-windows.previous.json` beside it is the one before, which the app
+falls back to. The script also refuses installers that are not signed with the app's
+update key.
 
 The Windows installers are not code-signed yet, and the release notes say so.
 Once there is a certificate, set the repository variable

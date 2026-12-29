@@ -8,6 +8,7 @@
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -37,6 +38,8 @@ pub struct Updates {
     pending: Mutex<Option<Update>>,
     /// One check or install at a time.
     busy: tokio::sync::Mutex<()>,
+    /// The app has stopped its Bee for the installer of an update (Windows).
+    made_way: AtomicBool,
 }
 
 /// The file that tells the app restarted by an update to show its window,
@@ -49,11 +52,22 @@ pub const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
 impl Updates {
     pub fn new() -> Self {
-        Self { state: Mutex::new(UpdateState::Idle), pending: Mutex::new(None), busy: tokio::sync::Mutex::new(()) }
+        Self { state: Mutex::new(UpdateState::Idle), pending: Mutex::new(None), busy: tokio::sync::Mutex::new(()), made_way: AtomicBool::new(false) }
     }
 
     pub fn state(&self) -> UpdateState {
         self.state.lock().unwrap().clone()
+    }
+
+    /// Notes that the app has made way for the installer.
+    pub fn set_made_way(&self) {
+        self.made_way.store(true, Ordering::SeqCst);
+    }
+
+    /// True when the app has made way for the installer of an update. An app
+    /// that still runs then has no Bee, unlike one whose download failed.
+    pub fn made_way(&self) -> bool {
+        self.made_way.load(Ordering::SeqCst)
     }
 
     fn set(&self, app: &AppHandle, state: UpdateState) {

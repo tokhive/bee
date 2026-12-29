@@ -71,6 +71,9 @@ const DRAIN_BUDGET: Duration = Duration::from_secs(10);
 /// DRAIN_BUDGET, report (2s), close (1s), review cleanup (7s) and exit overhead.
 const STOP_GRACE: Duration = Duration::from_secs(25);
 
+/// How long a killed Bee may take to be gone.
+const KILL_WAIT: Duration = Duration::from_secs(5);
+
 impl Service {
     pub fn new(config: PathBuf, bee: PathBuf, attach_only: bool) -> Self {
         let address = crate::control::address(&config);
@@ -193,6 +196,7 @@ impl Service {
             }
             let mut child = match self.spawn() {
                 Ok(child) => child,
+                Err(_) if self.quitting.load(Ordering::SeqCst) => break,
                 Err(err) => {
                     eprintln!("[bee-desktop] cannot start bee: {err}");
                     self.set_state(ServiceState::Stopped);
@@ -264,12 +268,20 @@ impl Service {
         // window of its own.
         #[cfg(windows)]
         command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        // Held until the new Bee is on record. Stopping sets `quitting` before
+        // it looks for a child, so either this sees that and starts none, or
+        // stopping finds the one started here.
+        let mut current = self.child.lock().unwrap();
+        if self.quitting.load(Ordering::SeqCst) {
+            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "the app is quitting"));
+        }
         let mut child = command
             .kill_on_drop(false)
             .spawn()?;
         // Taken out of `Child`, which closes it before waiting.
         *self.stdin.lock().unwrap() = child.stdin.take();
-        *self.child.lock().unwrap() = child.id();
+        *current = child.id();
+        drop(current);
         eprintln!("[bee-desktop] started bee pid={:?}", child.id());
         Ok(child)
     }
@@ -287,12 +299,6 @@ impl Service {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         false
-    }
-
-    /// True once the app has asked its own Bee to stop for good: none is
-    /// started again before the app itself restarts.
-    pub fn quitting(&self) -> bool {
-        self.quitting.load(Ordering::SeqCst)
     }
 
     /// True when quitting the app would stop sharing.
@@ -317,8 +323,9 @@ impl Service {
         while !reap(pid) {
             if Instant::now() >= deadline {
                 eprintln!("[bee-desktop] bee did not stop within {STOP_GRACE:?}; killing it");
-                kill(pid);
-                let _ = reap(pid);
+                if !kill_and_wait(pid) {
+                    eprintln!("[bee-desktop] the killed bee is still there after {KILL_WAIT:?}");
+                }
                 return;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -401,9 +408,33 @@ fn kill(pid: u32) {
     crate::win::kill(pid)
 }
 
+/// Ends the process pid and waits until it is gone, which on Windows also
+/// means that its file can be replaced: ending a process only starts that. False
+/// when it is still there after KILL_WAIT.
+fn kill_and_wait(pid: u32) -> bool {
+    kill(pid);
+    let deadline = Instant::now() + KILL_WAIT;
+    while !reap(pid) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn no_bee_starts_once_the_app_is_quitting() {
+        let service = Service::new(PathBuf::from("/tmp/none/bee.json"), PathBuf::from("true"), false);
+        // As when stopping comes between the service's check and its start.
+        service.stop_blocking();
+        assert!(service.spawn().is_err());
+        assert!(!service.owns_bee());
+    }
 
     #[test]
     fn stop_blocking_ends_a_bee_that_is_still_running() {
@@ -499,6 +530,23 @@ mod tests {
 mod live_tests {
     use super::*;
 
+    #[test]
+    fn a_killed_process_is_gone_afterwards() {
+        let mut command = if cfg!(windows) {
+            let mut ping = std::process::Command::new("ping");
+            ping.args(["-n", "30", "127.0.0.1"]);
+            ping
+        } else {
+            let mut sleep = std::process::Command::new("sleep");
+            sleep.arg("30");
+            sleep
+        };
+        let child = command.stdout(Stdio::null()).spawn().unwrap();
+        assert!(alive(child.id()));
+        assert!(kill_and_wait(child.id()));
+        assert!(!alive(child.id()));
+    }
+
     #[tokio::test]
     async fn the_app_starts_reaches_and_stops_a_real_bee() {
         let Some(bee) = std::env::var_os("BEE_TEST_BEE") else { return };
@@ -539,7 +587,6 @@ mod live_tests {
             assert!(std::fs::OpenOptions::new().write(true).open(&copy).is_err(), "Windows let a running bee be written");
         }
         service.stop_blocking();
-        assert!(service.quitting());
         std::fs::OpenOptions::new().write(true).open(&copy).expect("the stopped bee is still in use");
         drop(runtime);
         let _ = std::fs::remove_dir_all(&dir);

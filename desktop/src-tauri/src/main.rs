@@ -429,6 +429,7 @@ async fn check_update(app: AppHandle, shared: tauri::State<'_, Arc<Shared>>) -> 
 /// Bee must be gone, or the installer finds its program in use.
 fn before_installer(app: &AppHandle) {
     let shared = app.state::<Arc<Shared>>();
+    shared.updates.set_made_way();
     if let Some(dir) = shared.data_dir.lock().unwrap().as_ref() {
         updates::mark_show_after_update(dir);
     }
@@ -444,7 +445,7 @@ async fn install_update(app: AppHandle, shared: tauri::State<'_, Arc<Shared>>) -
     if let Err(err) = shared.updates.install(&app).await {
         // The Windows installer did not start after the app had made way for
         // it: restart this version, or it would stay without a Bee.
-        if shared.service.quitting() {
+        if shared.updates.made_way() {
             app.request_restart();
         }
         return Err(err);

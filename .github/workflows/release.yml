@@ -130,10 +130,14 @@ jobs:
     needs: desktop-version
     if: needs.desktop-version.outputs.version != ''
     strategy:
+      # Both are needed to publish: let each finish, so that a retry only
+      # builds the one that failed.
+      fail-fast: false
       matrix:
         arch: [x64, arm64]
     # Both architectures build on x64; arm64 is cross-compiled.
     runs-on: windows-latest
+    timeout-minutes: 45
     env:
       BEE_VERSION: ${{ needs.desktop-version.outputs.version }}
       BEE_WINDOWS_SIGN_COMMAND: ${{ vars.BEE_WINDOWS_SIGN_COMMAND }}
@@ -150,14 +154,15 @@ jobs:
           node-version: 20
           cache: npm
           cache-dependency-path: desktop/package-lock.json
+      # Without the update key, which the packages' install scripts must not see.
+      - run: npm ci
+        working-directory: desktop
       - name: Build the installer
+        working-directory: desktop
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          cd desktop
-          npm ci
-          sh scripts/package-windows.sh ${{ matrix.arch }}
+        run: sh scripts/package-windows.sh ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:
           name: windows-${{ matrix.arch }}
@@ -191,6 +196,7 @@ jobs:
     needs: [release, desktop-version, desktop-build-windows]
     concurrency: desktop-publish-${{ github.ref }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -202,9 +208,33 @@ jobs:
           path: desktop/out
           pattern: windows-*
           merge-multiple: true
-      - name: Upload the installers to the release, then the update manifest
+      - name: Upload the installers to the release
         env:
           GH_TOKEN: ${{ github.token }}
           BEE_VERSION: ${{ needs.desktop-version.outputs.version }}
           BEE_WINDOWS_SIGN_COMMAND: ${{ vars.BEE_WINDOWS_SIGN_COMMAND }}
-        run: sh desktop/scripts/publish-windows.sh
+        run: sh desktop/scripts/publish-windows.sh upload
+
+  # One at a time across tags, since they share the manifest: the script leaves
+  # a newer version in place.
+  desktop-offer-windows:
+    needs: [desktop-version, desktop-publish-windows]
+    concurrency: desktop-offer-windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: desktop/out
+          pattern: windows-*
+          merge-multiple: true
+      - name: Offer the version to installed apps
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEE_VERSION: ${{ needs.desktop-version.outputs.version }}
+        run: sh desktop/scripts/publish-windows.sh offer

@@ -414,7 +414,8 @@ once the release exists, `scripts/publish-macos.sh` uploads the dmgs and update
 archives to it, adds a section on the app to its notes, and only then replaces
 `latest.json` in the release `desktop-latest`. In the same way it builds both
 Windows installers, and `scripts/publish-windows.sh` uploads them, adds their
-section and replaces `latest-windows.json`. Neither system waits for the other. If
+section and replaces `latest-windows.json`, unless that already offers a newer
+version. Neither system waits for the other. If
 an app's jobs fail, the release is already out without that app: fix the cause
 (a secret, say) and re-run the failed jobs, or publish by hand, for macOS on a
 Mac with the certificate, notary profile and update key:
@@ -431,6 +432,10 @@ for building elsewhere than on Windows):
 for arch in x64 arm64; do BEE_VERSION=0.1.0 TAURI_SIGNING_PRIVATE_KEY_PATH=... sh scripts/package-windows.sh $arch; done
 BEE_VERSION=0.1.0 sh scripts/publish-windows.sh
 ```
+
+The Windows script never replaces the installers of the version it offers, since
+installed apps check them against the published signatures: once a version is
+offered, re-running only its failed jobs is fine, and a rebuild needs a new version.
 
 The Windows installers are not code-signed yet, and the release notes say so.
 Once there is a certificate, set the repository variable

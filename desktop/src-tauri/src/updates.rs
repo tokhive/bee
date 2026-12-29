@@ -2,7 +2,9 @@
 //! while after it starts and then every day; Settings checks on request.
 //! Installing downloads the archive the release announced, which the updater
 //! accepts only with a valid signature of the app's update key for that very
-//! version, replaces the app with it and restarts the app.
+//! version, replaces the app with it and restarts the app. On Windows the
+//! download is the installer: the updater runs it and ends the app at once,
+//! and the installer starts the new version.
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -71,7 +73,9 @@ impl Updates {
         if asked {
             self.set(app, UpdateState::Checking);
         }
-        let result = match app.updater() {
+        // Windows only: what to do before the installer replaces the files.
+        let exiting = app.clone();
+        let result = match app.updater_builder().on_before_exit(move || crate::before_installer(&exiting)).build() {
             Ok(updater) => updater.check().await,
             Err(err) => Err(err),
         };
@@ -97,7 +101,8 @@ impl Updates {
     }
 
     /// Downloads and installs the update found by the last check. Ok means
-    /// the new version is in place and the app should restart.
+    /// the new version is in place and the app should restart. On Windows a
+    /// started installer ends the app, so only a failure returns.
     pub async fn install(&self, app: &AppHandle) -> Result<String, String> {
         let Ok(_busy) = self.busy.try_lock() else { return Err("an update check or install is already running".into()) };
         let Some(update) = self.pending.lock().unwrap().clone() else { return Err("no update to install; check again".into()) };

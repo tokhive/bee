@@ -102,7 +102,7 @@ export function SettingsPage() {
           </Row>
         </Group>
         <Group title={s.general}>
-          {toggle("autostart", s.autostart, s.autostartHint)}
+          {toggle("autostart", s.autostart, s.autostartHint(mac))}
           {toggle("prevent_sleep", s.preventSleep, s.preventSleepHint)}
           {toggle("keep_in_tray", s.keepInTray(mac), settings?.tray_available === false ? s.noTray : s.keepInTrayHint, settings?.tray_available === false)}
           {toggle("notify", s.notify, s.notifyHint)}

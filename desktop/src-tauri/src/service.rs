@@ -289,6 +289,12 @@ impl Service {
         false
     }
 
+    /// True once the app has asked its own Bee to stop for good: none is
+    /// started again before the app itself restarts.
+    pub fn quitting(&self) -> bool {
+        self.quitting.load(Ordering::SeqCst)
+    }
+
     /// True when quitting the app would stop sharing.
     pub fn owns_bee(&self) -> bool {
         self.child.lock().unwrap().is_some()
@@ -507,6 +513,35 @@ mod live_tests {
         service.ask_to_stop(pid);
         let status = tokio::time::timeout(STOP_GRACE, child.wait()).await.expect("bee did not stop when asked").unwrap();
         eprintln!("bee stopped: {status:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What an update on Windows relies on: once stop_blocking returns, the
+    /// installer can replace the bee that was running.
+    #[test]
+    fn a_stopped_bee_can_be_replaced() {
+        let Some(bee) = std::env::var_os("BEE_TEST_BEE") else { return };
+        let dir = std::env::temp_dir().join(format!("bee-replace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let copy = dir.join(if cfg!(windows) { "bee.exe" } else { "bee" });
+        std::fs::copy(bee, &copy).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let service = std::sync::Arc::new(Service::new(dir.join("bee.json"), copy.clone(), false));
+        let running = service.clone();
+        runtime.spawn(async move { running.run().await });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while service.state() != ServiceState::Running {
+            assert!(Instant::now() < deadline, "bee did not start");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if cfg!(windows) {
+            assert!(std::fs::OpenOptions::new().write(true).open(&copy).is_err(), "Windows let a running bee be written");
+        }
+        service.stop_blocking();
+        assert!(service.quitting());
+        std::fs::OpenOptions::new().write(true).open(&copy).expect("the stopped bee is still in use");
+        drop(runtime);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

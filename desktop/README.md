@@ -338,7 +338,15 @@ The [Windows workflow](../.github/workflows/desktop-windows.yml) runs on every
 change to Bee or the app: it tests the control pipe and the shell on
 Windows, including a test that starts the bundled `bee`, reaches it over its
 pipe and asks it to stop, and keeps an unsigned development installer as the
-`windows-x64` artifact. Windows releases are not published yet.
+`windows-x64` artifact. It then installs that build, starts it, installs a
+newer one over it and uninstalls it (`scripts/test-windows-installer.sh`), and
+cross-compiles the ARM installer.
+
+An installer cannot replace `bee.exe` while it runs. For an update the app stops
+its own Bee before it hands over to the installer. For an installer or
+uninstaller someone opens while the app runs,
+[`installer-hooks.nsh`](src-tauri/windows/installer-hooks.nsh) closes the app and
+waits for its Bee to finish.
 
 ## Updates
 
@@ -346,11 +354,14 @@ The app updates itself with the Tauri updater. It checks 30 seconds after it
 starts and then daily, and Settings → About checks on request; a found update
 marks the settings button and is installed from About, which downloads it,
 replaces the app and restarts it (stopping and restarting the app's own `bee`,
-and showing the window even when the app had started at login).
+and showing the window even when the app had started at login). On Windows the
+download is the installer, which shows its progress and starts the new version.
 
 Installed apps read the manifest at
 `https://github.com/tokhive/bee/releases/download/desktop-latest/latest.json`
-(`plugins.updater` in `src-tauri/tauri.conf.json`). The updater accepts an
+(`plugins.updater` in `src-tauri/tauri.conf.json`), and on Windows
+`latest-windows.json` in the same place (`src-tauri/tauri.windows.conf.json`), so
+that a release of one system never depends on the other's. The updater accepts an
 archive only with a valid signature by the update key for the very version the
 manifest announces (`requireSignedVersion`), so neither a tampered archive nor
 an older release under a newer number installs. A build without a public key
@@ -398,20 +409,35 @@ same version: one tag `vX.Y.Z`. When only the app needs a fix, both get a new
 version. A pre-release tag such as `v0.2.0-rc.1` releases the command line only.
 
 Pushing the tag runs the [release workflow](../.github/workflows/release.yml).
-Alongside GoReleaser it builds, signs and notarises both architectures; once
-the release exists, `scripts/publish-macos.sh` uploads the dmgs and update
+Alongside GoReleaser it builds, signs and notarises both macOS architectures;
+once the release exists, `scripts/publish-macos.sh` uploads the dmgs and update
 archives to it, adds a section on the app to its notes, and only then replaces
-`latest.json` in the release `desktop-latest`. If the app's jobs fail, the
-release is already out without the app: fix the cause (a secret, say) and
-re-run the failed jobs, or publish by hand on a Mac with the certificate,
-notary profile and update key:
+`latest.json` in the release `desktop-latest`. In the same way it builds both
+Windows installers, and `scripts/publish-windows.sh` uploads them, adds their
+section and replaces `latest-windows.json`. Neither system waits for the other. If
+an app's jobs fail, the release is already out without that app: fix the cause
+(a secret, say) and re-run the failed jobs, or publish by hand, for macOS on a
+Mac with the certificate, notary profile and update key:
 
 ```sh
 for arch in arm64 x64; do BEE_VERSION=0.1.0 BEE_SIGN_IDENTITY=... BEE_NOTARY_PROFILE=bee-notary TAURI_SIGNING_PRIVATE_KEY_PATH=... sh scripts/package-macos.sh $arch; done
 BEE_VERSION=0.1.0 sh scripts/publish-macos.sh
 ```
 
-The publish script refuses dmgs without a notarisation ticket. Notes in a file
+and for Windows with the update key (see [Package for Windows](#package-for-windows)
+for building elsewhere than on Windows):
+
+```sh
+for arch in x64 arm64; do BEE_VERSION=0.1.0 TAURI_SIGNING_PRIVATE_KEY_PATH=... sh scripts/package-windows.sh $arch; done
+BEE_VERSION=0.1.0 sh scripts/publish-windows.sh
+```
+
+The Windows installers are not code-signed yet, and the release notes say so.
+Once there is a certificate, set the repository variable
+`BEE_WINDOWS_SIGN_COMMAND` to the signing command and add a step to the release
+workflow that makes the certificate or signing service available to it.
+
+The macOS publish script refuses dmgs without a notarisation ticket. Notes in a file
 named by `BEE_RELEASE_NOTES` go into the release and are shown in About with
 the update.
 

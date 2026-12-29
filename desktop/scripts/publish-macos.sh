@@ -76,7 +76,7 @@ fi
 if ! gh release view "$manifest_tag" --repo "$repo" >/dev/null 2>&1; then
   gh release create "$manifest_tag" --repo "$repo" --prerelease --latest=false --target "$commit" \
     --title "Bee desktop: update manifest" \
-    --notes "Holds latest.json, which installed Bee desktop apps read to find updates. Download the app from the Bee releases."
+    --notes "Holds the manifests installed Bee desktop apps read to find updates. Download the app from the Bee releases."
 fi
 gh release upload "$manifest_tag" --repo "$repo" --clobber out/latest.json
 echo "published the app in $tag; the updater now offers $version"

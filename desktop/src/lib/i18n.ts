@@ -26,11 +26,11 @@ const zh = {
   },
   welcome: {
     tagline: "把用不完的 AI 订阅额度共享出去，按调用量赚取收益",
-    points: [
+    points: (mac: boolean): [string, string][] => [
       ["空闲额度变收益", "别人用你共享的额度时，按调用量给你结算。"],
       ["登录凭证不外泄", "凭证加密后只在可信执行环境中使用，TokHive 无法读取。"],
-      ["随时暂停，随时删除", "在窗口或菜单栏里一键暂停，额度始终由你掌控。"],
-    ] as [string, string][],
+      ["随时暂停，随时删除", `在窗口或${mac ? "菜单栏" : "托盘"}里一键暂停，额度始终由你掌控。`],
+    ],
     time: "大约需要 2 分钟",
     start: "开始",
     dots: "绑定账号 · 添加 AI 账号 · 完成",
@@ -505,7 +505,7 @@ const zh = {
     ] as [string, string][],
     preventSleep: "防止电脑休眠",
     preventSleepHint: "有账号在共享时阻止电脑空闲休眠，显示器仍可熄灭；合上笔记本盖子仍会休眠。会增加耗电。",
-    autostartHint: "登录后在菜单栏运行，不打开窗口",
+    autostartHint: (mac: boolean): string => `登录后在${mac ? "菜单栏" : "托盘"}运行，不打开窗口`,
     keepInTrayHint: "关掉窗口后 Bee 继续共享",
     notifyHint: "例如登录失效、账号切换待确认；同一问题一天最多一次",
     accountHint: "这台电脑绑定的 TokHive 账号",
@@ -792,10 +792,10 @@ const en: Messages = {
   },
   welcome: {
     tagline: "Share the AI subscription quota you don't use and earn for every request it serves",
-    points: [
+    points: (mac: boolean) => [
       ["Earn from quota you don't use", "When others use the quota you share, you are paid by the request."],
       ["Your sign-in stays private", "It is encrypted and only used inside a trusted execution environment; TokHive cannot read it."],
-      ["Pause or remove at any time", "One click in the window or the menu bar; your quota stays yours."],
+      ["Pause or remove at any time", `One click in the window or the ${mac ? "menu bar" : "system tray"}; your quota stays yours.`],
     ],
     time: "Takes about 2 minutes",
     start: "Get started",
@@ -1270,7 +1270,7 @@ const en: Messages = {
     ] as [string, string][],
     preventSleep: "Keep the computer awake",
     preventSleepHint: "While an account is sharing, the computer does not sleep when idle; the display can still turn off, and closing a laptop's lid still sleeps it. Uses more power.",
-    autostartHint: "Runs in the menu bar after you log in, without opening the window",
+    autostartHint: (mac: boolean) => `Runs in the ${mac ? "menu bar" : "system tray"} after you log in, without opening the window`,
     keepInTrayHint: "Bee keeps sharing after you close the window",
     notifyHint: "For example a sign-in to renew or an account switch to confirm; the same problem at most once a day",
     accountHint: "The TokHive account this computer is linked to",

@@ -424,12 +424,31 @@ async fn check_update(app: AppHandle, shared: tauri::State<'_, Arc<Shared>>) -> 
     Ok(shared.updates.check(&app, true).await)
 }
 
+/// Makes way for the installer of an update on Windows, which the updater
+/// starts right before it ends the app without the usual exit: the app's own
+/// Bee must be gone, or the installer finds its program in use.
+fn before_installer(app: &AppHandle) {
+    let shared = app.state::<Arc<Shared>>();
+    if let Some(dir) = shared.data_dir.lock().unwrap().as_ref() {
+        updates::mark_show_after_update(dir);
+    }
+    shared.service.stop_blocking();
+    app.cleanup_before_exit();
+}
+
 /// Installs the update the last check found and restarts into it. Quitting
 /// stops the app's own Bee on the way out, as any quit does, and the new
 /// version starts it again.
 #[tauri::command]
 async fn install_update(app: AppHandle, shared: tauri::State<'_, Arc<Shared>>) -> Result<(), String> {
-    shared.updates.install(&app).await?;
+    if let Err(err) = shared.updates.install(&app).await {
+        // The Windows installer did not start after the app had made way for
+        // it: restart this version, or it would stay without a Bee.
+        if shared.service.quitting() {
+            app.request_restart();
+        }
+        return Err(err);
+    }
     if let Some(dir) = shared.data_dir.lock().unwrap().as_ref() {
         updates::mark_show_after_update(dir);
     }

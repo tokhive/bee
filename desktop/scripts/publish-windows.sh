@@ -1,24 +1,25 @@
 #!/bin/sh
 # Publishes a built Windows release of the desktop app on GitHub.
 #
-#   BEE_VERSION=1.2.3 sh scripts/publish-windows.sh [upload|offer]
+#   BEE_VERSION=1.2.3 sh scripts/publish-windows.sh [upload]
+#   sh scripts/publish-windows.sh offer
 #
-# It expects both architectures built by scripts/package-windows.sh with that
-# version and the updater key: out/windows-x64/ and out/windows-arm64/. Then,
-# as scripts/publish-macos.sh does for macOS, it checks that the release
-# v<version> exists and goes on in two steps, or in the one named:
+# upload  adds the installers and their update signatures to the release
+#         v<version>, which must exist, and a section on the app to its notes
+#         once. It expects both architectures built by
+#         scripts/package-windows.sh with that version and the updater key:
+#         out/windows-x64/ and out/windows-arm64/.
+# offer   points the app's updater at the newest release that has all of these
+#         files, through latest-windows.json in the release desktop-latest, whose
+#         address is built into the app. It reads everything from GitHub, so it
+#         does not matter which tag it runs for, and it repairs a manifest that
+#         is missing.
 #
-# upload  adds the installers and their update signatures to the release, and a
-#         section on the app to its notes once.
-# offer   points the app's updater at them, replacing latest-windows.json in the
-#         release desktop-latest, whose address is built into the app. A newer
-#         version already offered there stays.
+# Without either word it does both. Windows has a manifest of its own, so neither
+# system's release waits for the other's or takes its update away.
 #
-# Windows has a manifest of its own, so neither system's release waits for the
-# other's or takes its update away.
-#
-# Running it again after a failure is safe. Files of the version that is being
-# offered are never replaced: apps check them against the signatures in the
+# Running it again after a failure is safe. Once a release has all its files
+# they are never replaced: apps check them against the signatures in the
 # manifest. Rebuilt ones are refused; release a new version instead.
 # BEE_WINDOWS_SIGN_COMMAND is what the installers were built with: without it
 # the notes say that they are not code-signed.
@@ -33,52 +34,38 @@ case "${1:-all}" in
   offer) upload= offer=1 ;;
   *) echo "usage: $0 [upload|offer]" >&2; exit 2 ;;
 esac
-version=${BEE_VERSION:?set BEE_VERSION=major.minor.patch}
+version=${BEE_VERSION:-}
 repo=${BEE_REPOSITORY:-tokhive/bee}
-tag=v$version
 manifest_tag="desktop-latest"
-manifest=latest-windows.json
 notes=${BEE_RELEASE_NOTES:-}
+mkdir -p out
 
-commit=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}") || { echo "no tag $tag" >&2; exit 1; }
-gh release view "$tag" --repo "$repo" >/dev/null 2>&1 || { echo "no release $tag; pushing the tag publishes it" >&2; exit 1; }
-
-for arch in x64 arm64; do
-  installer=out/windows-$arch/Bee_${version}_$arch-setup.exe
-  for file in "$installer" "$installer.sig"; do
-    [ -f "$file" ] || { echo "missing $file; build it with scripts/package-windows.sh and the updater key" >&2; exit 1; }
-  done
-done
+digest() {
+  echo "sha256:$(shasum -a 256 "$1" | cut -d ' ' -f 1)"
+}
 
 # The names and SHA-256 digests of a release's files, one per line.
 assets() {
   gh release view "$1" --repo "$repo" --json assets --jq '.assets[] | .name + " " + (.digest // "")'
 }
 
-digest() {
-  echo "sha256:$(shasum -a 256 "$1" | cut -d ' ' -f 1)"
-}
+upload() {
+  [ -n "$version" ] || { echo "set BEE_VERSION=major.minor.patch" >&2; exit 2; }
+  tag=v$version
+  git rev-parse --verify --quiet "refs/tags/$tag^{commit}" >/dev/null || { echo "no tag $tag" >&2; exit 1; }
+  gh release view "$tag" --repo "$repo" >/dev/null 2>&1 || { echo "no release $tag; pushing the tag publishes it" >&2; exit 1; }
+  for arch in x64 arm64; do
+    installer=out/windows-$arch/Bee_${version}_$arch-setup.exe
+    for file in "$installer" "$installer.sig"; do
+      [ -f "$file" ] || { echo "missing $file; build it with scripts/package-windows.sh and the updater key" >&2; exit 1; }
+    done
+  done
+  # Only a check here: it refuses signatures made for another version.
+  node scripts/updater-manifest.mjs --version "$version" --base-url "https://github.com/$repo/releases/download/$tag" out/windows-x64/windows-x86_64.json out/windows-arm64/windows-aarch64.json >/dev/null
 
-# The version the updater offers now; nothing before the first. Only a missing
-# release counts as that, not GitHub failing to answer.
-offered_version() {
-  if ! answer=$(gh release view "$manifest_tag" --repo "$repo" 2>&1); then
-    case "$answer" in
-      *"release not found"*) return 0 ;;
-      *) echo "$answer" >&2; return 1 ;;
-    esac
-  fi
-  listed=$(assets "$manifest_tag") || return 1
-  echo "$listed" | grep -q "^$manifest " || return 0
-  rm -f "out/offered-$manifest"
-  gh release download "$manifest_tag" --repo "$repo" --pattern "$manifest" --output "out/offered-$manifest" || return 1
-  node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).version' "out/offered-$manifest"
-}
-
-offered=$(offered_version) || { echo "cannot read which version the updater offers" >&2; exit 1; }
-
-if [ -n "$upload" ]; then
   published=$(assets "$tag")
+  present=0
+  different=
   set --
   for arch in x64 arm64; do
     installer=out/windows-$arch/Bee_${version}_$arch-setup.exe
@@ -86,15 +73,29 @@ if [ -n "$upload" ]; then
       name=$(basename "$file")
       if echo "$published" | grep -qxF "$name $(digest "$file")"; then
         echo "$name is already in $tag"
-      elif [ "$offered" = "$version" ]; then
-        echo "$name differs from the one in $tag, which the updater offers; release a new version instead" >&2
-        exit 1
-      else
-        set -- "$@" "$file"
+        present=$((present + 1))
+        continue
       fi
+      if echo "$published" | grep -qF "$name "; then
+        different="$different $name"
+        # One without a digest is an upload that broke off.
+        if echo "$published" | grep -qF "$name sha256:"; then present=$((present + 1)); fi
+      fi
+      set -- "$@" "$file"
     done
   done
-  [ $# -eq 0 ] || gh release upload "$tag" --repo "$repo" --clobber "$@"
+  if [ -n "$different" ]; then
+    if [ $present -eq 4 ]; then
+      echo "$tag already has all its Windows files, and these differ:$different; release a new version instead" >&2
+      exit 1
+    fi
+    # Left by an upload that failed. They go first, so that the release never
+    # looks complete with files of two builds.
+    for name in $different; do
+      gh release delete-asset "$tag" "$name" --repo "$repo" --yes
+    done
+  fi
+  [ $# -eq 0 ] || gh release upload "$tag" --repo "$repo" "$@"
 
   heading="## Desktop app for Windows"
   # The macOS and Windows scripts share the notes: whichever comes first adds them.
@@ -124,31 +125,90 @@ if [ -n "$upload" ]; then
     gh release edit "$tag" --repo "$repo" --notes-file "$body"
   fi
   echo "published the Windows app in $tag"
-fi
+}
 
-if [ -n "$offer" ]; then
-  # Two tags can finish out of order, and an older one can be run again.
-  if [ -n "$offered" ] && node -e '
-    const [a, b] = process.argv.slice(1).map((v) => v.split(".").map(Number));
-    const i = a.findIndex((n, k) => n !== b[k]);
-    process.exit(i >= 0 && a[i] > b[i] ? 0 : 1);
-  ' "$offered" "$version"; then
-    echo "the updater already offers $offered, newer than $version; left as it is"
-    exit 0
-  fi
-  published=$(assets "$tag")
-  for arch in x64 arm64; do
-    installer=out/windows-$arch/Bee_${version}_$arch-setup.exe
-    echo "$published" | grep -qxF "$(basename "$installer") $(digest "$installer")" || { echo "$tag does not have this $(basename "$installer"); upload it first" >&2; exit 1; }
-  done
-  set --
-  [ -n "$notes" ] && set -- --notes "$notes"
-  node scripts/updater-manifest.mjs --version "$version" --base-url "https://github.com/$repo/releases/download/$tag" "$@" out/windows-x64/windows-x86_64.json out/windows-arm64/windows-aarch64.json >"out/$manifest"
+# The newest release that has both installers and their signatures.
+newest_release() {
+  gh api "repos/$repo/releases?per_page=100" --jq '
+    [ .[]
+      | select((.draft or .prerelease) | not)
+      | select(.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+      | .tag_name[1:] as $v
+      | [.assets[] | select(.state == "uploaded") | .name] as $names
+      | select(["x64-setup.exe", "x64-setup.exe.sig", "arm64-setup.exe", "arm64-setup.exe.sig"] | all("Bee_\($v)_\(.)" as $name | $names | index([$name]) != null))
+      | $v ]
+    | max_by(split(".") | map(tonumber)) // empty'
+}
+
+rename_asset() {
+  gh api --method PATCH "repos/$repo/releases/assets/$1" -f name="$2" >/dev/null
+}
+
+asset_id() {
+  gh api "repos/$repo/releases/tags/$manifest_tag" --jq ".assets[] | select(.name == \"$1\") | .id"
+}
+
+offer() {
+  newest=$(newest_release)
+  [ -n "$newest" ] || { echo "no release has the Windows installers yet" >&2; exit 1; }
+  # The macOS script creates it too, perhaps at the same moment: what counts is
+  # that it exists afterwards.
   if ! gh release view "$manifest_tag" --repo "$repo" >/dev/null 2>&1; then
-    gh release create "$manifest_tag" --repo "$repo" --prerelease --latest=false --target "$commit" \
+    gh release create "$manifest_tag" --repo "$repo" --prerelease --latest=false \
       --title "Bee desktop: update manifest" \
-      --notes "Holds the manifests installed Bee desktop apps read to find updates. Download the app from the Bee releases."
+      --notes "Holds the manifests installed Bee desktop apps read to find updates. Download the app from the Bee releases." ||
+      gh release view "$manifest_tag" --repo "$repo" >/dev/null
   fi
-  gh release upload "$manifest_tag" --repo "$repo" --clobber "out/$manifest"
-  echo "the updater now offers $version"
-fi
+
+  current=$(asset_id latest-windows.json)
+  if [ -n "$current" ]; then
+    gh release download "$manifest_tag" --repo "$repo" --pattern latest-windows.json --output out/offered-windows.json --clobber
+    # Never backwards, even if the newest release was withdrawn.
+    if node -e '
+      const parse = (v) => v.split(".").map(Number);
+      const a = parse(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).version), b = parse(process.argv[2]);
+      const i = a.findIndex((n, k) => n !== b[k]);
+      process.exit(i < 0 || a[i] > b[i] ? 0 : 1);
+    ' out/offered-windows.json "$newest"; then
+      echo "the updater already offers $newest or a newer version"
+      return
+    fi
+  fi
+
+  # From the published signatures, not from a build at hand.
+  set --
+  [ -n "$notes" ] && [ "$newest" = "$version" ] && set -- --notes "$notes"
+  for pair in x64:windows-x86_64 arm64:windows-aarch64; do
+    file=Bee_${newest}_${pair%%:*}-setup.exe
+    gh release download "v$newest" --repo "$repo" --pattern "$file.sig" --output "out/offered.sig" --clobber
+    node -e '
+      const fs = require("fs");
+      const [signature, file, entry] = process.argv.slice(1);
+      fs.writeFileSync(entry, JSON.stringify({ signature: fs.readFileSync(signature, "utf8").trim(), file }));
+    ' out/offered.sig "$file" "out/${pair##*:}.json"
+    set -- "$@" "out/${pair##*:}.json"
+  done
+  node scripts/updater-manifest.mjs --version "$newest" --base-url "https://github.com/$repo/releases/download/v$newest" "$@" >out/latest-windows.next.json
+
+  # Uploaded under another name and renamed into place: replacing a file by
+  # uploading deletes it first, and an upload that then failed would leave
+  # installed apps without a manifest. The one before stays as a copy.
+  gh release upload "$manifest_tag" --repo "$repo" --clobber out/latest-windows.next.json
+  assets "$manifest_tag" | grep -qxF "latest-windows.next.json $(digest out/latest-windows.next.json)" || { echo "the uploaded manifest is not the one written here" >&2; exit 1; }
+  next=$(asset_id latest-windows.next.json)
+  if [ -n "$current" ]; then
+    if [ -n "$(asset_id latest-windows.previous.json)" ]; then
+      gh release delete-asset "$manifest_tag" latest-windows.previous.json --repo "$repo" --yes
+    fi
+    rename_asset "$current" latest-windows.previous.json
+  fi
+  if ! rename_asset "$next" latest-windows.json; then
+    [ -z "$current" ] || rename_asset "$current" latest-windows.json
+    echo "could not put the new manifest in place; run this again" >&2
+    exit 1
+  fi
+  echo "the updater now offers $newest"
+}
+
+if [ -n "$upload" ]; then upload; fi
+if [ -n "$offer" ]; then offer; fi

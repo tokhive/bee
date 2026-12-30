@@ -31,15 +31,18 @@ func readStaticKeyFile(path, code string) (string, error) {
 	// keeps it: Unix in its mode, Windows in its owner and DACL.
 	file, err := openRegularNoFollow(path)
 	if err != nil {
-		return "", fail(code, path+" is not a readable regular file")
+		return "", fail(code, path+" could not be opened as a readable regular file")
 	}
 	defer file.Close()
 	if err := validatePrivateFile(file); err != nil {
 		return "", fail(code, err.Error())
 	}
 	raw, err := io.ReadAll(io.LimitReader(file, 1025))
-	if err != nil || len(raw) > 1024 {
-		return "", fail(code, path+" is not a readable regular file")
+	if err != nil {
+		return "", fail(code, path+" could not be read")
+	}
+	if len(raw) > 1024 {
+		return "", fail(code, path+" is too large for a key")
 	}
 	key := strings.TrimSpace(string(raw))
 	if key == "" || strings.IndexFunc(key, unicode.IsSpace) >= 0 || (tee.Secret{Header: "authorization", Scheme: "Bearer", Token: key}).Validate() != nil {

@@ -4,7 +4,7 @@ import { useUpdate } from "../app/useUpdate";
 import { Button } from "../components/ui/button";
 
 /** The app's releases, for installing by hand when an update cannot install. */
-const releases = (version: string) => `https://github.com/tokhive/bee/releases/tag/desktop-v${version}`;
+const releases = (version: string) => `https://github.com/tokhive/bee/releases/tag/v${version}`;
 
 /** About: the app's version and its update, checked and installed from here. */
 export function UpdateRow() {

@@ -46,7 +46,7 @@ describe("checking for updates under About", () => {
     act(() => shell.pushUpdate({ state: "failed", stage: "install", message: "permission denied", version: "1.1.0" }));
     expect(screen.getByText(/安装更新失败/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "打开下载页面" }));
-    expect(shell.openUrl).toHaveBeenCalledWith("https://github.com/tokhive/bee/releases/tag/desktop-v1.1.0");
+    expect(shell.openUrl).toHaveBeenCalledWith("https://github.com/tokhive/bee/releases/tag/v1.1.0");
     await userEvent.click(screen.getByRole("button", { name: "重试" }));
     expect(shell.checkUpdate).toHaveBeenCalled();
     expect(shell.installUpdate).toHaveBeenCalled();

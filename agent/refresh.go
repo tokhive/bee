@@ -38,14 +38,26 @@ func privateReplace(path string, raw []byte) error {
 	return nil
 }
 
+// saveMaintenanceRecord writes one of the files Bee keeps beside a sign-in to
+// maintain it. Failing to says nothing of the sign-in, nor of a refresh.
+func saveMaintenanceRecord(path string, raw []byte) error {
+	if err := writePrivateFile(path, raw, ".bee-save-*"); err != nil {
+		return signInUsable(fmt.Errorf("Bee could not save the record it maintains this sign-in with: %w", err))
+	}
+	return nil
+}
+
 func readRefreshJournal(path string) (refreshJournal, error) {
 	var journal refreshJournal
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		return journal, nil
 	}
 	raw, err := readCodexFile(path)
-	if err != nil || json.Unmarshal(raw, &journal) != nil || (journal.State != "started" && journal.State != "saved") {
-		return journal, errRefreshRecovery
+	if err != nil {
+		return journal, signInUsable(fmt.Errorf("Bee could not read the record it maintains this sign-in with: %w", err))
+	}
+	if json.Unmarshal(raw, &journal) != nil || (journal.State != "started" && journal.State != "saved") {
+		return journal, signInUsable(errors.New("the record Bee maintains this sign-in with is not valid"))
 	}
 	return journal, nil
 }
@@ -55,7 +67,7 @@ func saveRefreshJournal(path string, journal refreshJournal) error {
 	if err != nil {
 		return errRefreshRecovery
 	}
-	return privateReplace(path, raw)
+	return saveMaintenanceRecord(path, raw)
 }
 
 func (source codexSource) executeMaintenance(ctx context.Context, task beewire.MaintenanceTask) (codexCredential, error) {
@@ -63,10 +75,10 @@ func (source codexSource) executeMaintenance(ctx context.Context, task beewire.M
 	parsed, err := x509.ParsePKIXPublicKey(task.Key.PublicKey)
 	key, ok := parsed.(*ecdh.PublicKey)
 	if err != nil || !ok || key.Curve() != ecdh.X25519() || sha256.Sum256(task.Key.PublicKey) != task.Key.KeyID {
-		return empty, errInboxIdentity
+		return empty, signInUsable(errInboxIdentity)
 	}
 	if task.Kind != "refresh_authorization" && task.Kind != "reencrypt_authorization" {
-		return empty, errors.New("unknown authorization maintenance task")
+		return empty, signInUsable(errors.New("unknown authorization maintenance task"))
 	}
 	initial, err := source.readForMaintenance(ctx)
 	if err != nil {
@@ -83,7 +95,7 @@ func (source codexSource) executeMaintenance(ctx context.Context, task beewire.M
 	}
 	unlock, err := lockState(filepath.Join(filepath.Dir(initial.path), ".bee-oauth"))
 	if err != nil {
-		return empty, errors.New("another Bee is maintaining this authorization; waiting for the next task synchronization")
+		return empty, signInUsable(fmt.Errorf("Bee could not lock this authorization to maintain it; waiting for the next task synchronization: %w", err))
 	}
 	defer unlock()
 	current, err := source.readForMaintenance(ctx)
@@ -113,7 +125,7 @@ func (source codexSource) executeMaintenance(ctx context.Context, task beewire.M
 		return current, nil
 	}
 	if task.Kind != "refresh_authorization" {
-		return empty, errors.New("unknown authorization maintenance task")
+		return empty, signInUsable(errors.New("unknown authorization maintenance task"))
 	}
 	if current.refreshToken == "" {
 		return empty, errors.New("no local refresh token; update authorization in official Codex")
@@ -149,27 +161,47 @@ func (source codexSource) executeMaintenance(ctx context.Context, task beewire.M
 	return latest, nil
 }
 
+// codexRefreshWindow is how close to expiry Codex refreshes an access token
+// ahead of time (codex-rs login auth manager,
+// CHATGPT_ACCESS_TOKEN_REFRESH_WINDOW_MINUTES); Hive asks for a refresh in
+// the same window.
+const codexRefreshWindow = 5 * time.Minute
+
+// codexRefreshReason is the refresh_reason Codex would give for this refresh
+// (codex-rs login oauth client RefreshReason, sent by 0.174.0 and 0.175.0).
+// Hive asks a Bee to refresh a ChatGPT token when it is about to expire,
+// which Codex calls proactive_expiry; otherwise because the token was
+// rejected or no longer names the account's plan, and Codex refreshes a
+// rejected token as unauthorized_recovery.
+func codexRefreshReason(expiresAt, now time.Time) string {
+	if !now.Add(codexRefreshWindow).Before(expiresAt) {
+		return "proactive_expiry"
+	}
+	return "unauthorized_recovery"
+}
+
 func refreshCodex(ctx context.Context, current codexCredential, transport http.RoundTripper, version string) (codexCredential, error) {
 	var empty codexCredential
-	body, _ := json.Marshal(map[string]string{"client_id": "app_EMoamEEZ73f0CkXaXp7hrann", "grant_type": "refresh_token", "refresh_token": current.refreshToken})
+	// Codex writes the body from a sorted map, as json.Marshal does here:
+	// client_id, grant_type, refresh_reason, refresh_token.
+	body, _ := json.Marshal(map[string]string{"client_id": "app_EMoamEEZ73f0CkXaXp7hrann", "grant_type": "refresh_token", "refresh_reason": codexRefreshReason(current.ExpiresAt, time.Now()), "refresh_token": current.refreshToken})
 	req, err := http.NewRequestWithContext(ctx, "POST", "https://auth.openai.com/oauth/token", bytes.NewReader(body))
 	if err != nil {
 		return empty, errRefreshRecovery
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
 	// The token endpoint also reads the client identity, and a refresh sent
 	// with the Go default User-Agent and no originator is a combination no
-	// official Codex ever produces; speak the same identity the backend API
-	// requests use.
+	// official Codex ever produces. Codex sends it with its default client:
+	// the content type the request sets, then the originator and User-Agent
+	// that client adds to every request, and no version (codex-rs 0.174.0
+	// and 0.175.0, login oauth client; read from its source, since a refresh
+	// cannot be made to happen for a capture).
 	if version == "" {
 		version = defaultCodexClientVersion
 	}
-	req.Header.Set("Originator", "codex_cli_rs")
-	req.Header.Set("Version", version)
-	req.Header.Set("User-Agent", "codex_cli_rs/"+version+codexFallbackUserAgentSuffix)
+	req = codexHead(req, "content-type", "application/json", "originator", "codex_cli_rs", "user-agent", "codex_cli_rs/"+version+codexUserAgentSuffix())
 	client := httpClient()
-	client.Transport = transport
+	client.Transport = codexTransport(transport)
 	response, err := client.Do(req)
 	if err != nil {
 		return empty, errRefreshRecovery

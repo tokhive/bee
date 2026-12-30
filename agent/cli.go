@@ -63,6 +63,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprintln(out, versionLine())
 		return nil
 	}
+	if command == "update" {
+		return updateCommand(ctx, args[1:], os.Stdin, out)
+	}
 	if command == "codex-status" {
 		return codexStatus(ctx, args[1:], out)
 	}
@@ -84,8 +87,17 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if command == "setup" {
 		return setup(ctx, args[1:], out)
 	}
+	if command == "account-status" {
+		return accountStatusCommand(ctx, args[1:], out)
+	}
+	if command == "remove-account" {
+		return removeAccountCommand(ctx, args[1:], out)
+	}
+	if command == "api-key" {
+		return apiKeyCommand(ctx, args[1:], out)
+	}
 	control := command == "pause" || command == "resume" || command == "supply-status"
-	accountCommand := command == "account-status" || command == "confirm-account"
+	accountCommand := command == "confirm-account"
 	if command != "login" && command != "run" && command != "status" && !control && !accountCommand {
 		return fmt.Errorf("unknown Bee command %q; run bee help to list the commands", command)
 	}
@@ -104,10 +116,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	desktop := false
 	stopWithParent := false
+	var drainBudget time.Duration
 	if command == "run" {
 		flags.StringVar(&egressPath, "egress-config", "", "encrypted egress configuration file")
 		flags.BoolVar(&desktop, "desktop", false, "run for the desktop app: start unpaired, pair through the local control interface and keep running when the device is replaced")
 		flags.BoolVar(&stopWithParent, "stop-with-parent", false, "stop when the standard input closes, which is how a parent that started Bee for its own use, such as the desktop app, ends it when the parent itself goes away")
+		flags.DurationVar(&drainBudget, "drain-timeout", defaultDrainTimeout, "maximum time to wait for in-flight work when stopping")
 	}
 	if command == "login" {
 		flags.StringVar(&origin, "hive", "", "Hive address (default "+DefaultHive+")")
@@ -122,6 +136,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if (control || accountCommand) && !supplyPlatform(platform) {
 		return errors.New("--platform must specify openai, claude or google")
 	}
+	if command == "run" && drainBudget <= 0 {
+		return errors.New("--drain-timeout must be positive")
+	}
 	if *configPath == "" {
 		directory, err := os.UserConfigDir()
 		if err != nil {
@@ -130,20 +147,25 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		*configPath = filepath.Join(directory, "tokhive", "bee.json")
 	}
 	if stopWithParent {
+		stdinDone := make(chan struct{})
+		ctx = withParentLoss(ctx, stdinDone)
 		var stop context.CancelFunc
 		ctx, stop = context.WithCancel(ctx)
 		defer stop()
-		go stopWhenClosed(os.Stdin, stop)
+		go stopWhenClosed(os.Stdin, func() {
+			close(stdinDone)
+			stop()
+		})
 	}
 	if command == "login" || command == "run" {
-		unlock, err := lockState(*configPath)
+		unlock, err := lockDevice(*configPath)
 		if err != nil {
 			return err
 		}
 		defer unlock()
 	}
 	if command == "run" && desktop {
-		return runDesktop(ctx, *configPath, egressPath, out)
+		return runDesktop(ctx, *configPath, egressPath, drainBudget, out)
 	}
 	state, err := readState(*configPath)
 	if err != nil {
@@ -186,7 +208,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	client := httpClient()
 	if accountCommand {
-		return accountControl(ctx, state, platform, fingerprint, command == "confirm-account", out)
+		return confirmAccount(ctx, state, platform, fingerprint, out)
 	}
 	if control {
 		return platformControl(ctx, client, state, platform, command, out)
@@ -221,8 +243,13 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		status := newRunStatus()
 		status.setDevice(state, bindingPaired)
 		ctx = withRunStatus(ctx, status)
+		if egress != nil {
+			egress.review = newReviewWorker(ctx, reviewProxyOf(egress), status)
+		}
+		runCtx, stopDrain := withDrainControlFor(ctx, status, egress, drainBudget)
+		defer stopDrain()
 		defer serveControl(*configPath, egress, status, nil, console)()
-		return runWithTelemetry(ctx, func(live context.Context) error { return connect(live, state, egress, console) })
+		return runWithTelemetry(runCtx, func(live context.Context) error { return connect(live, state, egress, console) })
 	}
 	return status(ctx, client, *configPath, state, out)
 }
@@ -265,7 +292,7 @@ func loginWithUI(ctx context.Context, client *http.Client, path string, state lo
 	}
 	link := state.Pairing.VerificationURI + "?code=" + url.QueryEscape(state.Pairing.UserCode)
 	fmt.Fprintf(out, ui.text("Open this link in a browser where you are signed in to Hive, check the device name and confirm:\n\n  %s\n\nPairing code: %s (expires %s)\n", "请在浏览器中打开以下链接，登录 Hive，核对设备名称并确认绑定：\n\n  %s\n\n配对码：%s（有效期至 %s）\n"), link, state.Pairing.UserCode, state.Pairing.ExpiresAt.Local().Format("15:04"))
-	ui.status(out, "⏳", "33", "Waiting for confirmation...", "等待你在网页确认…")
+	ui.status(out, "*", "33", "Waiting for confirmation...", "等待你在网页确认…")
 	waitingReported := false
 	for {
 		if err = pause(ctx, 2*time.Second); err != nil {
@@ -324,7 +351,7 @@ func finishLoginWithUI(path string, state localState, identity beewire.Identity,
 	if !ui.installer {
 		slog.Info("device paired", "module", "identity", "device", identity.ID, "owner", identity.OwnerEmail)
 	}
-	ui.status(out, "✅", "32", fmt.Sprintf("Pairing complete: %s\nDevice: %s", identity.OwnerEmail, identity.ID), fmt.Sprintf("设备配对完成：%s\n设备：%s", identity.OwnerEmail, identity.ID))
+	ui.status(out, "✓", "32", fmt.Sprintf("Pairing complete: %s\nDevice: %s", identity.OwnerEmail, identity.ID), fmt.Sprintf("设备配对完成：%s\n设备：%s", identity.OwnerEmail, identity.ID))
 	return nil
 }
 

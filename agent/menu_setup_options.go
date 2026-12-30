@@ -15,22 +15,22 @@ func (m *managementMenu) accountSetup(offerNext bool) error {
 	fixed := m.setupTargetFixed
 	m.setupTargetFixed = fixed || !offerNext
 	defer func() { m.setupTargetFixed = fixed }()
-	for {
-		m.page(m.text("Select supplied accounts", "选择供给账号"))
-		m.configurationPaths()
-		platform := platformName(m.setup.platform)
-		if platform == "" {
-			platform = m.text("All platforms", "全部平台")
+	// Its options page sits below it in the path shown on each page.
+	title := m.text("Select supplied accounts", "选择供给账号")
+	m.trail = append(m.trail, title)
+	defer func() { m.trail = m.trail[:len(m.trail)-1] }()
+	for first := true; ; first = false {
+		// Back from the options page, this page is drawn anew like a menu.
+		if !first {
+			m.clearScreen()
 		}
-		m.field("Platforms", "检测平台", platform)
-		m.field("Codex directory", "Codex 目录", m.setup.codexHome)
-		m.field("Claude directory", "Claude 目录", m.optionalValue(m.setup.claudeDir))
-		m.field("Proxy selection", "代理选项", m.optionalValue(m.setup.proxy))
-		m.option(1, m.text("Choose accounts individually", "逐个选择账号"))
-		m.option(2, m.text("Select all usable accounts", "选择全部可用账号"))
-		m.option(3, m.text("Configuration options", "修改配置选项"))
-		m.option(0, m.text("Back", "返回上级"))
-		n, err := m.choose(m.text("Select [0–3]: ", "请选择 [0–3]："), 3)
+		m.page(title)
+		m.fields(append(m.configurationPathRows(), m.setupRows()...)...)
+		n, err := m.pick(m.text("Select [0–3]: ", "请选择 [0–3]："), []string{
+			m.text("Choose accounts individually", "逐个选择账号"),
+			m.text("Select all usable accounts", "选择全部可用账号"),
+			m.text("Configuration options", "修改配置选项"),
+		}, m.text("Back", "返回上级"))
 		if err != nil {
 			return err
 		}
@@ -38,7 +38,7 @@ func (m *managementMenu) accountSetup(offerNext bool) error {
 		case 0:
 			return m.back()
 		case 3:
-			if err = m.setupOptions(); err != nil {
+			if err = m.setupOptions(!m.setupTargetFixed); err != nil {
 				return err
 			}
 		default:
@@ -48,17 +48,34 @@ func (m *managementMenu) accountSetup(offerNext bool) error {
 	}
 }
 
-func (m *managementMenu) setupOptions() error {
+// setupOptions are how accounts are detected and saved: the official
+// clients' directories, the proxy and, for the full detection, which
+// platforms it looks at. supplyFile offers the supply file too, which
+// Settings has beside it already.
+// setupRows are the account detection options as they stand.
+func (m *managementMenu) setupRows() [][3]string {
+	platform := platformName(m.setup.platform)
+	if platform == "" {
+		platform = m.text("All platforms", "全部平台")
+	}
+	return [][3]string{
+		{"Platforms", "检测平台", platform},
+		{"Codex directory", "Codex 目录", m.setup.codexHome},
+		{"Claude directory", "Claude 目录", m.optionalValue(m.setup.claudeDir)},
+		{"Proxy selection", "代理选项", m.optionalValue(m.setup.proxy)},
+	}
+}
+
+func (m *managementMenu) setupOptions(supplyFile bool) error {
 	actions := []menuAction{
 		{"Supply file", "供给配置文件", m.selectEgress},
 		{"Platforms to detect", "检测的平台", func() error {
-			for i, platform := range supplyPlatforms {
-				m.option(i+1, platformName(platform))
+			var labels []string
+			for _, platform := range supplyPlatforms {
+				labels = append(labels, platformName(platform))
 			}
-			all := len(supplyPlatforms) + 1
-			m.option(all, m.text("All", "全部"))
-			m.option(0, m.text("Cancel", "取消"))
-			n, err := m.choose(fmt.Sprintf(m.text("Select [0–%d]: ", "请选择 [0–%d]："), all), all)
+			labels = append(labels, m.text("All", "全部"))
+			n, err := m.pick(fmt.Sprintf(m.text("Select [0–%d]: ", "请选择 [0–%d]："), len(labels)), labels, m.text("Cancel", "取消"))
 			if err != nil {
 				return err
 			}
@@ -102,10 +119,10 @@ func (m *managementMenu) setupOptions() error {
 			return m.back()
 		}},
 	}
-	if m.setupTargetFixed {
+	if !supplyFile {
 		actions = actions[1:]
 	}
-	return m.loop(m.text("Account configuration options", "账号配置选项"), actions)
+	return m.loopWith(m.text("Account detection options", "账号检测选项"), func() { m.fields(m.setupRows()...) }, actions)
 }
 
 func (m *managementMenu) optionalValue(value *string) string {
@@ -122,11 +139,11 @@ func (m *managementMenu) optionalValue(value *string) string {
 // keychain namespace uses the exact directory string, so do not clean it.
 func (m *managementMenu) optionalInput(current *string, en, zh string) (*string, bool, error) {
 	m.field(en, zh, m.optionalValue(current))
-	m.option(1, m.text("Leave unspecified", "不指定"))
-	m.option(2, m.text("Explicit empty value", "明确设置为空"))
-	m.option(3, m.text("Set a value", "输入具体值"))
-	m.option(0, m.text("Cancel", "取消"))
-	n, err := m.choose(m.text("Select [0–3]: ", "请选择 [0–3]："), 3)
+	n, err := m.pick(m.text("Select [0–3]: ", "请选择 [0–3]："), []string{
+		m.text("Leave unspecified", "不指定"),
+		m.text("Explicit empty value", "明确设置为空"),
+		m.text("Set a value", "输入具体值"),
+	}, m.text("Cancel", "取消"))
 	if err != nil {
 		return nil, false, err
 	}
@@ -139,7 +156,7 @@ func (m *managementMenu) optionalInput(current *string, en, zh string) (*string,
 		empty := ""
 		return &empty, true, nil
 	default:
-		value, err := m.rawLine(m.text("Value (0 cancels): ", "请输入值（0 取消）："))
+		value, err := m.rawLine("  " + m.text("Value (0 cancels): ", "请输入值（0 取消）："))
 		if err != nil {
 			return nil, false, err
 		}

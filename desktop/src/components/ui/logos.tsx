@@ -40,3 +40,30 @@ export function GoogleLogo(props: LogoProps) {
     </Svg>
   );
 }
+
+/** Zhipu: a plain Z, standing in for its mark. */
+export function ZhipuLogo(props: LogoProps) {
+  return (
+    <Svg {...props}>
+      <path d="M6 6.5h12L6 17.5h12" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+    </Svg>
+  );
+}
+
+/** DeepSeek: a plain D, standing in for its mark. */
+export function DeepSeekLogo(props: LogoProps) {
+  return (
+    <Svg {...props}>
+      <path d="M7.5 5.5v13h3.5a6.5 6.5 0 000-13H7.5z" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+    </Svg>
+  );
+}
+
+/** Kimi: a plain K, standing in for its mark. */
+export function KimiLogo(props: LogoProps) {
+  return (
+    <Svg {...props}>
+      <path d="M7 5.5v13M17 5.5l-9.5 7M10.5 10.5l6.5 8" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+    </Svg>
+  );
+}

@@ -23,6 +23,10 @@ pub struct Settings {
     pub prevent_sleep: bool,
     /// The window's sidebar shows icons only.
     pub sidebar_collapsed: bool,
+    /// The Claude Code and Antigravity CLI the person chose for PR reviews,
+    /// when Bee does not find them itself; None to let Bee look.
+    pub review_claude_path: Option<String>,
+    pub review_agy_path: Option<String>,
 }
 
 impl Default for Settings {
@@ -36,6 +40,8 @@ impl Default for Settings {
             theme: "system".into(),
             prevent_sleep: false,
             sidebar_collapsed: false,
+            review_claude_path: None,
+            review_agy_path: None,
         }
     }
 }
@@ -50,6 +56,9 @@ pub struct SettingsChange {
     pub theme: Option<String>,
     pub prevent_sleep: Option<bool>,
     pub sidebar_collapsed: Option<bool>,
+    /// A path to choose the CLI, or an empty string to let Bee look again.
+    pub review_claude_path: Option<String>,
+    pub review_agy_path: Option<String>,
 }
 
 impl Settings {
@@ -81,6 +90,12 @@ impl Settings {
         if let Some(v) = change.notify {
             self.notify = v;
         }
+        if let Some(path) = &change.review_claude_path {
+            self.review_claude_path = review_cli_path(path)?;
+        }
+        if let Some(path) = &change.review_agy_path {
+            self.review_agy_path = review_cli_path(path)?;
+        }
         Ok(())
     }
 
@@ -100,6 +115,23 @@ impl Settings {
             }
         }
     }
+}
+
+/// A review CLI path as the window sends it: empty for none, otherwise an
+/// absolute path to a file. Whether it runs is for Bee to say.
+fn review_cli_path(path: &str) -> Result<Option<String>, String> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Ok(None);
+    }
+    let file = Path::new(path);
+    if !file.is_absolute() {
+        return Err(format!("not an absolute path: {path}"));
+    }
+    if !file.is_file() {
+        return Err(format!("no such file: {path}"));
+    }
+    Ok(Some(path.to_string()))
 }
 
 pub struct Store {
@@ -145,6 +177,18 @@ mod tests {
         assert!(changed.theme == "dark" && changed.prevent_sleep && changed.sidebar_collapsed);
         assert!(changed.apply(&SettingsChange { theme: Some("sepia".into()), ..Default::default() }).is_err());
         assert_eq!(changed.resolved_language(), "en");
+    }
+
+    #[test]
+    fn review_cli_paths_must_name_a_file_and_clear_with_empty() {
+        let mut settings = Settings::default();
+        let file = std::env::current_exe().unwrap().display().to_string();
+        settings.apply(&SettingsChange { review_claude_path: Some(file.clone()), ..Default::default() }).unwrap();
+        assert_eq!(settings.review_claude_path.as_deref(), Some(file.as_str()));
+        assert!(settings.apply(&SettingsChange { review_agy_path: Some("agy".into()), ..Default::default() }).is_err());
+        assert!(settings.apply(&SettingsChange { review_agy_path: Some("/no/such/agy".into()), ..Default::default() }).is_err());
+        settings.apply(&SettingsChange { review_claude_path: Some(String::new()), ..Default::default() }).unwrap();
+        assert_eq!(settings.review_claude_path, None);
     }
 
     #[test]

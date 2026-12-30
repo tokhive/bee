@@ -23,10 +23,16 @@ func newConsole(out io.Writer) *console {
 	if c, ok := out.(*console); ok {
 		return c
 	}
-	if logx.Readable(out) {
-		return &console{logger: slog.New(logx.Friendly(out, slog.LevelInfo))}
+	return consoleTo(out, logx.Readable(out))
+}
+
+// consoleTo is a console writing to w, in the readable form when readable;
+// for a w that wraps a terminal and so cannot be checked itself.
+func consoleTo(w io.Writer, readable bool) *console {
+	if readable {
+		return &console{logger: slog.New(logx.Friendly(w, slog.LevelInfo))}
 	}
-	return &console{logger: logx.Console(out, "bee")}
+	return &console{logger: logx.Console(w, "bee")}
 }
 
 // Write turns each line it is handed into an INFO record, so a line printed

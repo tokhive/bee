@@ -96,13 +96,25 @@ var problems = map[string]problem{
 		"capabilities.local_url is not an HTTP address at a loopback IP",
 		"remove local_url; it exists only for local test fixtures",
 	},
+	"BEE-CONFIG-EGRESS-PORT": {
+		"residential.ports names a port other than 80 or 443",
+		"keep only 80 and 443, or remove ports to accept both",
+	},
+	"BEE-CONFIG-EGRESS-PRIVATE": {
+		"residential.allow_private is set, which would make the Bee a LAN proxy",
+		"remove allow_private; it exists only for tests",
+	},
+	"BEE-CONFIG-EGRESS-RULE": {
+		"a residential rule has an empty or malformed suffix, or a negative rate",
+		"give each rule a domain suffix such as example.com or cn and a bps of zero or more; zero refuses the suffix",
+	},
 	"BEE-CONFIG-OPENAI-API": {
 		"official OpenAI API supply configuration is invalid",
-		"select 1 to 512 distinct model IDs; local_url is only for loopback test fixtures",
+		"select 1 to 512 distinct model IDs; set key_file, or key_files naming 1 to 16 files that hold different keys, not both; local_url is only for loopback test fixtures",
 	},
 	"BEE-CONFIG-OPENAI-API-KEY": {
 		"the official API key file is missing, unreadable, open to other users or does not hold a single key",
-		"set openai_api.key_file to an absolute path holding only the key, with permissions 600",
+		"set openai_api.key_file, or each of openai_api.key_files, to an absolute path holding only the key, with permissions 600",
 	},
 	"BEE-CONFIG-CLAUDE-API": {
 		"official Claude API supply configuration is invalid",
@@ -128,6 +140,46 @@ var problems = map[string]problem{
 		"the Vertex AI API key file is missing, unreadable, open to other users or does not hold a single key",
 		"set vertex_api.key_file to an absolute path holding only the key, with permissions 600",
 	},
+	"BEE-CONFIG-ZHIPU-API": {
+		"Zhipu API supply configuration is invalid",
+		"select 1 to 512 distinct model IDs; local_url is only for loopback test fixtures",
+	},
+	"BEE-CONFIG-ZHIPU-API-KEY": {
+		"the Zhipu API key file is missing, unreadable, open to other users or does not hold a single key",
+		"set zhipu_api.key_file to an absolute path holding only a standard (pay-as-you-go) key, with permissions 600",
+	},
+	"BEE-CONFIG-KIMI-API": {
+		"Kimi API supply configuration is invalid",
+		"select 1 to 512 distinct model IDs; local_url is only for loopback test fixtures",
+	},
+	"BEE-CONFIG-KIMI-API-KEY": {
+		"the Kimi API key file is missing, unreadable, open to other users or does not hold a single key",
+		"set kimi_api.key_file to an absolute path holding only a pay-as-you-go key of platform.kimi.com, with permissions 600",
+	},
+	"BEE-CONFIG-DEEPSEEK-API": {
+		"DeepSeek API supply configuration is invalid",
+		"select 1 to 512 distinct model IDs; local_url is only for loopback test fixtures",
+	},
+	"BEE-CONFIG-DEEPSEEK-API-KEY": {
+		"the DeepSeek API key file is missing, unreadable, open to other users or does not hold a single key",
+		"set deepseek_api.key_file to an absolute path holding only a key of platform.deepseek.com, with permissions 600",
+	},
+	"BEE-CONFIG-KIMI-CODING": {
+		"Kimi Code membership supply configuration is invalid",
+		"select 1 to 512 distinct model IDs, as Kimi Code names them (k3.1-pro); local_url is only for loopback test fixtures",
+	},
+	"BEE-CONFIG-KIMI-CODING-KEY": {
+		"the Kimi Code membership key file is missing, unreadable, open to other users or does not hold a single key",
+		"set kimi_coding.key_file to an absolute path holding only a key of the Kimi Code console, with permissions 600",
+	},
+	"BEE-CONFIG-ZHIPU-CODING": {
+		"Zhipu Coding Plan supply configuration is invalid",
+		"select 1 to 512 distinct model IDs; local_url is only for loopback test fixtures",
+	},
+	"BEE-CONFIG-ZHIPU-CODING-KEY": {
+		"the Zhipu Coding Plan key file is missing, unreadable, open to other users or does not hold a single key",
+		"set zhipu_coding.key_file to an absolute path holding only the Coding Plan key, with permissions 600",
+	},
 	"BEE-CONFIG-RESELLER": {
 		"reseller names an API reseller Bee does not know",
 		"set reseller.reseller to a supported reseller, such as wokey",
@@ -139,6 +191,14 @@ var problems = map[string]problem{
 	"BEE-CONFIG-CLAUDE-STORE": {
 		`claude.store is neither "keychain" nor "file"`,
 		`set claude.store to "keychain" on macOS or "file" on Linux, or run bee setup to write it`,
+	},
+	"BEE-CONFIG-BUSY": {
+		"another Bee command is changing the egress configuration",
+		"wait for it to finish, then try again",
+	},
+	"BEE-CONFIG-CHANGED": {
+		"the egress configuration changed before the new one was saved, so it was not overwritten",
+		"run the command again to start from how it stands now",
 	},
 	"BEE-DEVICE-CONFIG": {
 		"the Bee device configuration cannot be used",
@@ -309,6 +369,10 @@ type codedError struct {
 	code   string
 	detail string
 	cause  error
+	// link is the address the upstream gave for the person to act on the
+	// problem, such as Google's page to verify an account. The detail says
+	// it too; it is kept apart so that it can be shown on a line of its own.
+	link string
 }
 
 func fail(code, detail string) error {
@@ -349,6 +413,16 @@ func (e *codedError) Fix() string  { return problems[e.code].fix }
 func (e *codedError) Error() string { return e.Summary() + "\nfix: " + e.Fix() }
 
 // Coded reports the catalog code, summary and fix of err, if it has one.
+// CodedLink is the address the upstream gave for acting on err, empty when
+// it gave none.
+func CodedLink(err error) string {
+	var coded *codedError
+	if !errors.As(err, &coded) {
+		return ""
+	}
+	return coded.link
+}
+
 func Coded(err error) (code, summary, fix string, ok bool) {
 	var coded *codedError
 	if !errors.As(err, &coded) {

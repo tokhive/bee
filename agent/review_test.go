@@ -5,13 +5,16 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -232,11 +235,37 @@ func TestReviewWithTheRealAgy(t *testing.T) {
 	task := beewire.AgentReviewTask{ID: "live", Executor: beewire.AgentReviewAgy, ArchiveURL: archive.URL, Model: model, Prompt: "Review main.go for bugs and return the findings.", SystemPrompt: "Report only problems you are confident about.", Schema: json.RawMessage(schema), CapUSD: "1.00",
 		Prices:   map[string]beewire.AgentReviewPrice{model: {Input: "1", Output: "5", CacheRead: "0.1"}},
 		Deadline: time.Now().Add(5 * time.Minute)}
+	before := savedAgyConversations(t)
 	result := w.review(context.Background(), task)
 	t.Logf("result: outcome=%s error=%q usage=%+v comments=%d", result.Outcome, result.Error, result.Usage, len(result.Comments))
 	if result.Outcome != beewire.AgentReviewCompleted || len(result.Comments) == 0 || result.Usage[model].Input == 0 {
 		t.Fatalf("review: %+v", result)
 	}
+	for id := range savedAgyConversations(t) {
+		if !before[id] {
+			t.Errorf("the review left agy's conversation %s behind", id)
+		}
+	}
+}
+
+// savedAgyConversations are the conversations agy keeps for this user, by
+// their conversation files and brain directories.
+func savedAgyConversations(t *testing.T) map[string]bool {
+	t.Helper()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := map[string]bool{}
+	for _, dir := range []string{"conversations", "brain"} {
+		entries, _ := os.ReadDir(filepath.Join(home, ".gemini", "antigravity-cli", dir))
+		for _, entry := range entries {
+			if id := strings.TrimSuffix(entry.Name(), ".db"); agyConversationID.MatchString(id) {
+				saved[id] = true
+			}
+		}
+	}
+	return saved
 }
 
 func TestReviewEnvDropsThirdPartySettings(t *testing.T) {
@@ -328,6 +357,106 @@ echo '{"type":"result","subtype":"success","is_error":false,"structured_output":
 	}
 }
 
+// claude reporting its 5-hour window near the limit (allowed_warning) stops
+// the Bee offering claude until the window resets, and only claude: the Bee
+// goes on claiming agy tasks, and claims nothing while it has nothing else.
+func TestReviewWorkerHoldsBackOnlyClaudeAtItsUsageLimit(t *testing.T) {
+	cleanAgyEnvironment(t)
+	resets := time.Now().Add(time.Hour).Unix()
+	script := filepath.Join(t.TempDir(), "claude")
+	body := `#!/bin/sh
+cat > /dev/null
+echo '{"type":"system","subtype":"init","apiKeySource":"none","served_by_anthropic":true,"model":"claude-sonnet-5-5"}'
+echo '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":` + fmt.Sprint(resets) + `,"rateLimitType":"five_hour","utilization":0.97}}'
+echo '{"type":"result","subtype":"success","is_error":false,"structured_output":{"comments":[]},"modelUsage":{}}'
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	archive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gz := gzip.NewWriter(w)
+		tw := tar.NewWriter(gz)
+		_ = tw.WriteHeader(&tar.Header{Name: "repo-sha/main.go", Mode: 0o644, Size: 13, Typeflag: tar.TypeReg})
+		_, _ = tw.Write([]byte("package main\n"))
+		_ = tw.Close()
+		_ = gz.Close()
+	}))
+	t.Cleanup(archive.Close)
+	var mu sync.Mutex
+	var claims [][]string
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/bee/agent-review/claim" {
+			var claim beewire.AgentReviewClaim
+			_ = json.NewDecoder(r.Body).Decode(&claim)
+			mu.Lock()
+			claims = append(claims, claim.Executors)
+			mu.Unlock()
+		}
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(hive.Close)
+	w := &reviewWorker{state: localState{Hive: hive.URL, Credential: "bee_test"}, client: httpClient(), claude: script, agy: "agy-is-never-run", wakeup: make(chan struct{}, 1), running: map[string]*reviewActive{}, enabled: true}
+	both := []string{beewire.AgentReviewAgy, beewire.AgentReviewClaude}
+	if executors := w.executors(); !slices.Equal(executors, both) {
+		t.Fatalf("before the limit the Bee offers %v", executors)
+	}
+	result := w.review(context.Background(), beewire.AgentReviewTask{ID: "t", Executor: beewire.AgentReviewClaude, ArchiveURL: archive.URL, Model: "claude-sonnet-5-5", CapUSD: "1.00", Schema: json.RawMessage(`{}`), Deadline: time.Now().Add(time.Minute)})
+	if result.Outcome != beewire.AgentReviewCompleted {
+		t.Fatalf("a review under the warning still finishes: %+v", result)
+	}
+	if why := w.claudeLimited(); !strings.Contains(why, time.Unix(resets, 0).UTC().Format(time.RFC3339)) {
+		t.Fatalf("why claude is held back: %q", why)
+	}
+	if paused := w.snapshot().PausedUntil; paused == nil || paused.Unix() != resets {
+		t.Fatalf("the control interface shows the pause as %v", paused)
+	}
+	ctx := context.Background()
+	w.claim(ctx)
+	w.mu.Lock()
+	w.agy = ""
+	w.mu.Unlock()
+	w.claim(ctx)
+	mu.Lock()
+	got := slices.Clone(claims)
+	mu.Unlock()
+	if len(got) != 1 || !slices.Equal(got[0], []string{beewire.AgentReviewAgy}) {
+		t.Fatalf("claims at claude's limit: %v, want one for agy alone", got)
+	}
+	w.mu.Lock()
+	w.agy = "agy-is-never-run"
+	w.claudePausedUntil = time.Now().Add(-time.Second)
+	w.mu.Unlock()
+	if executors := w.executors(); !slices.Equal(executors, both) {
+		t.Fatalf("after the window resets the Bee offers %v", executors)
+	}
+}
+
+// Only a 5-hour warning or a reached limit holds claude back: a warning for
+// the weekly window lets requests through for days and is not waited out.
+func TestReviewRateLimitPausesClaude(t *testing.T) {
+	resets := time.Now().Add(time.Hour).Unix()
+	for _, tc := range []struct {
+		info *reviewRateLimit
+		want bool
+	}{
+		{&reviewRateLimit{Status: "allowed_warning", RateLimitType: "five_hour", ResetsAt: resets}, true},
+		{&reviewRateLimit{Status: "allowed_warning", RateLimitType: "seven_day", ResetsAt: resets}, false},
+		{&reviewRateLimit{Status: "allowed_warning", RateLimitType: "seven_day_opus", ResetsAt: resets}, false},
+		{&reviewRateLimit{Status: "allowed_warning", RateLimitType: "overage", ResetsAt: resets}, false},
+		{&reviewRateLimit{Status: "allowed_warning", ResetsAt: resets}, false},
+		{&reviewRateLimit{Status: "rejected", RateLimitType: "five_hour", ResetsAt: resets}, true},
+		{&reviewRateLimit{Status: "rejected", RateLimitType: "seven_day", ResetsAt: resets}, true},
+		{&reviewRateLimit{Status: "rejected", ResetsAt: resets}, true},
+		{&reviewRateLimit{Status: "rejected", RateLimitType: "five_hour"}, false},
+		{&reviewRateLimit{Status: "allowed", RateLimitType: "five_hour", ResetsAt: resets}, false},
+		{nil, false},
+	} {
+		if got := tc.info.pausesClaude(); got != tc.want {
+			t.Errorf("%+v pauses claude: %v, want %v", tc.info, got, tc.want)
+		}
+	}
+}
+
 // A review cut short says why: the task's deadline, or the Bee stopping.
 func TestReviewTellsTheDeadlineFromTheBeeStopping(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "claude")
@@ -388,7 +517,7 @@ func TestReviewWorkerLeavesATaskToHiveWhenTheBeeStops(t *testing.T) {
 			}
 		}))
 		ctx, cancel := context.WithCancel(context.Background())
-		w := &reviewWorker{state: localState{Hive: hive.URL, Credential: "bee_test"}, client: httpClient(), claude: "claude-is-never-run", wakeup: make(chan struct{}, 1), running: map[string]bool{}}
+		w := &reviewWorker{state: localState{Hive: hive.URL, Credential: "bee_test"}, client: httpClient(), claude: "claude-is-never-run", wakeup: make(chan struct{}, 1), running: map[string]*reviewActive{}, enabled: true}
 		started := make(chan struct{})
 		w.execute = func(ctx context.Context, task beewire.AgentReviewTask) beewire.AgentReviewResult {
 			close(started)
@@ -418,5 +547,126 @@ func TestReviewWorkerLeavesATaskToHiveWhenTheBeeStops(t *testing.T) {
 		if want := map[bool]int32{true: 0, false: 1}[stop]; finishes.Load() != want {
 			t.Fatalf("stop=%v: finish reports %d, want %d", stop, finishes.Load(), want)
 		}
+	}
+}
+
+// A task of a kind other than a review hands its structured output back as
+// the CLI returned it, for Hive to read; a review still hands back comments.
+// A CLI that returned none did not finish either kind.
+func TestReviewReturnsAnotherKindsOutputAsItIs(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "claude")
+	body := `#!/bin/sh
+cat > /dev/null
+echo '{"type":"system","subtype":"init","apiKeySource":"none","served_by_anthropic":true,"model":"claude-sonnet-5-5"}'
+echo '{"type":"result","subtype":"success","is_error":false,"structured_output":{"findings":[{"title":"SQL injection","path":"main.go","start_line":3,"end_line":3}]},"modelUsage":{"claude-sonnet-5-5":{"inputTokens":7,"outputTokens":5}}}'
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	archive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gz := gzip.NewWriter(w)
+		tw := tar.NewWriter(gz)
+		_ = tw.WriteHeader(&tar.Header{Name: "repo-sha/main.go", Mode: 0o644, Size: 13, Typeflag: tar.TypeReg})
+		_, _ = tw.Write([]byte("package main\n"))
+		_ = tw.Close()
+		_ = gz.Close()
+	}))
+	t.Cleanup(archive.Close)
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, `{}`) }))
+	t.Cleanup(hive.Close)
+	w := &reviewWorker{state: localState{Hive: hive.URL, Credential: "bee_test"}, client: httpClient(), claude: script}
+	task := beewire.AgentReviewTask{ID: "t", Kind: beewire.AgentTaskSecurity, Executor: beewire.AgentReviewClaude, ArchiveURL: archive.URL, Model: "claude-sonnet-5-5", CapUSD: "1.00", Schema: json.RawMessage(`{}`), Deadline: time.Now().Add(time.Minute)}
+	result := w.review(context.Background(), task)
+	var output struct {
+		Findings []struct {
+			Title string `json:"title"`
+		} `json:"findings"`
+	}
+	if result.Outcome != beewire.AgentReviewCompleted || len(result.Comments) != 0 || json.Unmarshal(result.Output, &output) != nil || len(output.Findings) != 1 || output.Findings[0].Title != "SQL injection" {
+		t.Fatalf("security task result: %+v output=%s", result, result.Output)
+	}
+	if result.Usage["claude-sonnet-5-5"].Input != 7 {
+		t.Fatalf("usage: %+v", result.Usage)
+	}
+	// The same output on a review task is a review with no comments, and
+	// nothing is passed through.
+	task.Kind = ""
+	if result := w.review(context.Background(), task); result.Outcome != beewire.AgentReviewCompleted || result.Output != nil || len(result.Comments) != 0 {
+		t.Fatalf("review task result: %+v", result)
+	}
+	for _, structured := range []string{"", "null", " ", "{"} {
+		for _, kind := range []string{"", beewire.AgentTaskReview, beewire.AgentTaskSecurity} {
+			if _, ok := reviewCompleted(beewire.AgentReviewTask{Kind: kind}, nil, json.RawMessage(structured)); ok {
+				t.Fatalf("structured output %q counted as a finished %q task", structured, kind)
+			}
+		}
+	}
+}
+
+// Each claim names the task kinds the Bee runs, so Hive hands a kind only to
+// a Bee that returns its result.
+func TestReviewClaimNamesTheTaskKinds(t *testing.T) {
+	claims := make(chan beewire.AgentReviewClaim, 1)
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/bee/agent-review/claim" {
+			var claim beewire.AgentReviewClaim
+			_ = json.NewDecoder(r.Body).Decode(&claim)
+			select {
+			case claims <- claim:
+			default:
+			}
+		}
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(hive.Close)
+	w := &reviewWorker{state: localState{Hive: hive.URL, Credential: "bee_test"}, client: httpClient(), claude: "/bin/true", enabled: true, running: map[string]*reviewActive{}}
+	w.claim(context.Background())
+	select {
+	case claim := <-claims:
+		if !slices.Contains(claim.Kinds, beewire.AgentTaskReview) || !slices.Contains(claim.Kinds, beewire.AgentTaskSecurity) {
+			t.Fatalf("claim kinds: %v", claim.Kinds)
+		}
+	default:
+		t.Fatal("the Bee did not claim")
+	}
+}
+
+// A Hive from before task kinds refuses a body with a field it does not
+// know. The Bee then claims as an older Bee does, and goes on taking review
+// tasks from that Hive.
+func TestReviewClaimsWithoutKindsFromAHiveThatRefusesThem(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []string
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/bee/agent-review/claim" {
+			_, _ = io.WriteString(w, `{}`)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(raw))
+		mu.Unlock()
+		decoder := json.NewDecoder(strings.NewReader(string(raw)))
+		decoder.DisallowUnknownFields()
+		var claim struct {
+			Running       []string `json:"running"`
+			ClaudeVersion string   `json:"claude_version"`
+			Executors     []string `json:"executors"`
+		}
+		if decoder.Decode(&claim) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"code":"invalid_json","message":"invalid request format"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(hive.Close)
+	w := &reviewWorker{state: localState{Hive: hive.URL, Credential: "bee_test"}, client: httpClient(), claude: "/bin/true", enabled: true, running: map[string]*reviewActive{}}
+	w.claim(context.Background())
+	w.claim(context.Background())
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 3 || !strings.Contains(bodies[0], `"kinds"`) || strings.Contains(bodies[1], `"kinds"`) || strings.Contains(bodies[2], `"kinds"`) {
+		t.Fatalf("claims sent to a Hive that refuses task kinds: %q", bodies)
 	}
 }

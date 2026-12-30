@@ -3,6 +3,7 @@
 package bee
 
 import (
+	"context"
 	"net"
 
 	"github.com/tokhive/bee/localpipe"
@@ -12,6 +13,10 @@ import (
 // configPath serves its control interface on.
 func controlSocketPath(configPath string) string {
 	return localpipe.Name(configPath)
+}
+
+func dialControl(ctx context.Context, path string) (net.Conn, error) {
+	return localpipe.Dial(ctx, path)
 }
 
 // listenControl serves the pipe to the user running Bee only. The caller

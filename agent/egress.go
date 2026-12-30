@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -36,24 +35,31 @@ type egressConfig struct {
 	desktopProxy bool
 	// hiveProxy is set when the desktop app's network settings also send
 	// Bee's connections to Hive through that proxy.
-	hiveProxy          bool
-	Targets            []string           `json:"targets"`
-	InboxKeyID         string             `json:"inbox_key_id"`
-	Credential         tee.Secret         `json:"credential"`
-	Codex              *codexSource       `json:"codex,omitempty"`
-	Claude             *claudeSource      `json:"claude,omitempty"`
-	Antigravity        *antigravitySource `json:"antigravity,omitempty"`
-	OpenAIAPI          *openaiAPISource   `json:"openai_api,omitempty"`
-	ClaudeAPI          *officialAPISource `json:"claude_api,omitempty"`
-	GeminiAPI          *officialAPISource `json:"gemini_api,omitempty"`
-	VertexAPI          *officialAPISource `json:"vertex_api,omitempty"`
-	Reseller           *resellerSource    `json:"reseller,omitempty"`
-	Capabilities       *capabilitySource  `json:"capabilities,omitempty"`
-	sessionMu          sync.Mutex
-	session            *relay.Session
-	sessionGen         uint64
-	capabilitySequence int64
-	// review runs Agent mode review tasks, nil when the Bee cannot.
+	hiveProxy bool
+	// keysLater leaves each key file to be read when its source
+	// synchronizes, as the desktop app's Bee does (readEgressKeysLater).
+	keysLater    bool
+	Targets      []string           `json:"targets"`
+	InboxKeyID   string             `json:"inbox_key_id"`
+	Credential   tee.Secret         `json:"credential"`
+	Codex        *codexSource       `json:"codex,omitempty"`
+	Claude       *claudeSource      `json:"claude,omitempty"`
+	Antigravity  *antigravitySource `json:"antigravity,omitempty"`
+	OpenAIAPI    *openaiAPISource   `json:"openai_api,omitempty"`
+	ClaudeAPI    *officialAPISource `json:"claude_api,omitempty"`
+	GeminiAPI    *officialAPISource `json:"gemini_api,omitempty"`
+	VertexAPI    *officialAPISource `json:"vertex_api,omitempty"`
+	ZhipuAPI     *officialAPISource `json:"zhipu_api,omitempty"`
+	ZhipuCoding  *officialAPISource `json:"zhipu_coding,omitempty"`
+	KimiCoding   *officialAPISource `json:"kimi_coding,omitempty"`
+	KimiAPI      *officialAPISource `json:"kimi_api,omitempty"`
+	DeepSeekAPI  *officialAPISource `json:"deepseek_api,omitempty"`
+	Reseller     *resellerSource    `json:"reseller,omitempty"`
+	Capabilities *capabilitySource  `json:"capabilities,omitempty"`
+	Residential  *residentialConfig `json:"residential,omitempty"`
+	residential  *residential
+	// review runs Agent mode review tasks. A Bee that serves the control
+	// interface makes it before it serves it; connect makes it otherwise.
 	review *reviewWorker
 	// synchronizeOverride replaces the platform workers in connection tests.
 	synchronizeOverride     func(context.Context, localState, string, io.Writer) (<-chan error, func())
@@ -80,6 +86,8 @@ type egressConfig struct {
 	antigravityCapabilityWanted atomic.Bool
 	pacer                       syncPacer
 	failures                    *egressFailures
+	// openaiKeys are the sources of openai_api's key_files (openaiAPIKeys).
+	openaiKeys []*officialAPISource
 	// sourceSet holds the account sources, which can change while connected.
 	sourcesOnce sync.Once
 	sourceSet   *sourceSet
@@ -87,26 +95,101 @@ type egressConfig struct {
 	// account source, so one can be added while connected.
 	liveSources bool
 	// streams counts the streams bridged to each upstream right now, so an
-	// account can be removed once its work has finished.
+	// account can be removed once its work has finished. active counts all
+	// bridged streams, including residential ones, for graceful drain.
 	streamsMu sync.Mutex
 	streams   map[string]int
+	active    int
+	// status tells the stream handler whether the Bee is draining.
+	status *runStatus
 }
 
-func (cfg *egressConfig) streamOpened(host string) func() {
+// setDrainStatus points the egress handler at the run's drain state.
+func (cfg *egressConfig) setDrainStatus(status *runStatus) {
+	if cfg != nil {
+		cfg.status = status
+	}
+}
+
+func (cfg *egressConfig) drainController() *drainController {
+	if cfg == nil || cfg.status == nil {
+		return nil
+	}
+	return cfg.status.drainController()
+}
+
+// admitStream checks the drain state and registers one active stream under the
+// drain controller's admission gate, so a drain cannot finish in the gap.
+func (cfg *egressConfig) admitStream(host string) (func(), bool) {
+	dc := cfg.drainController()
+	if dc == nil {
+		return cfg.beginStream(host), true
+	}
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+	if dc.draining || dc.stopping {
+		return nil, false
+	}
+	return cfg.beginStream(host), true
+}
+
+// admitLeaseStream registers a residential stream on an already signed lease.
+// While draining, only leases this Bee had already admitted before the drain
+// began are in-flight work: a lease first seen after draining started would
+// extend shutdown indefinitely.
+func (cfg *egressConfig) admitLeaseStream(token string) (func(), bool) {
+	dc := cfg.drainController()
+	if dc == nil {
+		return cfg.beginStream(""), true
+	}
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+	if dc.stopping {
+		return nil, false
+	}
+	if dc.draining && !cfg.residential.admittedLease(token) {
+		return nil, false
+	}
+	return cfg.beginStream(""), true
+}
+
+// beginStream counts one active stream; host, when set, is also counted for
+// account removal waits.
+func (cfg *egressConfig) beginStream(host string) func() {
 	cfg.streamsMu.Lock()
 	if cfg.streams == nil {
 		cfg.streams = map[string]int{}
 	}
-	cfg.streams[host]++
+	if host != "" {
+		cfg.streams[host]++
+	}
+	cfg.active++
 	cfg.streamsMu.Unlock()
 	return func() {
 		cfg.streamsMu.Lock()
-		cfg.streams[host]--
-		if cfg.streams[host] == 0 {
-			delete(cfg.streams, host)
+		if host != "" {
+			cfg.streams[host]--
+			if cfg.streams[host] == 0 {
+				delete(cfg.streams, host)
+			}
+		}
+		if cfg.active > 0 {
+			cfg.active--
 		}
 		cfg.streamsMu.Unlock()
 	}
+}
+
+func (cfg *egressConfig) streamOpened(host string) func() {
+	return cfg.beginStream(host)
+}
+
+// activeStreamCount is how many streams are bridged right now across every
+// upstream, including residential egress.
+func (cfg *egressConfig) activeStreamCount() int {
+	cfg.streamsMu.Lock()
+	defer cfg.streamsMu.Unlock()
+	return cfg.active
 }
 
 // activeStreams is how many streams are bridged to host now.
@@ -124,7 +207,7 @@ func (cfg *egressConfig) useStateDirectory(directory string) {
 	if cfg == nil || directory == "" {
 		return
 	}
-	cooldown := cooldownStore{path: filepath.Join(directory, "capability-cooldown.json")}
+	cooldown := cooldownStoreIn(directory)
 	if cfg.Claude != nil {
 		cfg.Claude.capabilities.cooldown = cooldown
 	}
@@ -163,10 +246,11 @@ func (cfg *egressConfig) configures(field string) bool {
 	return false
 }
 
-// officialAPIs lists the official Platform keys this Bee contributes.
+// officialAPIs lists the official Platform keys this Bee contributes, each of
+// several OpenAI API keys on its own.
 func (cfg *egressConfig) officialAPIs() []*officialAPISource {
-	sources := []*officialAPISource{}
-	for _, source := range []*officialAPISource{cfg.OpenAIAPI, cfg.ClaudeAPI, cfg.GeminiAPI, cfg.VertexAPI} {
+	sources := cfg.openaiAPIKeys()
+	for _, source := range []*officialAPISource{cfg.ClaudeAPI, cfg.GeminiAPI, cfg.VertexAPI, cfg.ZhipuAPI, cfg.ZhipuCoding, cfg.KimiCoding, cfg.KimiAPI, cfg.DeepSeekAPI} {
 		if source != nil {
 			sources = append(sources, source)
 		}
@@ -174,7 +258,64 @@ func (cfg *egressConfig) officialAPIs() []*officialAPISource {
 	return sources
 }
 
+// keyUpstreams is the targets the official API keys and the reseller supply
+// need, which outlive any subscription account sharing one of them.
+func (cfg *egressConfig) keyUpstreams() []string {
+	var targets []string
+	for _, source := range cfg.officialAPIs() {
+		targets = append(targets, source.spec().target)
+	}
+	if cfg.Reseller != nil {
+		targets = append(targets, resellerEndpoints[cfg.Reseller.Reseller].target)
+	}
+	return targets
+}
+
 func readEgress(ctx context.Context, path string) (*egressConfig, error) {
+	cfg, err := readEgressShape(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := cfg.validate(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// readEgressKeysLater is readEgress for the desktop app's Bee: a key file
+// is not read until its source synchronizes, so one that cannot be read
+// pauses that key alone, which the key list shows with its problem, and
+// keeps neither Bee nor the other keys and accounts from running.
+func readEgressKeysLater(path string) (*egressConfig, error) {
+	cfg, err := readEgressShape(path)
+	if err != nil {
+		return nil, err
+	}
+	cfg.keysLater = true
+	if err := cfg.validate(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// readEgressShape reads the egress configuration as private, strict JSON
+// without checking what it names, such as whether each key file can be read:
+// enough to show the keys and to repair one that cannot.
+func readEgressShape(path string) (*egressConfig, error) {
+	raw, err := readEgressFile(path)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := decodeEgress(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// readEgressFile is the egress configuration as it is written, once it is
+// known to be a private regular file.
+func readEgressFile(path string) ([]byte, error) {
 	info, err := os.Lstat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -201,14 +342,7 @@ func readEgress(ctx context.Context, path string) (*egressConfig, error) {
 	if len(raw) > 65536 {
 		return nil, fail("BEE-CONFIG-TOO-LARGE", path)
 	}
-	cfg, err := decodeEgress(raw)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	if err := cfg.validate(); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	return cfg, nil
+	return raw, nil
 }
 
 // decodeEgress parses the configuration strictly and says where it is wrong.
@@ -273,7 +407,8 @@ func jsonKind(t reflect.Type) string {
 }
 
 func (cfg *egressConfig) validate() error {
-	if len(cfg.Targets) == 0 {
+	residentialEnabled := cfg.Residential != nil && cfg.Residential.Enabled
+	if len(cfg.Targets) == 0 && !residentialEnabled {
 		return fail("BEE-CONFIG-NO-TARGETS", "")
 	}
 	if len(cfg.Targets) > 16 {
@@ -286,11 +421,15 @@ func (cfg *egressConfig) validate() error {
 			return fail("BEE-CONFIG-TARGET-FORMAT", strconv.Quote(target))
 		}
 	}
+	residentialOnly := residentialEnabled && len(cfg.Targets) == 0
 	if cfg.dynamicAuthorization() {
 		if cfg.Credential != (tee.Secret{}) {
 			return fail("BEE-CONFIG-STATIC-MIXED", "")
 		}
 		// The live synchronizer reads the source so re-login can recover without restarting Bee.
+	} else if residentialOnly {
+		// A Bee selling only residential egress has no model credential to
+		// register. It still authenticates to Hive with its device credential.
 	} else if cfg.Credential == (tee.Secret{}) {
 		return fail("BEE-CONFIG-NO-SOURCE", "")
 	} else if cfg.Credential.Token == "" || cfg.Credential.Validate() != nil {
@@ -321,13 +460,43 @@ func (cfg *egressConfig) validate() error {
 	if cfg.VertexAPI != nil {
 		cfg.VertexAPI.platform = &vertexAPI
 	}
+	if cfg.ZhipuAPI != nil {
+		cfg.ZhipuAPI.platform = &zhipuAPI
+	}
+	if cfg.ZhipuCoding != nil {
+		cfg.ZhipuCoding.platform = &zhipuCoding
+	}
+	if cfg.KimiCoding != nil {
+		cfg.KimiCoding.platform = &kimiCoding
+	}
+	if cfg.KimiAPI != nil {
+		cfg.KimiAPI.platform = &kimiAPI
+	}
+	if cfg.DeepSeekAPI != nil {
+		cfg.DeepSeekAPI.platform = &deepseekAPI
+	}
+	for _, source := range []*officialAPISource{cfg.OpenAIAPI, cfg.ClaudeAPI, cfg.GeminiAPI, cfg.VertexAPI, cfg.ZhipuAPI, cfg.ZhipuCoding, cfg.KimiCoding, cfg.KimiAPI, cfg.DeepSeekAPI} {
+		if source == nil {
+			continue
+		}
+		if err := source.validateKeyFiles(); err != nil {
+			return err
+		}
+	}
 	for _, source := range cfg.officialAPIs() {
-		if err := source.validate(); err != nil {
+		if err := source.validate(!cfg.keysLater); err != nil {
+			return err
+		}
+	}
+	// Keys read later are told apart when they synchronize, a duplicate
+	// supplied once.
+	if !cfg.keysLater {
+		if err := cfg.distinctOpenAIAPIKeys(); err != nil {
 			return err
 		}
 	}
 	if cfg.Reseller != nil {
-		if err := cfg.Reseller.validate(); err != nil {
+		if err := cfg.Reseller.validate(!cfg.keysLater); err != nil {
 			return err
 		}
 	}
@@ -358,6 +527,16 @@ func (cfg *egressConfig) validate() error {
 			}
 		}
 	}
+	if residentialEnabled {
+		if cfg.Residential.AllowPrivate {
+			return fail("BEE-CONFIG-EGRESS-PRIVATE", "")
+		}
+		plane, err := newResidential(cfg.Residential)
+		if err != nil {
+			return err
+		}
+		cfg.residential = plane
+	}
 	return cfg.applyProxy()
 }
 
@@ -373,17 +552,20 @@ func (cfg *egressConfig) applyProxy() error {
 		for _, source := range cfg.officialAPIs() {
 			source.transport = official
 		}
+		// Through the same proxy, as the client those requests name.
+		codex := codexCLITransport(address)
 		if cfg.Codex != nil {
-			cfg.Codex.transport = official
+			cfg.Codex.transport = codex
 		}
 		if cfg.Capabilities != nil {
-			cfg.Capabilities.transport = official
+			cfg.Capabilities.transport = codex
 		}
 		if cfg.Claude != nil {
 			cfg.Claude.transport = official
 		}
 		if cfg.Antigravity != nil {
-			cfg.Antigravity.transport = official
+			// Through the same proxy, as the client those requests name.
+			cfg.Antigravity.transport = antigravityCLITransport(address)
 		}
 		if cfg.Reseller != nil {
 			cfg.Reseller.transport = official
@@ -406,7 +588,7 @@ func (cfg *egressConfig) loopbackTargets() bool {
 }
 
 func (cfg *egressConfig) dynamicAuthorization() bool {
-	return cfg.liveSources || cfg.synchronizeOverride != nil || cfg.Codex != nil || cfg.Claude != nil || cfg.Antigravity != nil || cfg.Reseller != nil || cfg.OpenAIAPI != nil || cfg.ClaudeAPI != nil || cfg.GeminiAPI != nil || cfg.VertexAPI != nil
+	return cfg.liveSources || cfg.synchronizeOverride != nil || cfg.Codex != nil || cfg.Claude != nil || cfg.Antigravity != nil || cfg.Reseller != nil || cfg.OpenAIAPI != nil || cfg.ClaudeAPI != nil || cfg.GeminiAPI != nil || cfg.VertexAPI != nil || cfg.ZhipuAPI != nil || cfg.ZhipuCoding != nil || cfg.KimiCoding != nil || cfg.KimiAPI != nil || cfg.DeepSeekAPI != nil
 }
 
 func (cfg *egressConfig) accountMessage(out io.Writer, state, message string) {
@@ -433,6 +615,9 @@ func (cfg *egressConfig) synchronize(ctx context.Context, state localState, leas
 	cfg.pacer.unsettled()
 	if !known {
 		if err := callState(ctx, httpClient(), state, "/api/bee/platforms/openai/account", "GET", nil, &observed); err != nil {
+			if sourceErr != nil {
+				return &unreadSourceError{err}
+			}
 			return err
 		}
 	}
@@ -440,7 +625,7 @@ func (cfg *egressConfig) synchronize(ctx context.Context, state localState, leas
 		cfg.authorization = nil
 		if force || cfg.lastAccountState != "source_unavailable" || time.Since(cfg.lastRegistration) >= 10*time.Second {
 			if err := callState(ctx, httpClient(), state, "/api/bee/platforms/openai/account/source", "PUT", map[string]string{"lease": lease}, nil); err != nil {
-				return err
+				return &unreadSourceError{err}
 			}
 			cfg.lastRegistration = time.Now()
 		}
@@ -460,7 +645,8 @@ func (cfg *egressConfig) synchronize(ctx context.Context, state localState, leas
 		slog.Info("openai authorization stale; refresh requested", "module", "maintenance")
 	}
 	if result.Account.Status == "account_in_use" {
-		cfg.accountMessage(out, "account_in_use", accountStateLabels["account_in_use"]+"; new OpenAI jobs paused")
+		label, _ := accountStateLabel(result.Account)
+		cfg.accountMessage(out, "account_in_use", label+"; new OpenAI jobs paused")
 		return nil
 	}
 	if result.Account.Status == "confirmation_required" {
@@ -482,10 +668,10 @@ func (cfg *egressConfig) synchronize(ctx context.Context, state localState, leas
 		if err != nil {
 			cfg.authorization = nil
 			if stopErr := callState(ctx, httpClient(), state, "/api/bee/platforms/openai/account/source", "PUT", map[string]string{"lease": lease}, nil); stopErr != nil {
-				return stopErr
+				return sourceStopFailed(err, stopErr)
 			}
 			cfg.accountMessage(out, "maintenance_wait", "new OpenAI jobs paused; waiting for official Codex authorization recovery: "+err.Error())
-			return nil
+			return sourceStopped(err)
 		}
 		cfg.authorization, cfg.maintenanceTask = &credential, task
 		slog.Info("openai maintenance task completed", "module", "maintenance", "task", task.ID)
@@ -494,7 +680,7 @@ func (cfg *egressConfig) synchronize(ctx context.Context, state localState, leas
 			if errors.Is(err, errCodexExpired) || errors.As(err, &failure) && failure.Code == "invalid_codex_authorization" {
 				cfg.authorization = nil
 				if stopErr := callState(ctx, httpClient(), state, "/api/bee/platforms/openai/account/source", "PUT", map[string]string{"lease": lease}, nil); stopErr != nil {
-					return stopErr
+					return &unreadSourceError{stopErr}
 				}
 				cfg.accountMessage(out, "maintenance_wait", "OpenAI authorization expired during synchronization; waiting for a new authorization maintenance task")
 				return nil
@@ -510,7 +696,7 @@ func (cfg *egressConfig) synchronize(ctx context.Context, state localState, leas
 		cfg.capabilityWanted.Store(false)
 		cfg.capabilityReportPending = true
 		if err := cfg.synchronizeCapabilities(ctx, state, lease, force); err != nil {
-			return err
+			return &submittedError{err}
 		}
 		if cfg.announceReady {
 			cfg.announceReady = false
@@ -652,46 +838,47 @@ func (c *countingConn) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func (cfg *egressConfig) start(ctx context.Context, conn *websocket.Conn, out io.Writer) *relay.Session {
+// start serves one connection. hiveKey is EgressPublicKeyHeader from Hive's
+// answer to it, the key leases on this connection are verified with.
+func (cfg *egressConfig) start(ctx context.Context, conn *websocket.Conn, out io.Writer, identity *beewire.Identity, hiveKey string) *relay.Session {
 	if cfg.failures == nil {
 		cfg.failures = newEgressFailures()
 	}
-	session := relay.New(ctx, conn, tunnel.High, cfg.serveStream(out), relay.Options{MaxStreams: relay.BeeStreams})
-	// Online and offline transitions are serialized on sessionMu together with
-	// the generation, so a slow disconnect handler cannot arm the destruction
-	// deadline after the next connection has already cancelled it.
-	cfg.sessionMu.Lock()
-	cfg.session = session
-	cfg.sessionGen++
-	generation := cfg.sessionGen
-	cfg.sessionMu.Unlock()
-	go func() {
-		<-session.Context.Done()
-		cfg.sessionMu.Lock()
-		if cfg.session != session || cfg.sessionGen != generation {
-			cfg.sessionMu.Unlock()
-			return
+	if cfg.residential != nil {
+		var seller string
+		if identity != nil {
+			// The device ID is what Hive lists and dials by, so the token must
+			// name the same seller or the lease is refused here.
+			seller = identity.ID
+		} else {
+			slog.Warn("residential egress unusable: Bee has no identity", "module", "egress")
 		}
-		cfg.session = nil
-		cfg.sessionMu.Unlock()
-	}()
-	return session
+		key, err := beewire.ParseEgressPublicKey(hiveKey)
+		if err != nil {
+			// A Hive that does not sell egress sends no key; leases are then
+			// refused rather than trusted unverified.
+			key = nil
+			slog.Warn("residential egress unusable: Hive sent no lease key on this connection", "module", "egress", "header", beewire.EgressPublicKeyHeader)
+		}
+		cfg.residential.setConnection(seller, key)
+	}
+	return relay.New(ctx, conn, tunnel.High, cfg.serveStream(out), relay.Options{MaxStreams: relay.BeeStreams})
 }
 
-// egressOpenLimit bounds the open metadata of an egress stream. A control
-// stream is small too; anything larger is not one this Bee sent.
-const egressOpenLimit = 1024
-
-// serveStream bridges one stream Hive opened to its upstream target. The
-// Bee hosts no sandboxes: it carries only TEE-mediated egress and sends its
-// own control streams.
+// serveStream bridges one stream Hive opened to its upstream target.
 func (cfg *egressConfig) serveStream(out io.Writer) func(context.Context, *tunnel.Stream, []byte) {
 	return func(live context.Context, stream *tunnel.Stream, metadata []byte) {
 		var open struct {
-			Host string `json:"host"`
+			Host  string `json:"host"`
+			Lease string `json:"lease,omitempty"`
+			// Entry names the Hive endpoint the buyer came in through (a
+			// CONNECT proxy or the VLESS listener). The Bee serves both the
+			// same way; it is here so an operator can tell which path a
+			// refused or stalled stream used.
+			Entry string `json:"entry,omitempty"`
 			beewire.Control
 		}
-		if len(metadata) > egressOpenLimit || json.Unmarshal(metadata, &open) != nil {
+		if len(metadata) > 4096 || json.Unmarshal(metadata, &open) != nil {
 			egressDebug("stream rejected: unreadable open metadata (%d bytes)", len(metadata))
 			cfg.failures.report(out, failf("BEE-EGRESS-METADATA", "%d bytes", len(metadata)), "")
 			return
@@ -700,13 +887,36 @@ func (cfg *egressConfig) serveStream(out io.Writer) func(context.Context, *tunne
 			cfg.control(open.Control)
 			return
 		}
+		if open.Lease != "" {
+			if cfg.residential == nil {
+				egressDebug("stream rejected: residential egress is not configured")
+				return
+			}
+			// A stream on a lease this Bee already admitted is in-flight work:
+			// it continues while draining and holds the graceful stop open.
+			release, ok := cfg.admitLeaseStream(open.Lease)
+			if !ok {
+				_ = stream.Reset()
+				return
+			}
+			defer release()
+			egressDebug("residential stream for %q entered through %q", open.Host, open.Entry)
+			cfg.residential.serve(live, stream, open.Host, open.Lease)
+			return
+		}
 		egressDebug("stream opened for %q", open.Host)
 		if !cfg.allowed(open.Host) {
 			egressDebug("stream rejected: %q is not in the target allowlist %v", open.Host, cfg.Targets)
 			cfg.failures.report(out, fail("BEE-EGRESS-NOT-ALLOWED", strconv.Quote(open.Host)), open.Host)
 			return
 		}
-		defer cfg.streamOpened(open.Host)()
+		release, ok := cfg.admitStream(open.Host)
+		if !ok {
+			egressDebug("stream rejected: the Bee is draining")
+			_ = stream.Reset()
+			return
+		}
+		defer release()
 		live, timing := startBeeStream(live, open.Host, cfg.ConnectProxy != "")
 		upstream, err := cfg.dialEgress(live, open.Host)
 		timing.Open(err)

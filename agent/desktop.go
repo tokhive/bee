@@ -75,10 +75,22 @@ type desktopRunner struct {
 	localClaude func(context.Context) (*claudeSource, claudeCredential, error)
 	// drainTimeout bounds how long removing an account waits for its
 	// streams; confirmWindow and confirmPoll bound confirming a new account.
+	// keyListing, set by tests, stands in for the providers' model
+	// listings when a key is checked.
+	keyListing string
+	// keyUsage keeps what Zhipu last said its keys have left.
+	keyUsage      keyUsages
 	drainTimeout  time.Duration
 	confirmWindow time.Duration
 	confirmPoll   time.Duration
 	accountsMu    sync.Mutex
+
+	// sharing is the startSharing run in progress per platform, so removing
+	// the account can stop it before pausing the platform: otherwise its
+	// resume could reach Hive after the pause and reopen dispatch while the
+	// account's streams drain.
+	sharingMu sync.Mutex
+	sharing   map[string]*sharingRun
 
 	mu      sync.Mutex
 	pairing pairingStatus
@@ -109,7 +121,7 @@ func newDesktopRunner(configPath string, egress *egressConfig, status *runStatus
 }
 
 // runDesktop is bee run --desktop. The caller holds the configuration lock.
-func runDesktop(ctx context.Context, configPath, egressPath string, out io.Writer) error {
+func runDesktop(ctx context.Context, configPath, egressPath string, drainBudget time.Duration, out io.Writer) error {
 	state, err := readState(configPath)
 	if err != nil {
 		return err
@@ -121,7 +133,7 @@ func runDesktop(ctx context.Context, configPath, egressPath string, out io.Write
 	}
 	egress := &egressConfig{}
 	if egressPath != "" {
-		if egress, err = readEgress(ctx, egressPath); err != nil {
+		if egress, err = readEgressKeysLater(egressPath); err != nil {
 			return err
 		}
 		egress.useStateDirectory(filepath.Dir(configPath))
@@ -153,9 +165,12 @@ func runDesktop(ctx context.Context, configPath, egressPath string, out io.Write
 		notify(console, slog.LevelWarn, "accounts", "account records unavailable", "error", err.Error())
 	}
 	ctx = withRunStatus(ctx, status)
+	egress.review = newReviewWorker(ctx, reviewProxyOf(egress), status)
+	runCtx, stopDrain := withDrainControlFor(ctx, status, egress, drainBudget)
+	defer stopDrain()
 	defer serveControl(configPath, egress, status, runner, console)()
-	go runner.completeIdentitiesEvery(ctx, 30*time.Second)
-	return runWithTelemetry(ctx, runner.run)
+	go runner.completeIdentitiesEvery(runCtx, 30*time.Second)
+	return runWithTelemetry(runCtx, runner.run)
 }
 
 // run keeps the paired device connected until ctx ends. It returns only then.
@@ -244,7 +259,20 @@ func (r *desktopRunner) cancelPairing() {
 func (r *desktopRunner) shareHandedOver() {
 	records := r.handedOver
 	r.handedOver = nil
-	go r.share(records)
+	go r.shareAgain(records)
+}
+
+// shareAgain shares released accounts again from outside accountsMu: it
+// takes the lock, so the sharing cannot interleave with a removal, and skips
+// accounts removed since they were released.
+func (r *desktopRunner) shareAgain(records []accountRecord) {
+	r.accountsMu.Lock()
+	defer r.accountsMu.Unlock()
+	records = slices.DeleteFunc(records, func(record accountRecord) bool {
+		_, ok := r.account(record.ID)
+		return !ok
+	})
+	r.share(records)
 }
 
 // startPairing asks Hive for a pairing code for a new device credential and
@@ -278,7 +306,7 @@ func (r *desktopRunner) startPairing(ctx context.Context, hive, name string, acc
 	defer cancelRequest()
 	var pair beewire.Pairing
 	if err := call(request, r.client, origin, "/api/bee/pairings", "POST", "", beewire.StartPairing{Name: next.Name, CredentialHash: hex.EncodeToString(hash[:])}, &pair); err != nil {
-		r.share(handedOver)
+		r.shareAgain(handedOver)
 		return pairingStatus{}, err
 	}
 	link := pair.VerificationURI + "?code=" + url.QueryEscape(pair.UserCode)

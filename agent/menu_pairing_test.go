@@ -120,7 +120,7 @@ func TestMenuPairOffersTheDefaultHive(t *testing.T) {
 		t.Fatal(e)
 	}
 	text := out.String()
-	if !strings.Contains(text, "["+DefaultHive+"]: ") || !strings.Contains(text, "设备名称") {
+	if !strings.Contains(text, "回车使用 "+DefaultHive+"；") || !strings.Contains(text, "设备名称") {
 		t.Fatal(text)
 	}
 }
@@ -224,11 +224,11 @@ func TestMenuSupplyCancellationNeverWritesRemote(t *testing.T) {
 		json.NewEncoder(w).Encode(beewire.PlatformSupply{Platform: "openai"})
 	}))
 	defer server.Close()
-	m, _ := pairedMenu(t, "1\n0\n")
+	m, _ := pairedMenu(t, "0\n")
 	state, _ := readState(m.configPath)
 	state.Hive = server.URL
 	saveState(m.configPath, state)
-	if e := m.changeSupply(false); e != nil {
+	if e := m.toggleSupply("openai"); e != nil {
 		t.Fatal(e)
 	}
 	if writes != 0 {
@@ -241,17 +241,18 @@ func TestMenuSupplyResumeDoesNotClaimReady(t *testing.T) {
 		if r.Method == "PUT" {
 			writes++
 		}
-		json.NewEncoder(w).Encode(beewire.PlatformSupply{Platform: "openai", Ready: false, Reasons: []string{"offline"}})
+		// Paused until the resume lands.
+		json.NewEncoder(w).Encode(beewire.PlatformSupply{Platform: "openai", Paused: writes == 0, Ready: false, Reasons: []string{"offline"}})
 	}))
 	defer server.Close()
-	m, out := pairedMenu(t, "1\n1\n")
+	m, out := pairedMenu(t, "1\n")
 	state, _ := readState(m.configPath)
 	state.Hive = server.URL
 	saveState(m.configPath, state)
-	if e := m.changeSupply(false); e != nil {
+	if e := m.toggleSupply("openai"); e != nil {
 		t.Fatal(e)
 	}
-	if writes != 1 || !strings.Contains(out.String(), "暂不可接单") {
+	if writes != 1 || !strings.Contains(out.String(), "恢复 OpenAI (Codex) 的新任务接单") || !strings.Contains(out.String(), "暂不可接单") {
 		t.Fatal(writes, out.String())
 	}
 }

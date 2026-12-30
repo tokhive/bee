@@ -575,18 +575,19 @@
   },
   {
    "code": "account_not_registered",
-   "category": "syncing",
+   "category": "action",
+   "action": "relogin",
    "title": {
-    "en": "Syncing",
-    "zh": "正在同步"
+    "en": "No account signed in",
+    "zh": "没有登录账号"
    },
    "cause": {
-    "en": "Bee has not registered this account with TokHive yet.",
-    "zh": "Bee 还没把这个账号登记到 TokHive。"
+    "en": "TokHive has no account from this computer for this platform.",
+    "zh": "TokHive 上没有这台电脑在这个平台的账号。"
    },
    "fix": {
-    "en": "Keep Bee running; it usually takes a few minutes.",
-    "zh": "请保持 Bee 运行，通常需要几分钟。"
+    "en": "Sign in to the account you share again. Bee registers it by itself.",
+    "zh": "请重新登录要共享的账号，Bee 会自动登记。"
    }
   },
   {
@@ -602,8 +603,25 @@
     "zh": "这个 Google 账号已被另一个 TokHive 账号使用。"
    },
    "fix": {
-    "en": "Use a different account, or ask the other person to release it in TokHive.",
-    "zh": "你可以换用其他账号，或请对方在 TokHive 中释放它。"
+    "en": "Use a different account, or ask the other person to release it: in their Bee, or on the Devices page of the TokHive console while their Bee is offline.",
+    "zh": "你可以换用其他账号，或请对方释放它：在对方的 Bee 中删除账号，或在其 Bee 离线时到 TokHive 控制台“设备”页释放。"
+   }
+  },
+  {
+   "code": "antigravity_account_released",
+   "category": "action",
+   "action": "remove_account",
+   "title": {
+    "en": "Released by TokHive",
+    "zh": "已被管理员释放"
+   },
+   "cause": {
+    "en": "A TokHive administrator released this Google account from you, so you cannot share it again.",
+    "zh": "TokHive 管理员已将这个 Google 账号从你名下释放，你不能再共享它。"
+   },
+   "fix": {
+    "en": "Use a different account. If you think this is a mistake, contact TokHive support.",
+    "zh": "请换用其他账号；如果你认为有误，请联系 TokHive 客服。"
    }
   },
   {
@@ -761,8 +779,25 @@
     "zh": "这个 Claude 账号已被另一个 TokHive 账号使用。"
    },
    "fix": {
-    "en": "Use a different account, or ask the other person to release it in TokHive.",
-    "zh": "你可以换用其他账号，或请对方在 TokHive 中释放它。"
+    "en": "Use a different account, or ask the other person to release it: in their Bee, or on the Devices page of the TokHive console while their Bee is offline.",
+    "zh": "你可以换用其他账号，或请对方释放它：在对方的 Bee 中删除账号，或在其 Bee 离线时到 TokHive 控制台“设备”页释放。"
+   }
+  },
+  {
+   "code": "claude_account_released",
+   "category": "action",
+   "action": "remove_account",
+   "title": {
+    "en": "Released by TokHive",
+    "zh": "已被管理员释放"
+   },
+   "cause": {
+    "en": "A TokHive administrator released this Claude account from you, so you cannot share it again.",
+    "zh": "TokHive 管理员已将这个 Claude 账号从你名下释放，你不能再共享它。"
+   },
+   "fix": {
+    "en": "Use a different account. If you think this is a mistake, contact TokHive support.",
+    "zh": "请换用其他账号；如果你认为有误，请联系 TokHive 客服。"
    }
   },
   {
@@ -845,8 +880,25 @@
     "zh": "这个 ChatGPT 账号已被另一个 TokHive 账号使用。"
    },
    "fix": {
-    "en": "Use a different account, or ask the other person to release it in TokHive.",
-    "zh": "你可以换用其他账号，或请对方在 TokHive 中释放它。"
+    "en": "Use a different account, or ask the other person to release it: in their Bee, or on the Devices page of the TokHive console while their Bee is offline.",
+    "zh": "你可以换用其他账号，或请对方释放它：在对方的 Bee 中删除账号，或在其 Bee 离线时到 TokHive 控制台“设备”页释放。"
+   }
+  },
+  {
+   "code": "codex_account_released",
+   "category": "action",
+   "action": "remove_account",
+   "title": {
+    "en": "Released by TokHive",
+    "zh": "已被管理员释放"
+   },
+   "cause": {
+    "en": "A TokHive administrator released this ChatGPT account from you, so you cannot share it again.",
+    "zh": "TokHive 管理员已将这个 ChatGPT 账号从你名下释放，你不能再共享它。"
+   },
+   "fix": {
+    "en": "Use a different account. If you think this is a mistake, contact TokHive support.",
+    "zh": "请换用其他账号；如果你认为有误，请联系 TokHive 客服。"
    }
   },
   {
@@ -1120,7 +1172,6 @@
   {
    "code": "model_unavailable",
    "category": "action",
-   "action": "relogin",
    "title": {
     "en": "Plan not supported",
     "zh": "套餐暂不支持"
@@ -1349,6 +1400,86 @@
    "fix": {
     "en": "Nothing to do. Sharing resumes when the cooldown ends.",
     "zh": "不用处理，冷却结束后会自动恢复共享。"
+   }
+  },
+  {
+   "code": "submission_failed",
+   "category": "waiting",
+   "title": {
+    "en": "Can't submit",
+    "zh": "无法提交凭证"
+   },
+   "cause": {
+    "en": "Something went wrong while Bee was submitting the credential.",
+    "zh": "Bee 提交凭证时出错。"
+   },
+   "fix": {
+    "en": "Bee retries by itself. If it stays like this, export a diagnostic report and contact TokHive support.",
+    "zh": "Bee 会自动重试。如果一直这样，请导出诊断报告并联系 TokHive 客服。"
+   }
+  },
+  {
+   "code": "submission_hive_error",
+   "category": "waiting",
+   "title": {
+    "en": "Can't submit",
+    "zh": "无法提交凭证"
+   },
+   "cause": {
+    "en": "TokHive answered with an error while Bee was trying to submit the credential, so Bee could not confirm that it was submitted.",
+    "zh": "Bee 准备提交凭证时，TokHive 返回了错误，所以还没有确认提交成功。"
+   },
+   "fix": {
+    "en": "Bee retries by itself. If it stays like this, export a diagnostic report and contact TokHive support.",
+    "zh": "Bee 会自动重试。如果一直这样，请导出诊断报告并联系 TokHive 客服。"
+   }
+  },
+  {
+   "code": "submission_unreachable",
+   "category": "waiting",
+   "title": {
+    "en": "Can't submit",
+    "zh": "无法提交凭证"
+   },
+   "cause": {
+    "en": "Bee could not reach TokHive, so it could not confirm that the credential was submitted.",
+    "zh": "Bee 暂时连不上 TokHive，无法确认凭证是否已提交。"
+   },
+   "fix": {
+    "en": "Bee retries by itself; you don't need to sign in again. If it stays like this, check this computer's network.",
+    "zh": "Bee 会自动重试，不用重新登录。如果一直这样，请检查这台电脑的网络。"
+   },
+   "cause_key": {
+    "en": "Bee could not reach TokHive, so it could not confirm that the key was submitted.",
+    "zh": "Bee 暂时连不上 TokHive，无法确认凭证是否已提交。"
+   },
+   "fix_key": {
+    "en": "Bee retries by itself; you don't need to replace the key. If it stays like this, check this computer's network.",
+    "zh": "Bee 会自动重试，不用更换 Key。如果一直这样，请检查这台电脑的网络。"
+   }
+  },
+  {
+   "code": "submission_untrusted_tee",
+   "category": "waiting",
+   "title": {
+    "en": "Can't submit",
+    "zh": "无法提交凭证"
+   },
+   "cause": {
+    "en": "This version of Bee does not trust TokHive's current secure environment yet, so it has not submitted the credential. This has nothing to do with your sign-in.",
+    "zh": "这个版本的 Bee 还不信任 TokHive 当前的安全环境，所以没有提交凭证。这和你的登录无关。"
+   },
+   "fix": {
+    "en": "Bee retries by itself; you don't need to sign in again. If it stays like this, update Bee. For a test environment, use the matching test build.",
+    "zh": "Bee 会自动重试，不用重新登录。如果一直这样，请更新 Bee；连接测试环境时，请使用对应的测试版。"
+   },
+   "cause_key": {
+    "en": "This version of Bee does not trust TokHive's current secure environment yet, so it has not submitted the key. This has nothing to do with your key.",
+    "zh": "这个版本的 Bee 还不信任 TokHive 当前的安全环境，所以没有提交凭证。这和你的 Key 无关。"
+   },
+   "fix_key": {
+    "en": "Bee retries by itself; you don't need to replace the key. If it stays like this, update Bee. For a test environment, use the matching test build.",
+    "zh": "Bee 会自动重试，不用更换 Key。如果一直这样，请更新 Bee；连接测试环境时，请使用对应的测试版。"
    }
   },
   {

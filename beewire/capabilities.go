@@ -38,6 +38,22 @@ type Capabilities struct {
 	// reported and reused with the models.
 	ClientVersion string `json:"client_version,omitempty"`
 
+	// ClientBuild, for a Google account, is the build of the Antigravity CLI
+	// release in ClientVersion: the changelist its User-Agent names (cl=),
+	// read with the release off the agy on the Provider's machine. A Google
+	// report carries both or neither (ValidClientBuild).
+	ClientBuild string `json:"client_build,omitempty"`
+
+	// ClientPlatform, for an OpenAI account, is the platform part of the
+	// User-Agent a Codex on the Provider's machine writes, such as
+	// "(Mac OS 27.2.1; arm64) unknown": the machine Bee's own requests for
+	// the account (capability queries, sign-in, refresh) already name. Hive
+	// sends the account's relayed requests with it, so the upstream sees the
+	// account used from one machine. Only a ready report carries it; it is
+	// metadata, reported and reused with the models. Hive uses it only in a
+	// shape a Codex writes.
+	ClientPlatform string `json:"client_platform,omitempty"`
+
 	// Credits is the paid balance an OpenAI account holds beside its
 	// subscription, which the upstream may draw on once the subscription
 	// quota runs out. Only a ready OpenAI report carries it. While the balance
@@ -52,6 +68,20 @@ type Capabilities struct {
 	// so a level Hive has no name for is still found. A report without it is
 	// read by the level names Hive knows.
 	ThinkingLevels map[string][]string `json:"thinking_levels,omitempty"`
+
+	// ModelEnums, for a Google account, is the upstream's enum for each
+	// model it lists (MODEL_PLACEHOLDER_M532 for gemini-4-neon-high), which
+	// the Antigravity CLI names in its request labels and Hive names the same
+	// way. A model without one is sent without it.
+	ModelEnums map[string]string `json:"model_enums,omitempty"`
+
+	// Notice, on a Google report that is not ready, is what Google asked of
+	// the account's owner while refusing Bee's own query of the account: to
+	// verify it, or to appeal its suspension. Hive keeps it with the snapshot
+	// and shows it as it shows one from a refused request, so the Provider
+	// learns of it before any request reaches the account; the next report
+	// replaces it.
+	Notice *SupplyNotice `json:"notice,omitempty"`
 }
 
 // Credits is what the usage report says about an account's paid balance.
@@ -117,11 +147,50 @@ func validThinkingLevels(platform, status string, levels map[string][]string, li
 	return true
 }
 
+// modelEnum is a model enum as Antigravity's listing names it.
+var modelEnum = regexp.MustCompile(`^MODEL_[A-Z0-9_]{1,64}$`)
+
+// ValidModelEnum reports whether enum is a model enum fit to send in a label.
+func ValidModelEnum(enum string) bool { return modelEnum.MatchString(enum) }
+
+// validModelEnums checks a report's model enums: a ready Google report only,
+// each for a listed model and well formed.
+func validModelEnums(platform, status string, enums map[string]string, listed map[string]bool) bool {
+	if len(enums) == 0 {
+		return true
+	}
+	if platform != GooglePlatform || status != "ready" || len(enums) > maxCapabilityModels(platform) {
+		return false
+	}
+	for model, enum := range enums {
+		if !listed[model] || !ValidModelEnum(enum) {
+			return false
+		}
+	}
+	return true
+}
+
 var clientVersion = regexp.MustCompile(`^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}(-[0-9A-Za-z.]{1,32})?$`)
 
 // ValidClientVersion reports whether version is an official client release
 // number, such as 0.161.0, 2.1.303 or 0.163.0-alpha.2, fit to send as a header.
 func ValidClientVersion(version string) bool { return clientVersion.MatchString(version) }
+
+// clientPlatform is the shape of a Codex User-Agent's platform part: the
+// system, its version and the architecture in parentheses, then the terminal
+// token, which Codex writes without spaces or parentheses.
+var clientPlatform = regexp.MustCompile(`^\([^()]{1,100}\) [^() ]{1,64}$`)
+
+// ValidClientPlatform reports whether platform has the shape of a Codex
+// User-Agent's platform part, in printable ASCII, fit to send in a header.
+func ValidClientPlatform(platform string) bool {
+	for i := 0; i < len(platform); i++ {
+		if platform[i] < ' ' || platform[i] > '~' {
+			return false
+		}
+	}
+	return clientPlatform.MatchString(platform)
+}
 
 // ValidCodexClientVersion is ValidClientVersion, kept for callers that
 // predate Claude reporting a release.
@@ -196,6 +265,17 @@ func (c Capabilities) ValidFor(platform string, now time.Time) bool {
 	if c.Credits != nil && (c.Status != "ready" || platform != "openai") {
 		return false
 	}
+	if c.ClientPlatform != "" && (c.Status != "ready" || platform != "openai" || !ValidClientPlatform(c.ClientPlatform)) {
+		return false
+	}
+	if c.ClientBuild != "" && (c.Status != "ready" || platform != GooglePlatform || !ValidClientBuild(c.ClientBuild)) {
+		return false
+	}
+	// A notice is what Google asked while refusing the query, so only a
+	// Google report that is not ready carries one, and only one Hive can show.
+	if c.Notice != nil && (platform != GooglePlatform || c.Status == "ready" || !c.Notice.Valid()) {
+		return false
+	}
 	seen := map[string]bool{}
 	for _, model := range c.Models {
 		if !capabilityModelID.MatchString(model) || seen[model] || platform == "claude" && ClaudeModelFamily(model) == "" {
@@ -203,7 +283,7 @@ func (c Capabilities) ValidFor(platform string, now time.Time) bool {
 		}
 		seen[model] = true
 	}
-	if !validThinkingLevels(platform, c.Status, c.ThinkingLevels, seen) {
+	if !validThinkingLevels(platform, c.Status, c.ThinkingLevels, seen) || !validModelEnums(platform, c.Status, c.ModelEnums, seen) {
 		return false
 	}
 	if c.Status == "unknown" {
@@ -230,7 +310,9 @@ func (c Capabilities) ValidFor(platform string, now time.Time) bool {
 		// Per group, the five-hour window, the weekly one, or both: a plan
 		// without a paid tier is refreshed weekly only. The Gemini group's
 		// windows are unscoped and the Claude group's are scoped "claude".
-		if len(c.Windows) < 1 || len(c.Windows) > 4 || !KnownPlan(platform, c.Plan) || c.ClientVersion != "" {
+		// The agy release and its build come together: a release alone
+		// cannot say which build to send.
+		if len(c.Windows) < 1 || len(c.Windows) > 4 || !KnownPlan(platform, c.Plan) || (c.ClientVersion == "") != (c.ClientBuild == "") {
 			return false
 		}
 	} else {
@@ -288,14 +370,7 @@ func (c Capabilities) ReasonFor(platform string, now time.Time, model string) st
 		return ReasonCapabilitiesUnknown
 	}
 	for _, window := range c.Windows {
-		if window.Scope == "opus" || window.Scope == "sonnet" {
-			if model == "" || ClaudeModelFamily(model) != window.Scope {
-				continue
-			}
-		}
-		// A Google account meters its Gemini models and its Claude models
-		// apart: each group's windows stop only that group's models.
-		if platform == GooglePlatform && (window.Scope == GoogleClaudeScope) != (model != "" && GoogleClaudeModel(model)) {
+		if !WindowApplies(platform, window, model) {
 			continue
 		}
 		if window.UsedPercent == nil {
@@ -327,6 +402,23 @@ func (c Capabilities) ReasonFor(platform string, now time.Time, model string) st
 		return ReasonModelUnavailable
 	}
 	return ""
+}
+
+// WindowApplies reports whether a quota window limits model on platform; an
+// empty model asks about the account as a whole. A Claude account's opus and
+// sonnet windows limit only that family. A Google account meters its Gemini
+// models and its Claude models apart: each group's windows stop only that
+// group's models, and the account as a whole is metered by its Gemini group.
+func WindowApplies(platform string, window QuotaWindow, model string) bool {
+	if window.Scope == "opus" || window.Scope == "sonnet" {
+		if model == "" || ClaudeModelFamily(model) != window.Scope {
+			return false
+		}
+	}
+	if platform == GooglePlatform && (window.Scope == GoogleClaudeScope) != (model != "" && GoogleClaudeModel(model)) {
+		return false
+	}
+	return true
 }
 
 // Unknown families require new quota mapping before discovery can expose them.

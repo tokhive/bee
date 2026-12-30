@@ -26,8 +26,11 @@ func (m *managementMenu) pairingWithNext(offerNext bool) error {
 	}
 	reset := false
 	if state.Credential != "" {
-		fmt.Fprintf(m.out, m.text("Current Hive: %s\nDevice: %s\n  1) Validate / continue pairing\n  2) Pair again\n  0) Back\n", "当前 Hive：%s\n设备：%s\n  1) 验证 / 继续配对\n  2) 重新配对\n  0) 返回\n"), state.Hive, state.Name)
-		n, e := m.choose(m.text("Select [0–2]: ", "请选择 [0–2]："), 2)
+		m.fields([3]string{"Current Hive", "当前 Hive", state.Hive}, [3]string{"Device", "设备", state.Name})
+		n, e := m.pick(m.text("Select [0–2]: ", "请选择 [0–2]："), []string{
+			m.text("Validate / continue pairing", "验证 / 继续配对"),
+			m.text("Pair again", "重新配对"),
+		}, m.text("Back", "返回上级"))
 		if e != nil {
 			return e
 		}
@@ -44,7 +47,7 @@ func (m *managementMenu) pairingWithNext(offerNext bool) error {
 			if e = callState(m.ctx, httpClient(), device, "/api/bee/identity", "GET", nil, &identity); e != nil {
 				return fmt.Errorf(m.text("Verify device (configuration kept): %w", "验证设备（已保留配置）：%w"), e)
 			}
-			fmt.Fprintf(m.out, m.text("Pairing valid: %s (%s)\n", "配对有效：%s（%s）\n"), identity.Name, identity.OwnerEmail)
+			m.ui.status(m.out, "✓", "32", fmt.Sprintf("Pairing valid: %s (%s)", identity.Name, identity.OwnerEmail), fmt.Sprintf("配对有效：%s（%s）", identity.Name, identity.OwnerEmail))
 			return nil
 		}
 	}
@@ -80,11 +83,9 @@ func (m *managementMenu) pairingFlow(state localState, reset, offerNext bool) er
 	name := state.Name
 	if state.Credential == "" || reset {
 		for {
-			prompt := m.text("Hive address (0 cancels)", "请输入 Hive 地址（0 取消）")
-			if hive != "" {
-				prompt += " [" + hive + "]"
-			}
-			a, e := m.line(prompt + ": ")
+			// Like the device name below: Enter takes what is shown.
+			prompt := fmt.Sprintf(m.text("Hive address (Enter uses %s; 0 cancels): ", "请输入 Hive 地址（回车使用 %s；0 取消）："), hive)
+			a, e := m.line("  " + prompt)
 			if e != nil {
 				return e
 			}
@@ -102,7 +103,7 @@ func (m *managementMenu) pairingFlow(state localState, reset, offerNext bool) er
 			hive = origin
 			break
 		}
-		value, e := m.line(m.text("Device name (Enter uses current name or hostname; 0 cancels): ", "设备名称（回车使用已有名称或主机名；0 取消）："))
+		value, e := m.ask("Device name (Enter uses current name or hostname; 0 cancels): ", "设备名称（回车使用已有名称或主机名；0 取消）：")
 		if e != nil {
 			return e
 		}
@@ -142,7 +143,7 @@ func (m *managementMenu) pairingFlow(state localState, reset, offerNext bool) er
 		if e != nil {
 			return e
 		}
-		fmt.Fprintf(m.out, m.text("Previous device configuration backed up to %s\n", "旧设备配置已备份至 %s\n"), path)
+		m.notef("Previous device configuration backed up to %s", "旧设备配置已备份至 %s", shownPath(path))
 	}
 	if err = m.pairDevice(hive, name, reset || state.Credential == ""); err != nil {
 		return err
@@ -170,16 +171,16 @@ func (m *managementMenu) pairingFlow(state localState, reset, offerNext bool) er
 			return e
 		}
 		if current.ActiveState != "active" {
-			fmt.Fprintln(m.out, m.text("Pairing complete; the background service has not started.", "配对完成，后台服务尚未启动。"))
+			m.note("Pairing complete; the background service has not started.", "配对完成，后台服务尚未启动。")
 		}
 		return nil
 	}
-	fmt.Fprintln(m.out, m.text("Pairing complete. Choose Start Bee; the run mode is selected automatically.", "配对完成。请选择「启动 Bee」，系统会自动选择运行方式。"))
+	m.note("Pairing complete. Choose Start Bee; the run mode is selected automatically.", "配对完成。请选择「启动 Bee」，系统会自动选择运行方式。")
 	return nil
 }
 
 func (m *managementMenu) backupDevice(snapshot []byte) (string, error) {
-	unlock, e := lockState(m.configPath)
+	unlock, e := lockDevice(m.configPath)
 	if e != nil {
 		return "", fmt.Errorf("lock device configuration %s: %w", m.configPath, e)
 	}
@@ -205,7 +206,7 @@ func (m *managementMenu) backupDevice(snapshot []byte) (string, error) {
 	return path, nil
 }
 func (m *managementMenu) pairDevice(hive, name string, expectMissing bool) error {
-	unlock, e := lockState(m.configPath)
+	unlock, e := lockDevice(m.configPath)
 	if e != nil {
 		return e
 	}

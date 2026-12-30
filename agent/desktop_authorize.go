@@ -127,7 +127,7 @@ func (r *desktopRunner) startAuthorize(ctx context.Context, platform, accountID 
 		opened = links
 		client, _ := oauthClientOf(platform)
 		directory := filepath.Dir(r.configPath)
-		login := oauthSignIn{client: client, transport: antigravityTransport(context.Background(), directory), listen: r.authorizeListenAddress(platform), carried: run.carried,
+		login := oauthSignIn{client: client, transport: oauthSignInTransport(context.Background(), directory), listen: r.authorizeListenAddress(platform), carried: run.carried,
 			profile: r.claudeProfile,
 			opened:  func(found oauthLinks) { links <- openedLink{url: found.url, manual: found.manual, code: found.codeURL} }}
 		go func() {

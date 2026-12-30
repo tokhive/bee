@@ -104,6 +104,18 @@ type oauthLinks struct {
 	codeURL string
 }
 
+// oauthSignInTransport is how an OpenAI or Claude sign-in's token request
+// leaves for a device configuration: on the official transport, through the
+// connect_proxy of its egress configuration, as Bee's other requests to those
+// hosts do while it runs. With no connect_proxy it is nil, the default
+// transport. Tests replace it.
+var oauthSignInTransport = func(ctx context.Context, directory string) http.RoundTripper {
+	if address := deviceConnectProxy(ctx, directory); address != "" {
+		return officialTransport(address)
+	}
+	return nil
+}
+
 // oauthSignIn is one browser sign-in of an OpenAI or Claude account.
 type oauthSignIn struct {
 	client    oauthClient
@@ -323,7 +335,7 @@ func (s oauthSignIn) finishCodex(ctx context.Context, reply oauthReply, verifier
 	version := defaultCodexClientVersion
 	raw, err := s.exchange(ctx, []byte(form.Encode()), map[string]string{
 		"Content-Type": "application/x-www-form-urlencoded",
-		"Originator":   "codex_cli_rs", "Version": version, "User-Agent": "codex_cli_rs/" + version + codexFallbackUserAgentSuffix})
+		"Originator":   "codex_cli_rs", "Version": version, "User-Agent": "codex_cli_rs/" + version + codexUserAgentSuffix()})
 	defer clear(raw)
 	if err != nil {
 		return oauthResult{}, err

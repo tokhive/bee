@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -298,5 +299,121 @@ func TestSetupRefusesASignInBeeCannotSupply(t *testing.T) {
 	}
 	if _, statErr := os.Stat(defaultEgressPath(config)); statErr == nil {
 		t.Fatal("setup wrote a configuration for an unsupported sign-in")
+	}
+}
+
+// Official API keys and reseller supply are written by hand; setup chooses
+// only the subscription accounts, so a rerun must leave them, and the
+// targets they need, as it found them.
+func TestSetupKeepsAPIKeysAndResellerSupply(t *testing.T) {
+	t.Setenv("BEE_LANG", "en")
+	directory := t.TempDir()
+	config := filepath.Join(directory, "bee.json")
+	keys := map[string]string{}
+	for _, name := range []string{"openai", "claude", "gemini", "vertex", "wokey"} {
+		keys[name] = filepath.Join(directory, name+".key")
+		if err := writePrivateFile(keys[name], []byte("synthetic-"+name+"-key\n"), ".fixture-*"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	existing := map[string]any{
+		// The Claude subscription is not chosen again below, but the Claude
+		// key needs its host, and the last target is one added by hand.
+		"targets":    []string{"api.anthropic.com:443", "api.openai.com:443", "generativelanguage.googleapis.com:443", "aiplatform.googleapis.com:443", "api.wokey.ai:443", "relay.example.test:443"},
+		"claude":     map[string]any{"store": "file", "capabilities": true},
+		"openai_api": map[string]any{"key_file": keys["openai"], "models": []string{"gpt-6-sol"}},
+		"claude_api": map[string]any{"key_file": keys["claude"], "models": []string{"claude-opus-5-5"}},
+		"gemini_api": map[string]any{"key_file": keys["gemini"], "models": []string{"gemini-3.8-flash"}},
+		"vertex_api": map[string]any{"key_file": keys["vertex"], "models": []string{"gemini-3.8-flash"}, "project": "synthetic-project"},
+		"reseller":   map[string]any{"reseller": "wokey", "key_file": keys["wokey"]},
+	}
+	raw, _ := json.Marshal(existing)
+	path := defaultEgressPath(config)
+	if err := writePrivateFile(path, raw, ".fixture-*"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readEgress(context.Background(), path); err != nil {
+		t.Fatal("fixture:", err)
+	}
+
+	home := codexHome(t, time.Now().Add(time.Hour))
+	out, err := runSetup(t, "--config", config, "--platform", "openai", "--codex-home", home, "--yes")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	cfg := writtenEgress(t, path)
+	for _, field := range []string{"openai_api", "claude_api", "gemini_api", "vertex_api", "reseller"} {
+		want, _ := json.Marshal(existing[field])
+		got, _ := json.Marshal(cfg[field])
+		if string(got) != string(want) {
+			t.Errorf("%s: got %s, want %s", field, got, want)
+		}
+	}
+	if cfg["claude"] != nil || cfg["codex"] == nil {
+		t.Fatalf("subscription sources %v", cfg)
+	}
+	var targets []string
+	for _, target := range cfg["targets"].([]any) {
+		targets = append(targets, target.(string))
+	}
+	for _, want := range []string{"chatgpt.com:443", "api.anthropic.com:443", "api.openai.com:443", "generativelanguage.googleapis.com:443", "aiplatform.googleapis.com:443", "api.wokey.ai:443", "relay.example.test:443"} {
+		if !slices.Contains(targets, want) {
+			t.Errorf("targets %v lack %s", targets, want)
+		}
+	}
+	if len(targets) != 7 {
+		t.Errorf("targets %v", targets)
+	}
+	if _, err := readEgress(context.Background(), path); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Kept as configured: openai_api, claude_api, gemini_api, vertex_api, reseller") {
+		t.Fatalf("summary: %s", out)
+	}
+}
+
+// A subscription's target goes with it unless a kept key still needs it.
+func TestSetupDropsAnUnchosenSubscriptionsTarget(t *testing.T) {
+	t.Setenv("BEE_LANG", "en")
+	config := filepath.Join(t.TempDir(), "bee.json")
+	raw, _ := json.Marshal(map[string]any{"targets": []string{"api.anthropic.com:443"}, "claude": map[string]any{"store": "file", "capabilities": true}})
+	path := defaultEgressPath(config)
+	if err := writePrivateFile(path, raw, ".fixture-*"); err != nil {
+		t.Fatal(err)
+	}
+	home := codexHome(t, time.Now().Add(time.Hour))
+	if out, err := runSetup(t, "--config", config, "--platform", "openai", "--codex-home", home, "--yes"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	} else if strings.Contains(out, "Kept as configured") {
+		t.Fatalf("summary: %s", out)
+	}
+	if got := writtenEgress(t, path)["targets"].([]any); len(got) != 1 || got[0] != "chatgpt.com:443" {
+		t.Fatalf("targets %v", got)
+	}
+}
+
+// Removing the Claude subscription from the desktop app must not take away
+// the host a Claude API key in the same file still needs.
+func TestRemovingTheClaudeSubscriptionKeepsTheClaudeKeysHost(t *testing.T) {
+	directory := t.TempDir()
+	key := filepath.Join(directory, "claude.key")
+	if err := writePrivateFile(key, []byte("synthetic-claude-key\n"), ".fixture-*"); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(map[string]any{"targets": []string{"api.anthropic.com:443"}, "claude": map[string]any{"store": "file", "capabilities": true},
+		"claude_api": map[string]any{"key_file": key, "models": []string{"claude-opus-5-5"}}})
+	path := filepath.Join(directory, "egress.json")
+	if err := writePrivateFile(path, raw, ".fixture-*"); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeEgressSource(context.Background(), path, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := readEgress(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Claude != nil || cfg.ClaudeAPI == nil || !slices.Contains(cfg.Targets, "api.anthropic.com:443") {
+		t.Fatalf("after removal: claude=%v claude_api=%v targets=%v", cfg.Claude, cfg.ClaudeAPI, cfg.Targets)
 	}
 }

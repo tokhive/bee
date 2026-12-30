@@ -200,6 +200,9 @@ func ReadWorkspaceFrame(r io.Reader) (byte, []byte, error) {
 	}
 	payload := make([]byte, length)
 	if _, err := io.ReadFull(r, payload); err != nil {
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
 		return 0, nil, err
 	}
 	return kind, payload, nil

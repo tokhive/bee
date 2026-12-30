@@ -37,12 +37,78 @@ const (
 // runStatus is what the running Bee knows about itself that a control client
 // cannot ask Hive for, and the subscribers waiting to hear when it changes.
 type runStatus struct {
-	mu          sync.Mutex
-	connection  string
-	state       localState
-	binding     string
-	problem     *controlProblem
+	mu         sync.Mutex
+	connection string
+	state      localState
+	binding    string
+	problem    *controlProblem
+	drain      *drainController
+	// submissions is why each source's credential could not be handed to Hive,
+	// by source name, or by submissionKey for an official API key.
+	submissions map[string]submissionFailure
+	// submitting holds the account sources whose first synchronization on this
+	// connection has not finished.
+	submitting  map[string]bool
 	subscribers map[chan controlEvent]struct{}
+}
+
+func (s *runStatus) setDrainController(dc *drainController) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.drain = dc
+	s.mu.Unlock()
+}
+
+func (s *runStatus) drainController() *drainController {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.drain
+}
+
+// isDraining reports whether this Bee currently refuses new work.
+func (s *runStatus) isDraining() bool {
+	dc := s.drainController()
+	return dc != nil && dc.Draining()
+}
+
+// drainReportState samples the drain state as it appears on the wire.
+func (s *runStatus) drainReportState() beewire.DrainState {
+	dc := s.drainController()
+	if dc == nil {
+		return beewire.DrainState{}
+	}
+	return dc.reportState()
+}
+
+// leaveCode is the close code the connection should send when the run
+// context ends: CloseDrained after a completed drain, CloseStopping otherwise.
+func (s *runStatus) leaveCode() int {
+	if dc := s.drainController(); dc != nil {
+		if code := dc.exitCode(); code != 0 {
+			return code
+		}
+	}
+	return beewire.CloseStopping
+}
+
+// drainConnected records the drain state a connection carried on its handshake.
+func (s *runStatus) drainConnected(state beewire.DrainState) {
+	if dc := s.drainController(); dc != nil {
+		dc.connected(state)
+	}
+}
+
+// drainStatus reports the drain state and active work for the control API.
+func (s *runStatus) drainStatus() drainStatus {
+	if dc := s.drainController(); dc != nil {
+		return dc.Status()
+	}
+	return drainStatus{}
 }
 
 // Binding states a Bee reports.
@@ -232,6 +298,7 @@ type controlOverview struct {
 	Device     *controlDevice  `json:"device"`
 	Pairing    *pairingStatus  `json:"pairing,omitempty"`
 	Connection string          `json:"connection"`
+	Draining   bool            `json:"draining"`
 	Problem    *controlProblem `json:"problem,omitempty"`
 	Sources    []controlSource `json:"sources"`
 	// Accounts are the accounts the desktop app added; desktop mode only.
@@ -251,10 +318,18 @@ type controlSource struct {
 
 // controlPlatform is Hive's view of one platform on this device.
 type controlPlatform struct {
-	// Sharing is the one conclusion to show; Supply keeps every reason.
+	// Status is the one status to show, the same SupplyStatusOf gives
+	// `bee status` and Hive's device page, or "unsubmitted" when Hive only
+	// lacks a credential this Bee could not hand over (explainSubmission).
+	// Sharing is the older, coarser conclusion, kept for apps that predate
+	// Status. Supply keeps every reason.
+	Status       beewire.SupplyStatus   `json:"status"`
 	Sharing      sharingState           `json:"sharing"`
 	Supply       beewire.PlatformSupply `json:"supply"`
 	Capabilities beewire.Capabilities   `json:"capabilities"`
+	// SubmissionProblem is what kept Bee from handing Hive the account's
+	// credential, when Status is "unsubmitted".
+	SubmissionProblem *controlProblem `json:"submission_problem,omitempty"`
 }
 
 func (c *controlServer) handler() http.Handler {
@@ -273,6 +348,7 @@ func (c *controlServer) handler() http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
+		submission := c.status.watchSubmission(sourceName(platform), "")
 		var result controlPlatform
 		// The detailed reasons tell apart what the person and TokHive must fix.
 		if err := callState(ctx, c.client, state, "/api/bee/platforms/"+platform+"?reason_detail=1", "GET", nil, &result.Supply); err != nil {
@@ -283,7 +359,10 @@ func (c *controlServer) handler() http.Handler {
 			writeControlError(w, http.StatusBadGateway, "hive_unavailable", err.Error())
 			return
 		}
+		result.Status = beewire.SupplyStatusOf(result.Supply, result.Capabilities.Windows, time.Now())
 		result.Sharing = sharingOf(result.Supply)
+		problem, submitting := submission()
+		result.explainSubmission(platform, problem, submitting)
 		writeControlJSON(w, http.StatusOK, result)
 	})
 	mux.HandleFunc("PUT /v1/platforms/{platform}/supply", func(w http.ResponseWriter, r *http.Request) {
@@ -405,6 +484,143 @@ func (c *controlServer) handler() http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 		defer cancel()
 		if err := c.manager.removeAccount(ctx, r.PathValue("id")); err != nil {
+			writeAccountError(w, err)
+			return
+		}
+		writeControlJSON(w, http.StatusOK, map[string]string{"removed": r.PathValue("id")})
+	})
+	mux.HandleFunc("GET /v1/api-keys", func(w http.ResponseWriter, r *http.Request) {
+		keys, ok := c.keyManager(w)
+		if !ok {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		views, err := keys.apiKeys(ctx)
+		if err != nil {
+			writeAccountError(w, err)
+			return
+		}
+		writeControlJSON(w, http.StatusOK, map[string]any{"keys": views})
+	})
+	mux.HandleFunc("POST /v1/api-keys/check", func(w http.ResponseWriter, r *http.Request) {
+		keys, ok := c.keyManager(w)
+		var input apiKeyRequest
+		if !ok || !decodeKeyRequest(w, r, &input) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		checked, err := keys.checkAPIKey(ctx, input)
+		if err != nil {
+			writeAccountError(w, err)
+			return
+		}
+		writeControlJSON(w, http.StatusOK, checked)
+	})
+	mux.HandleFunc("POST /v1/api-keys", func(w http.ResponseWriter, r *http.Request) {
+		keys, ok := c.keyManager(w)
+		var input apiKeyRequest
+		if !ok || !decodeKeyRequest(w, r, &input) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		view, err := keys.addAPIKey(ctx, input)
+		if err != nil {
+			writeAccountError(w, err)
+			return
+		}
+		writeControlJSON(w, http.StatusCreated, view)
+	})
+	mux.HandleFunc("PATCH /v1/api-keys/{id}", func(w http.ResponseWriter, r *http.Request) {
+		keys, ok := c.keyManager(w)
+		var input struct {
+			Name *string `json:"name"`
+			Key  *string `json:"key"`
+		}
+		if !ok || !decodeKeyRequest(w, r, &input) {
+			return
+		}
+		if (input.Name == nil) == (input.Key == nil) {
+			writeControlError(w, http.StatusBadRequest, "invalid_request", `body must be {"name": "..."} or {"key": "..."}`)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		var view apiKeyView
+		var err error
+		if input.Name != nil {
+			view, err = keys.renameAPIKey(ctx, r.PathValue("id"), *input.Name)
+		} else {
+			view, err = keys.replaceAPIKey(ctx, r.PathValue("id"), *input.Key)
+		}
+		if err != nil {
+			writeAccountError(w, err)
+			return
+		}
+		writeControlJSON(w, http.StatusOK, view)
+	})
+	mux.HandleFunc("PUT /v1/api-keys/models", func(w http.ResponseWriter, r *http.Request) {
+		keys, ok := c.keyManager(w)
+		var input struct {
+			Kind   string   `json:"kind"`
+			Models []string `json:"models"`
+		}
+		if !ok || !decodeKeyRequest(w, r, &input) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		if err := keys.selectAPIKeyModels(ctx, input.Kind, input.Models); err != nil {
+			writeAccountError(w, err)
+			return
+		}
+		writeControlJSON(w, http.StatusOK, map[string]any{"kind": input.Kind, "models": input.Models})
+	})
+	mux.HandleFunc("PUT /v1/api-keys/{id}/supply", func(w http.ResponseWriter, r *http.Request) {
+		keys, ok := c.keyManager(w)
+		var input struct {
+			Paused *bool `json:"paused"`
+		}
+		if !ok || !decodeKeyRequest(w, r, &input) {
+			return
+		}
+		if input.Paused == nil {
+			writeControlError(w, http.StatusBadRequest, "invalid_request", `body must be {"paused": true} or {"paused": false}`)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		supply, err := keys.pauseAPIKey(ctx, r.PathValue("id"), *input.Paused)
+		if err != nil {
+			writeAccountError(w, err)
+			return
+		}
+		writeControlJSON(w, http.StatusOK, supply)
+	})
+	mux.HandleFunc("POST /v1/api-keys/{id}/resume", func(w http.ResponseWriter, r *http.Request) {
+		keys, ok := c.keyManager(w)
+		if !ok {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		supply, err := keys.resumeAPIKey(ctx, r.PathValue("id"))
+		if err != nil {
+			writeAccountError(w, err)
+			return
+		}
+		writeControlJSON(w, http.StatusOK, supply)
+	})
+	mux.HandleFunc("DELETE /v1/api-keys/{id}", func(w http.ResponseWriter, r *http.Request) {
+		keys, ok := c.keyManager(w)
+		if !ok {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		defer cancel()
+		if err := keys.removeAPIKey(ctx, r.PathValue("id")); err != nil {
 			writeAccountError(w, err)
 			return
 		}
@@ -574,9 +790,43 @@ func (c *controlServer) handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(raw)
 	})
+	mux.HandleFunc("GET /v1/review", c.review)
+	mux.HandleFunc("PUT /v1/review", c.setReview)
+	mux.HandleFunc("GET /v1/drain", func(w http.ResponseWriter, r *http.Request) {
+		writeControlJSON(w, http.StatusOK, c.status.drainStatus())
+	})
+	mux.HandleFunc("PUT /v1/drain", c.setDrain)
 	mux.HandleFunc("GET /v1/stats/{kind}", c.stats)
 	mux.HandleFunc("GET /v1/events", c.events)
 	return mux
+}
+
+// setDrain starts or cancels a graceful drain on request from the control
+// client, such as a user who changed their mind while the Bee waits.
+func (c *controlServer) setDrain(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Draining *bool `json:"draining"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil || input.Draining == nil {
+		writeControlError(w, http.StatusBadRequest, "invalid_request", `body must be {"draining": true} or {"draining": false}`)
+		return
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		writeControlError(w, http.StatusBadRequest, "invalid_request", `body must be {"draining": true} or {"draining": false}`)
+		return
+	}
+	dc := c.status.drainController()
+	if dc == nil {
+		writeControlError(w, http.StatusConflict, "drain_unavailable", "this Bee is not running a drainable session")
+		return
+	}
+	if err := dc.SetDraining(*input.Draining); err != nil {
+		writeControlError(w, http.StatusConflict, "drain_closing", err.Error())
+		return
+	}
+	writeControlJSON(w, http.StatusOK, dc.Status())
 }
 
 // authorizer signs accounts in; canManage has answered that it exists.
@@ -587,6 +837,29 @@ func (c *controlServer) authorizer() authorizer {
 func (c *controlServer) canManage(w http.ResponseWriter) bool {
 	if c.manager == nil {
 		writeControlError(w, http.StatusConflict, "accounts_unavailable", "this Bee was started from the command line; choose accounts with bee setup")
+		return false
+	}
+	return true
+}
+
+// keyManager is the manager's handling of API keys, in desktop mode only.
+func (c *controlServer) keyManager(w http.ResponseWriter) (apiKeyManager, bool) {
+	if !c.canManage(w) {
+		return nil, false
+	}
+	keys, ok := c.manager.(apiKeyManager)
+	if !ok {
+		writeControlError(w, http.StatusConflict, "accounts_unavailable", "this Bee does not manage API keys")
+	}
+	return keys, ok
+}
+
+// decodeKeyRequest reads a small JSON body that names only known fields.
+func decodeKeyRequest(w http.ResponseWriter, r *http.Request, into any) bool {
+	decoder := json.NewDecoder(io.LimitReader(r.Body, 64<<10))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(into); err != nil {
+		writeControlError(w, http.StatusBadRequest, "invalid_request", "the body is not the JSON this request takes")
 		return false
 	}
 	return true
@@ -623,7 +896,7 @@ func (c *controlServer) canPair(w http.ResponseWriter) bool {
 
 func (c *controlServer) overview() controlOverview {
 	state, binding := c.status.device()
-	overview := controlOverview{Version: Version, PID: os.Getpid(), Mode: controlMode(c.pairer), Hive: state.Hive, Binding: binding, Connection: c.status.currentConnection(), Problem: c.status.currentProblem(), Sources: []controlSource{}}
+	overview := controlOverview{Version: Version, PID: os.Getpid(), Mode: controlMode(c.pairer), Hive: state.Hive, Binding: binding, Connection: c.status.currentConnection(), Draining: c.status.isDraining(), Problem: c.status.currentProblem(), Sources: []controlSource{}}
 	if state.Identity != nil {
 		overview.Device = &controlDevice{ID: state.Identity.ID, Name: state.Identity.Name, OwnerEmail: state.Identity.OwnerEmail}
 	}

@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-// Writes the update manifest (latest.json) the app's updater reads, from the
-// entries scripts/package-macos.sh writes for each architecture:
+// Writes the update manifest the app's updater reads (latest.json for macOS,
+// latest-windows.json for Windows), from the entries scripts/package-macos.sh
+// and scripts/package-windows.sh write for each architecture:
 //
 //   node scripts/updater-manifest.mjs --version 1.2.3 --base-url <url> [--notes <file>] \
 //     out/macos-aarch64/darwin-aarch64.json out/macos-x64/darwin-x86_64.json > latest.json
 //
 // The base URL is where the update archives are published, e.g.
-// https://github.com/tokhive/bee/releases/download/desktop-v1.2.3. An entry's
+// https://github.com/tokhive/bee/releases/download/v1.2.3. An entry's
 // file name is its platform key.
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";

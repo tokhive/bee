@@ -21,7 +21,7 @@ afterEach(() => {
 
 describe("the dashboard", () => {
   it("opens first and says who is linked, the connection and how many accounts share", async () => {
-    show(snapshot({ platforms: { claude: platform("sharing"), openai: platform("action", "codex_authorization_rejected") } }));
+    show(snapshot({ platforms: { claude: platform("ready"), openai: platform("rejected", "codex_authorization_rejected") } }));
     expect(await screen.findByRole("heading", { name: "仪表盘" })).toBeInTheDocument();
     const main = screen.getByRole("main");
     expect(within(main).getByText("a.chen@gmail.com")).toBeInTheDocument();
@@ -210,7 +210,7 @@ describe("the sidebar", () => {
   });
 
   it("marks an account that needs the person", async () => {
-    show(snapshot({ platforms: { claude: platform("action", "claude_authorization_rejected"), openai: platform("sharing") } }));
+    show(snapshot({ platforms: { claude: platform("rejected", "claude_authorization_rejected"), openai: platform("ready") } }));
     const nav = await screen.findByRole("navigation", { name: "页面" });
     expect(within(nav).getByRole("button", { name: "共享账号" })).toHaveAccessibleDescription("有账号需要处理");
   });
@@ -271,11 +271,11 @@ describe("appearance and keeping awake", () => {
     show(snapshot());
     const nav = await screen.findByRole("navigation", { name: "页面" });
     expect(within(nav).getByRole("button", { name: "仪表盘" })).toHaveAttribute("title", "仪表盘 ⌘1");
-    expect(within(nav).getByRole("button", { name: "设置" })).toHaveAttribute("title", "设置 ⌘4");
+    expect(within(nav).getByRole("button", { name: "设置" })).toHaveAttribute("title", "设置 ⌘5");
     await userEvent.click(within(nav).getByRole("button", { name: "设置" }));
     const group = screen.getByRole("region", { name: "快捷键" });
     expect(within(screen.getByRole("region", { name: "通用" })).queryByText("⌘R")).toBeNull();
-    expect(within(group).getByText("⌘1–⌘4")).toBeInTheDocument();
+    expect(within(group).getByText("⌘1–⌘5")).toBeInTheDocument();
     expect(within(group).getByText("刷新数据")).toBeInTheDocument();
     expect(within(group).getByText("⌘R")).toBeInTheDocument();
     expect(within(group).getByText("⌘Q")).toBeInTheDocument();

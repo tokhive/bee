@@ -8,7 +8,7 @@ builds:
     binary: bee
     env:
       - CGO_ENABLED=0
-    goos: [darwin, linux]
+    goos: [darwin, linux, windows]
     goarch: [amd64, arm64]
     flags: [-trimpath]
     ldflags:
@@ -17,6 +17,10 @@ builds:
 archives:
   - id: bee
     formats: [tar.gz]
+    # Windows opens a zip without other tools.
+    format_overrides:
+      - goos: windows
+        formats: [zip]
     # No version in the name, so releases/latest/download/<name> always
     # resolves; install.sh relies on it.
     name_template: "bee_{{ .Os }}_{{ .Arch }}"

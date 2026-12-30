@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/tokhive/bee/beewire"
 )
@@ -29,6 +31,8 @@ Everyday:
   bee review on|off|status   take PR review tasks with your Claude Code or agy sign-in (separate from supply)
   bee doctor                 check everything and explain what to fix
   bee version                show this build
+  bee update [--check]       install the newest release in place of this program
+                             (--version vX.Y.Z installs that release instead)
 
 The steps bee start runs for you:
   bee login [--hive URL]     pair this machine with your Hive account
@@ -36,18 +40,25 @@ The steps bee start runs for you:
   bee run                    stay connected and serve work
 
 Google (Antigravity) has no official sign-in on this machine to read, so Bee keeps its own:
-  bee antigravity-login      sign in to the Google account to supply, then run bee setup
+  bee antigravity-login      sign in to the Google account to supply; Bee adds it to the
+                             accounts it supplies (bee start offers it on a first run)
+
+Official API keys (Zhipu GLM, Kimi, DeepSeek, OpenAI API):
+  bee api-key list           the keys this device supplies and whether each takes work
+  bee api-key add --kind K   add a key: zhipu_api, zhipu_coding, kimi_coding, kimi_api, deepseek_api or openai_api
+  bee api-key models --kind K [--models ID,...]   show or choose the models to supply
+  bee api-key remove --id ID stop supplying a key and have Hive forget it
 
 More:
   bee supply-status --platform P       why Hive is or is not sending work to an account
-  bee account-status --platform P      the account Hive knows and any change waiting
+  bee account-status [--platform P]    the account signed in here beside the one Hive knows,
+                                       and any change waiting (--verify, --capabilities: ask upstream)
   bee confirm-account --platform P --account-fingerprint FP
-  bee codex-status / bee claude-status inspect the local sign-in without contacting Hive
-  bee antigravity-status               inspect the sign-in Bee keeps for Google
+  bee remove-account --platform P      stop supplying an account and release it in Hive,
+                                       so another Provider or Bee can register it
 
 Device commands take --config PATH to use another device configuration.
-codex-status and claude-status use their own official-client directory options.
-help and version do not read device configuration.
+help, version and update do not read device configuration.
 Run bee <command> -h for its options.
 `
 
@@ -147,30 +158,27 @@ func status(ctx context.Context, client *http.Client, configPath string, state l
 	platforms := configuredPlatforms(cfg)
 	names := append([]string(nil), platforms...)
 	for _, source := range cfg.officialAPIs() {
-		names = append(names, source.spec().name)
+		if !slices.Contains(names, source.spec().name) {
+			names = append(names, source.spec().name)
+		}
+	}
+	if keys := cfg.openaiAPIKeys(); len(keys) > 1 {
+		i := slices.Index(names, openaiAPI.name)
+		names[i] += fmt.Sprintf(" (%d keys)", len(keys))
 	}
 	fmt.Fprintf(out, "Supply:  %s (%s)\n", strings.Join(names, ", "), filepath.Base(egressPath))
 	for _, platform := range platforms {
 		var supply beewire.PlatformSupply
-		if err := callState(ctx, client, state, "/api/bee/platforms/"+platform, "GET", nil, &supply); err != nil {
+		if err := callState(ctx, client, state, "/api/bee/platforms/"+platform+"?reason_detail=1", "GET", nil, &supply); err != nil {
 			fmt.Fprintf(out, "  %-10s state unknown: %v\n", platform, err)
 			continue
 		}
-		if supply.Ready {
-			fmt.Fprintf(out, "  %-10s taking new work\n", platform)
-		} else {
-			var reasons []string
-			for _, reason := range supply.Reasons {
-				label, ok := supplyReasonLabels[reason]
-				if !ok {
-					label = reason
-				}
-				reasons = append(reasons, label)
-			}
-			fmt.Fprintf(out, "  %-10s not taking work: %s\n", platform, strings.Join(reasons, "; "))
+		if supply.Platform == "" {
+			supply.Platform = platform
 		}
-		if notice := supply.Notice; notice != nil {
-			fmt.Fprintf(out, "  %-10s %s\n", "", supplyNoticeText(*notice))
+		printSupplyStatus(out, platform, supply, beewire.SupplyStatusOf(supply, nil, time.Now()))
+		if platform == "openai" {
+			printCodexAccount(ctx, cfg, out)
 		}
 	}
 	for _, source := range cfg.officialAPIs() {
@@ -179,26 +187,92 @@ func status(ctx context.Context, client *http.Client, configPath string, state l
 	return nil
 }
 
+// printCodexAccount names the ChatGPT account this Bee supplies, as the
+// Codex sign-in states it, so the Provider can tell which account Hive holds
+// for them. The fingerprint is the one Hive records for the account. An
+// expired sign-in still names its account.
+func printCodexAccount(ctx context.Context, cfg *egressConfig, out io.Writer) {
+	indent := strings.Repeat(" ", 13)
+	credential, err := codexAccountSource(cfg, accountSourceFlags{}).readForMaintenance(ctx)
+	if err != nil {
+		fmt.Fprintf(out, "%sAccount: unknown: %v\n", indent, err)
+		return
+	}
+	email := credential.email
+	if email == "" {
+		email = "email not in the sign-in"
+	}
+	fmt.Fprintf(out, "%sAccount: %s, plan %s\n", indent, email, credential.Plan)
+	fmt.Fprintf(out, "%sAccount fingerprint: %s\n", indent, credential.metadata().AccountFingerprint)
+}
+
+// printSupplyStatus prints a platform's one status, what it means and, when
+// there is something to do, the steps and where they are explained in full.
+// What the upstream asked of the account's owner is printed too when another
+// status comes first.
+func printSupplyStatus(out io.Writer, platform string, supply beewire.PlatformSupply, s beewire.SupplyStatus) {
+	summary := s.Summary
+	if s.Until != nil {
+		summary += " Resets " + s.Until.Local().Format("Jan 2 15:04") + "."
+	}
+	fmt.Fprintf(out, "  %-10s %s: %s\n", platform, s.Label, summary)
+	indent := strings.Repeat(" ", 13)
+	if notice := beewire.NoticeBehind(supply, s); notice != "" {
+		where := beewire.AccountStatusDocsURL + "#unverified"
+		if supply.Notice.URL != "" {
+			where = supply.Notice.URL
+		}
+		fmt.Fprintf(out, "%s%s See %s\n", indent, notice, where)
+	}
+	if s.URL != "" {
+		fmt.Fprintf(out, "%sLink: %s\n", indent, s.URL)
+	}
+	for i, step := range s.Steps {
+		fmt.Fprintf(out, "%s%d. %s\n", indent, i+1, step)
+	}
+	if len(s.Steps) > 0 {
+		fmt.Fprintf(out, "%sMore: %s\n", indent, s.DocsURL())
+	}
+}
+
 // officialReasonLabels says why an official key takes no new work, and what
-// the Provider can do about it.
+// the Provider can do about it. Only a Kimi Code key is held to its quota, so
+// only it gets ReasonQuotaUnknown.
 var officialReasonLabels = map[string]string{
 	beewire.ReasonManuallyPaused:      "paused in the console",
 	beewire.ReasonBanned:              "banned by administrator",
 	beewire.ReasonOffline:             "no running Bee is carrying this key",
 	beewire.ReasonRateLimited:         "upstream rate limit cooldown active",
+	beewire.ReasonPlanNotConfigured:   "Hive has not set how much this plan may supply; contact its administrator",
+	beewire.ReasonQuotaUnknown:        "the plan's quota has not been read lately; Bee reads it every minute",
+	beewire.ReasonQuotaExhausted:      "a quota window of the plan is spent",
 	beewire.ReasonAPIKeyNotRegistered: "key not registered yet; bee run registers it",
 	beewire.ReasonAPIKeyUnverified:    "the key's model listing has not been read; check the key and the connection to the vendor",
 	beewire.ReasonAPIKeyNoModels:      "none of the selected models is on the key's listing and sold by Hive",
-	beewire.ReasonAPIKeyInvalid:       "key rejected by the vendor; replace it, then use Retry after fixing account in the console",
-	beewire.ReasonAPIKeyOutOfCredit:   "out of credit; top up, then use Retry after fixing account in the console",
+	beewire.ReasonAPIKeyInvalid:       "key rejected by the vendor; replace it, or fix the account, then re-enable it: bee api-key resume --id ID",
+	beewire.ReasonAPIKeyOutOfCredit:   "out of credit; top up, then re-enable it: bee api-key resume --id ID (bee api-key list shows the id)",
 }
 
 // officialAPIStatus prints whether Hive sends work to an official key this
 // Bee contributes, and which models it serves.
 func officialAPIStatus(ctx context.Context, client *http.Client, state localState, source *officialAPISource, out io.Writer) {
 	p := source.spec()
+	key, keyErr := source.key()
+	if source.multi {
+		where := source.KeyFile
+		if keyErr == nil {
+			where += " (fingerprint " + fingerprint(key)[:12] + "…)"
+		}
+		fmt.Fprintf(out, "  %-10s key %s\n", p.name, where)
+	}
+	// Hive answers for the key named, among the OpenAI API keys it holds for
+	// the Provider; a Hive that holds one answers for that one.
+	path := p.statusPath
+	if keyErr == nil && p == &openaiAPI {
+		path += "?key_fingerprint=" + fingerprint(key)
+	}
 	var supply beewire.OfficialAPISupply
-	if err := callState(ctx, client, state, p.statusPath, "GET", nil, &supply); err != nil {
+	if err := callState(ctx, client, state, path, "GET", nil, &supply); err != nil {
 		var failure *apiFailure
 		if errors.As(err, &failure) && (failure.Status == http.StatusNotFound || failure.Status == http.StatusMethodNotAllowed) {
 			fmt.Fprintf(out, "  %-10s state unknown: this Hive does not report official API keys; see the console's Bee Device page\n", p.name)
@@ -214,16 +288,22 @@ func officialAPIStatus(ctx context.Context, client *http.Client, state localStat
 	var reasons []string
 	// The key file was readable when the configuration was read; a key Hive
 	// does not hold yet is one bee run has not registered.
-	if key, err := source.key(); err == nil && supply.KeyFingerprint != "" && supply.KeyFingerprint != fingerprint(key) {
-		reasons = append(reasons, "Hive holds a different key; bee run registers this one when it next synchronizes")
+	if keyErr == nil && supply.KeyFingerprint != "" && supply.KeyFingerprint != fingerprint(key) {
+		if source.multi {
+			// Only a Hive that takes one OpenAI API key from a Provider
+			// answers for another key than the one asked about.
+			reasons = append(reasons, "this Hive holds another of your OpenAI API keys and takes one per Provider; this key is not supplied")
+		} else {
+			reasons = append(reasons, "Hive holds a different key; bee run registers this one when it next synchronizes")
+		}
 	}
 	for _, reason := range supply.Reasons {
 		label, ok := officialReasonLabels[reason]
 		if !ok {
 			label = reason
 		}
-		if reason == beewire.ReasonRateLimited && supply.BlockedUntil != nil {
-			label += " until " + supply.BlockedUntil.Local().Format("15:04")
+		if (reason == beewire.ReasonRateLimited || reason == beewire.ReasonQuotaExhausted) && supply.BlockedUntil != nil {
+			label += " until " + clockOrDate(*supply.BlockedUntil)
 		}
 		reasons = append(reasons, label)
 	}
@@ -238,6 +318,16 @@ func officialAPIStatus(ctx context.Context, client *http.Client, state localStat
 	if len(supply.DeniedModels) > 0 {
 		fmt.Fprintf(out, "  %-10s refused by the vendor: %s\n", "", strings.Join(supply.DeniedModels, ", "))
 	}
+}
+
+// clockOrDate is the time of day at, with its date when that is another day:
+// a monthly quota may reset weeks from now.
+func clockOrDate(at time.Time) string {
+	at = at.Local()
+	if at.Format(time.DateOnly) == time.Now().Format(time.DateOnly) {
+		return at.Format("15:04")
+	}
+	return at.Format("2006-01-02 15:04")
 }
 
 func fileExists(path string) bool {

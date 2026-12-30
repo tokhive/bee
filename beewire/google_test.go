@@ -32,6 +32,33 @@ func TestAntigravityModelFollowsTheThinkingLevelAnAccountLists(t *testing.T) {
 	}
 }
 
+func TestAntigravityUserAgentNamesTheReleaseBuild(t *testing.T) {
+	for _, test := range []struct{ version, build, want string }{
+		// The User-Agents agy 1.5.24, 1.5.26 and 1.5.27 sent, byte for byte.
+		{"1.5.24", "", "antigravity/cli/1.5.24 (aidev_client; os_type=darwin; arch=arm64; cl=1035940972; auth_method=consumer)"},
+		{"1.5.26", "", "antigravity/cli/1.5.26 (aidev_client; os_type=darwin; arch=arm64; cl=1038183979; auth_method=consumer)"},
+		{"1.5.27", "1039158183", "antigravity/cli/1.5.27 (aidev_client; os_type=darwin; arch=arm64; cl=1039158183; auth_method=consumer)"},
+		// A release read off an installed agy is sent with the build read
+		// beside it, whether or not it is recorded here.
+		{"1.5.25", "1036773067", "antigravity/cli/1.5.25 (aidev_client; os_type=darwin; arch=arm64; cl=1036773067; auth_method=consumer)"},
+		// A release whose build is not known, a build that is not one, or no
+		// release at all, is sent as the default one rather than with a
+		// build it is not.
+		{"1.9.0", "", "antigravity/cli/1.5.27 (aidev_client; os_type=darwin; arch=arm64; cl=1039158183; auth_method=consumer)"},
+		{"1.9.0", "12345; x=y", "antigravity/cli/1.5.27 (aidev_client; os_type=darwin; arch=arm64; cl=1039158183; auth_method=consumer)"},
+		{"1.5.26", "abc", "antigravity/cli/1.5.26 (aidev_client; os_type=darwin; arch=arm64; cl=1038183979; auth_method=consumer)"},
+		{"1.5.27; x", "1039158183", "antigravity/cli/1.5.27 (aidev_client; os_type=darwin; arch=arm64; cl=1039158183; auth_method=consumer)"},
+		{"", "", "antigravity/cli/1.5.27 (aidev_client; os_type=darwin; arch=arm64; cl=1039158183; auth_method=consumer)"},
+	} {
+		if got := AntigravityUserAgent(test.version, test.build); got != test.want {
+			t.Errorf("%q %q: got %q, want %q", test.version, test.build, got, test.want)
+		}
+	}
+	if _, known := antigravityChangelists[AntigravityClientVersion]; !known {
+		t.Fatalf("AntigravityClientVersion %s has no build in antigravityChangelists", AntigravityClientVersion)
+	}
+}
+
 func TestGoogleCapabilities(t *testing.T) {
 	now := time.Now()
 	used, exhausted := 20, 100
@@ -96,9 +123,43 @@ func TestGoogleCapabilities(t *testing.T) {
 	if c.ValidFor(GooglePlatform, now) {
 		t.Fatal("129 models accepted")
 	}
-	c.Models, c.ClientVersion = []string{"gemini-4-carbon"}, "2.23.0"
+	c.Models = []string{"gemini-4-carbon", "gemini-4-neon-high"}
+	c.ModelEnums = map[string]string{"gemini-4-neon-high": "MODEL_PLACEHOLDER_M532"}
+	if !c.ValidFor(GooglePlatform, now) {
+		t.Fatal("a model enum for a listed model was rejected")
+	}
+	for _, enums := range []map[string]string{{"gemini-4-argon-low": "MODEL_PLACEHOLDER_M438"}, {"gemini-4-carbon": "M532"}, {"gemini-4-carbon": "MODEL_X\n"}} {
+		c.ModelEnums = enums
+		if c.ValidFor(GooglePlatform, now) {
+			t.Fatalf("model enums accepted: %v", enums)
+		}
+	}
+	enums, listed := map[string]string{"gemini-4-carbon": "MODEL_PLACEHOLDER_M427"}, map[string]bool{"gemini-4-carbon": true}
+	if validModelEnums("openai", "ready", enums, listed) || validModelEnums(GooglePlatform, "unknown", enums, listed) || !validModelEnums(GooglePlatform, "ready", enums, listed) {
+		t.Fatal("model enums were checked against the wrong platform or status")
+	}
+	c.ModelEnums = nil
+	c.Models, c.ClientVersion = []string{"gemini-4-carbon"}, "1.5.27"
 	if c.ValidFor(GooglePlatform, now) {
-		t.Fatal("a Google report named a client release")
+		t.Fatal("a Google report named an agy release without its build")
+	}
+	c.ClientBuild = "1039158183"
+	if !c.ValidFor(GooglePlatform, now) {
+		t.Fatal("a Google report could not name the agy release and build beside it")
+	}
+	c.ClientVersion = ""
+	if c.ValidFor(GooglePlatform, now) {
+		t.Fatal("a Google report named an agy build without its release")
+	}
+	c.ClientVersion, c.ClientBuild = "1.5.27", "1039158183; cl=1"
+	if c.ValidFor(GooglePlatform, now) {
+		t.Fatal("a Google report named a build that is not one")
+	}
+	for _, platform := range []string{"openai", "claude"} {
+		other := Capabilities{Sequence: 1, ObservedAt: now, Status: "ready", Models: []string{}, Windows: []QuotaWindow{five, week}, ClientVersion: "1.5.27", ClientBuild: "1039158183"}
+		if other.ValidFor(platform, now) {
+			t.Fatalf("a %s report named a build", platform)
+		}
 	}
 }
 
@@ -182,5 +243,55 @@ func TestGoogleClaudeWindowsStopOnlyTheClaudeModels(t *testing.T) {
 	claude := Capabilities{Sequence: 1, ObservedAt: now, Status: "ready", Plan: "pro", Models: []string{"claude-opus-5-5"}, Windows: []QuotaWindow{window("", 18000, 20), window("", 604800, 20), window(GoogleClaudeScope, 604800, 20)}}
 	if claude.ValidFor("claude", now) {
 		t.Fatal("the Google Claude scope was accepted on a Claude account")
+	}
+}
+
+// A Google account reports the image generation models its listing names
+// beside its text models. They are no thinking level of another model, sit
+// under the Gemini group's windows, and are found by their own names.
+func TestGoogleCapabilitiesCarryImageModels(t *testing.T) {
+	now := time.Now()
+	used, exhausted := 20, 100
+	window := func(scope string, seconds int, percent *int) QuotaWindow {
+		return QuotaWindow{Scope: scope, Seconds: seconds, UsedPercent: percent, ResetAt: now.Add(time.Hour)}
+	}
+	images := []string{"gemini-3.1-flash-image", "gemini-nano-banana-3"}
+	c := Capabilities{
+		Sequence: 1, ObservedAt: now, Status: "ready", Plan: "pro",
+		Models:         []string{"claude-opus-5-5-high", "gemini-3.1-flash-image", "gemini-3.1-flash-lite", "gemini-4-neon-high", "gemini-4-neon-low", "gemini-nano-banana-3"},
+		ThinkingLevels: map[string][]string{"gemini-4-neon": {"low", "high"}, "claude-opus-5-5": {"high"}},
+		ModelEnums:     map[string]string{"gemini-3.1-flash-image": "MODEL_PLACEHOLDER_M21", "gemini-nano-banana-3": "MODEL_PLACEHOLDER_M470"},
+		Windows:        []QuotaWindow{window("", 18000, &used), window("", 604800, &used), window(GoogleClaudeScope, 18000, &exhausted)},
+	}
+	if !c.ValidFor(GooglePlatform, now) || !ValidModelIDs(c.Models) {
+		t.Fatal("a report with image models was rejected")
+	}
+	// The suffixes Hive folds a per-level name by when a listing declares none.
+	known := []string{"-low", "-medium", "-high", "-xhigh", "-tiered", "-thinking"}
+	for _, image := range images {
+		// The Claude group's spent window does not stop an image model.
+		if reason := c.ReasonFor(GooglePlatform, now, image); reason != "" {
+			t.Errorf("%s: %s", image, reason)
+		}
+		for _, level := range []string{"", "low", "high", "xhigh"} {
+			if got := AntigravityModel(c.Models, c.ThinkingLevels, image, level); got != image {
+				t.Errorf("%s at %q is called as %q", image, level, got)
+			}
+		}
+		for _, levels := range []map[string][]string{c.ThinkingLevels, nil} {
+			if got := AntigravityBase(levels, known, image); got != image {
+				t.Errorf("%s folds into %q", image, got)
+			}
+		}
+	}
+	// A text model is not served by the image model that shares its stem.
+	if got := AntigravityModel(c.Models, c.ThinkingLevels, "gemini-3.1-flash", ""); got != "" {
+		t.Fatalf("gemini-3.1-flash is called as %q", got)
+	}
+	// Google shows no window for image generation: the Gemini group's stop
+	// an image model as they stop the group's text models.
+	c.Windows = []QuotaWindow{window("", 18000, &exhausted), window("", 604800, &used)}
+	if !c.ValidFor(GooglePlatform, now) || c.ReasonFor(GooglePlatform, now, "gemini-nano-banana-3") != ReasonQuotaExhausted {
+		t.Fatal("an image model was offered past the Gemini group's window")
 	}
 }

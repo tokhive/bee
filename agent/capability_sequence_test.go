@@ -33,7 +33,7 @@ func TestCapabilityReportsStayAcceptedAfterAnAccountIsAddedAgain(t *testing.T) {
 	}
 	var mu sync.Mutex
 	newest := map[string]int64{}
-	accepted, refused := 0, 0
+	accepted, refused, down := 0, 0, false
 	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/bee/platforms/openai/account":
@@ -45,6 +45,10 @@ func TestCapabilityReportsStayAcceptedAfterAnAccountIsAddedAgain(t *testing.T) {
 			json.NewDecoder(r.Body).Decode(&report)
 			mu.Lock()
 			defer mu.Unlock()
+			if down {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			// The same rule as Hive's upsert: within one lease, only a
 			// higher sequence replaces the stored report.
 			if report.Sequence <= newest[report.Lease] {
@@ -79,5 +83,12 @@ func TestCapabilityReportsStayAcceptedAfterAnAccountIsAddedAgain(t *testing.T) {
 	}
 	if refused != 0 || accepted != 4 {
 		t.Fatalf("Hive accepted %d reports and refused %d; want 4 accepted", accepted, refused)
+	}
+	// Hive holds the credential by the time a report fails.
+	mu.Lock()
+	down = true
+	mu.Unlock()
+	if err := again.synchronize(context.Background(), localState{Hive: hive.URL}, "open-lease", io.Discard, true); err == nil || submissionProblemOf(err) != nil {
+		t.Fatalf("a failed report: %v, taken for %+v", err, submissionProblemOf(err))
 	}
 }

@@ -2,6 +2,9 @@ package bee
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -15,8 +18,16 @@ func (m *managementMenu) styled(code, text string) string {
 }
 func (m *managementMenu) page(title string) {
 	heading := m.text("Bee management", "Bee 管理")
-	if title != "" {
-		heading = "Bee › " + title
+	// The full path from the main menu, so a page always says where it is.
+	var parts []string
+	for _, part := range m.trail {
+		parts = append(parts, m.translated(part))
+	}
+	if title = m.translated(title); title != "" && (len(parts) == 0 || parts[len(parts)-1] != title) {
+		parts = append(parts, title)
+	}
+	if len(parts) > 0 {
+		heading = "Bee › " + strings.Join(parts, " › ")
 	}
 	if m.ui.terminal {
 		heading = "🐝 " + heading
@@ -37,8 +48,50 @@ func (m *managementMenu) field(en, zh, value string) {
 	}
 	fmt.Fprintf(m.out, "  %s  %s\n", m.styled("90", m.text(en, zh)), value)
 }
+
+// fields prints label/value rows with the values lined up in one column.
+func (m *managementMenu) fields(rows ...[3]string) {
+	labels := make([]string, len(rows))
+	widest := 0
+	for i, row := range rows {
+		labels[i] = m.text(row[0], row[1])
+		widest = max(widest, displayWidth(labels[i]))
+	}
+	for i, row := range rows {
+		value := row[2]
+		if value == "" {
+			value = "—"
+		}
+		pad := strings.Repeat(" ", widest-displayWidth(labels[i]))
+		fmt.Fprintf(m.out, "  %s%s  %s\n", m.styled("90", labels[i]), pad, value)
+	}
+}
+
+// shownPath shortens the home directory to ~ for reading on screen; Windows
+// shells do not expand ~, so its paths stay whole.
+func shownPath(path string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" || runtime.GOOS == "windows" {
+		return path
+	}
+	if rest, ok := strings.CutPrefix(path, home+string(filepath.Separator)); ok {
+		return "~" + string(filepath.Separator) + rest
+	}
+	return path
+}
+
 func (m *managementMenu) note(en, zh string) {
 	fmt.Fprintln(m.out, "  "+m.text(en, zh))
+}
+
+// notef is note with the same arguments formatted into either language.
+func (m *managementMenu) notef(en, zh string, args ...any) {
+	fmt.Fprintln(m.out, "  "+fmt.Sprintf(m.text(en, zh), args...))
+}
+
+// ask is the prompt of a typed answer, indented like the page around it.
+func (m *managementMenu) ask(en, zh string) (string, error) {
+	return m.line("  " + m.text(en, zh))
 }
 func (m *managementMenu) next(step string) {
 	if step == "" {

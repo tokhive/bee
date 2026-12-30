@@ -47,6 +47,8 @@ type sourceEntry struct {
 	syncSource
 	stop context.CancelFunc
 	done chan struct{}
+	// status is what the source's workers record into.
+	status *runStatus
 }
 
 // sourceSession is one connection's synchronization: its lease and the
@@ -99,7 +101,8 @@ func (s *sourceSet) add(source syncSource) error {
 }
 
 // remove stops a source and returns once its workers have exited. Pausing its
-// platform in Hive first keeps new work from arriving meanwhile.
+// platform in Hive first keeps new work from arriving meanwhile. What kept its
+// credential from Hive goes with it, also when the connection has ended.
 func (s *sourceSet) remove(name string) bool {
 	s.mu.Lock()
 	i := slices.IndexFunc(s.entries, func(e *sourceEntry) bool { return e.name == name })
@@ -109,11 +112,14 @@ func (s *sourceSet) remove(name string) bool {
 	}
 	entry := s.entries[i]
 	s.entries = slices.Delete(s.entries, i, i+1)
-	stop, done := entry.stop, entry.done
+	stop, done, status := entry.stop, entry.done, entry.status
 	s.mu.Unlock()
 	if stop != nil {
 		stop()
 		<-done
+	}
+	if entry.platform != "" {
+		status.setSubmission(name, "", nil, supplyChanged(entry.platform))
 	}
 	return true
 }
@@ -167,7 +173,7 @@ func (s *sourceSet) want(platform string) {
 func (s *sourceSet) launch(session *sourceSession, entry *sourceEntry) {
 	ctx, stop := context.WithCancel(session.ctx)
 	done := make(chan struct{})
-	entry.stop, entry.done = stop, done
+	entry.stop, entry.done, entry.status = stop, done, runStatusFrom(session.ctx)
 	source := entry.syncSource
 	session.workers.Go(func() {
 		defer close(done)
@@ -175,14 +181,34 @@ func (s *sourceSet) launch(session *sourceSession, entry *sourceEntry) {
 	})
 }
 
+// SourceSyncInterval is the pause between synchronization cycles. Tests
+// shorten it so they do not wait out the production cadence.
+var SourceSyncInterval = 2 * time.Second
+
 // run keeps one source synchronized until ctx ends or Hive rejects the device.
 func (session *sourceSession) run(ctx context.Context, source syncSource) {
 	slog.Info("authorization synchronization started", "module", "sync", "platform", source.label())
 	first := true
 	reported := ""
+	if source.platform != "" {
+		// A problem outlives the connection it was met on: the next one meets
+		// it again before it can say anything newer. remove clears it.
+		runStatusFrom(ctx).beginSubmission(source.name)
+	}
 	for ctx.Err() == nil {
 		err := source.synchronize(ctx, session.state, session.lease, session.out, first)
+		if source.platform != "" && ctx.Err() == nil {
+			if signInChanged(err) {
+				runStatusFrom(ctx).restartSubmission(source.name, supplyChanged(source.platform))
+			} else {
+				runStatusFrom(ctx).setSubmission(source.name, "", submissionProblemOf(err), supplyChanged(source.platform))
+			}
+		}
 		source.announceStateChange(ctx, &reported)
+		var stopped *sourceStoppedError
+		if errors.As(err, &stopped) {
+			err = nil
+		}
 		if err != nil && ctx.Err() == nil {
 			var failure *apiFailure
 			if errors.Is(err, errInboxIdentity) || errors.As(err, &failure) && (failure.Status == 401 || failure.Status == 403) {
@@ -206,7 +232,7 @@ func (session *sourceSession) run(ctx context.Context, source syncSource) {
 			session.workers.Go(func() { reportReadiness(ctx, session.state, source.platform, session.out) })
 		}
 		first = false
-		if pause(ctx, 2*time.Second) != nil {
+		if pause(ctx, SourceSyncInterval) != nil {
 			return
 		}
 	}
@@ -223,8 +249,13 @@ func (source syncSource) announceStateChange(ctx context.Context, reported *stri
 	}
 	if state := source.state(); state != *reported {
 		*reported = state
-		runStatusFrom(ctx).publish(controlEvent{Name: "supply", Data: map[string]string{"platform": source.platform}})
+		runStatusFrom(ctx).publish(supplyChanged(source.platform))
 	}
+}
+
+// supplyChanged tells the desktop app to read platform's supply again.
+func supplyChanged(platform string) controlEvent {
+	return controlEvent{Name: "supply", Data: map[string]string{"platform": platform}}
 }
 
 // supplyPlatforms are the platforms a subscription account is supplied for,
@@ -280,6 +311,7 @@ func (cfg *egressConfig) fileSources() []syncSource {
 	if cfg.Claude != nil {
 		claude := cfg.Claude
 		claude.capabilityWanted = &cfg.claudeCapabilityWanted
+		claude.observed = func(snapshot beewire.Capabilities) { cfg.review.observeSupplyQuota(claude, snapshot) }
 		sources = append(sources, syncSource{name: "claude", platform: "claude", synchronize: claude.synchronize, report: claude.message, state: func() string { return claude.lastState },
 			wanted: func() { cfg.claudeCapabilityWanted.Store(true) }})
 	}
@@ -290,7 +322,7 @@ func (cfg *egressConfig) fileSources() []syncSource {
 			wanted: func() { cfg.antigravityCapabilityWanted.Store(true) }})
 	}
 	if cfg.OpenAIAPI != nil {
-		sources = append(sources, syncSource{name: "openai_api", synchronize: cfg.synchronizeOpenAIAPI, report: cfg.OpenAIAPI.message})
+		sources = append(sources, syncSource{name: "openai_api", synchronize: cfg.synchronizeOpenAIAPI, report: cfg.reportOpenAIAPI})
 	}
 	if cfg.ClaudeAPI != nil {
 		sources = append(sources, syncSource{name: "claude_api", synchronize: cfg.synchronizeClaudeAPI, report: cfg.ClaudeAPI.message})
@@ -300,6 +332,21 @@ func (cfg *egressConfig) fileSources() []syncSource {
 	}
 	if cfg.VertexAPI != nil {
 		sources = append(sources, syncSource{name: "vertex_api", synchronize: cfg.synchronizeVertexAPI, report: cfg.VertexAPI.message})
+	}
+	if cfg.ZhipuAPI != nil {
+		sources = append(sources, syncSource{name: "zhipu_api", synchronize: cfg.synchronizeZhipuAPI, report: cfg.ZhipuAPI.message})
+	}
+	if cfg.ZhipuCoding != nil {
+		sources = append(sources, syncSource{name: "zhipu_coding", synchronize: cfg.synchronizeZhipuCoding, report: cfg.ZhipuCoding.message})
+	}
+	if cfg.KimiCoding != nil {
+		sources = append(sources, syncSource{name: "kimi_coding", synchronize: cfg.synchronizeKimiCoding, report: cfg.KimiCoding.message})
+	}
+	if cfg.KimiAPI != nil {
+		sources = append(sources, syncSource{name: "kimi_api", synchronize: cfg.synchronizeKimiAPI, report: cfg.KimiAPI.message})
+	}
+	if cfg.DeepSeekAPI != nil {
+		sources = append(sources, syncSource{name: "deepseek_api", synchronize: cfg.synchronizeDeepSeekAPI, report: cfg.DeepSeekAPI.message})
 	}
 	if cfg.Reseller != nil {
 		sources = append(sources, syncSource{name: cfg.Reseller.Reseller, synchronize: cfg.synchronizeReseller, report: cfg.Reseller.message})
@@ -317,7 +364,7 @@ func (cfg *egressConfig) allowed(host string) bool {
 // observe is ignored.
 func (cfg *egressConfig) control(control beewire.Control) {
 	if control.Control == beewire.ControlAgentReview && cfg.review != nil {
-		cfg.review.wake()
+		cfg.review.announced()
 		return
 	}
 	if control.Control != beewire.ControlCapabilities {

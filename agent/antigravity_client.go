@@ -59,12 +59,22 @@ func (e *antigravityFailure) Error() string {
 }
 
 // elsewhere reports a failure the other endpoint may not share: no answer, or
-// an answer that says this one cannot serve the call now.
+// an answer that says this one cannot serve the call now. A 429 is not one:
+// it is Google asking to be left alone, and the same request sent at once to
+// its other endpoint would be the retry it asked not to get.
 func (e *antigravityFailure) elsewhere() bool {
-	return e.status == 0 || e.status == 404 || e.status == 408 || e.status == 429 || e.status >= 500
+	return e.status == 0 || e.status == 404 || e.status == 408 || e.status >= 500
 }
 
+// antigravityHTTP is the client every request of Bee's to Google is sent
+// with. A caller with no transport of its own, which is a Bee without
+// connect_proxy, still sends them as the Antigravity CLI does
+// (antigravityCLITransport) rather than over the default transport's HTTP/2.
+// A process whose default transport is not net/http's own keeps that one.
 func antigravityHTTP(transport http.RoundTripper, timeout time.Duration) *http.Client {
+	if _, standard := http.DefaultTransport.(*http.Transport); transport == nil && standard {
+		transport = antigravityDirectTransport()
+	}
 	return &http.Client{Transport: transport, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
@@ -81,7 +91,9 @@ func (c antigravityCall) post(ctx context.Context, transport http.RoundTripper, 
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", beewire.AntigravityUserAgent(beewire.AntigravityClientVersion))
+	// The account is used as the agy on this machine, as Hive uses it.
+	agy := installedAgy(ctx)
+	req.Header.Set("User-Agent", beewire.AntigravityUserAgent(agy.version, agy.build))
 	res, err := antigravityHTTP(transport, c.timeout).Do(req)
 	if err != nil {
 		return &antigravityFailure{call: c.name, detail: safeText(capabilityTransportFailure(err), token)}
@@ -118,7 +130,9 @@ func antigravityOn(ctx context.Context, transport http.RoundTripper, base, token
 
 // antigravityAnywhere makes calls about the account itself, which read no
 // quota and so may be answered by either endpoint: production, then daily
-// when production did not answer for it.
+// when production did not answer for it. A rate limit is not carried to the
+// other endpoint: the call ends with it, and with the wait Google named, so
+// that whoever made it backs off instead of asking again somewhere else.
 func antigravityAnywhere(ctx context.Context, transport http.RoundTripper, token string) antigravityPost {
 	return func(call antigravityCall, body, target any) error {
 		var err error
@@ -245,7 +259,8 @@ func antigravityLoad(token string, post antigravityPost) (antigravityAccount, er
 			Default bool   `json:"isDefault"`
 		} `json:"allowedTiers"`
 	}
-	metadata := map[string]string{"ideType": "ANTIGRAVITY", "ideVersion": beewire.AntigravityClientVersion, "ideName": "antigravity"}
+	// agy sends its IDE type alone (captured 2026-12-04).
+	metadata := map[string]string{"ideType": "ANTIGRAVITY"}
 	if err := post(antigravityLoadCodeAssist, map[string]any{"metadata": metadata}, &loaded); err != nil {
 		return antigravityAccount{}, err
 	}

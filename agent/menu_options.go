@@ -7,12 +7,15 @@ import (
 	"strings"
 )
 
-// These targets belong only to this menu session. Selecting a target never
-// rewrites a service or changes environment variables used by other commands.
+// Settings: the menu's language, the files this menu session works with and
+// how accounts are detected. The paths belong only to this menu session:
+// choosing one never rewrites a service or changes environment variables used
+// by other commands.
 func (m *managementMenu) options() error {
-	return m.loop(m.text("Advanced options", "高级选项"), []menuAction{
-		{"Device configuration", "选择设备配置", m.selectConfig},
-		{"Supply configuration (setup / run / doctor)", "选择供给配置（配置账号 / 直接运行 / 诊断）", m.selectEgress},
+	return m.loopWith(m.text("Settings", "设置"), m.configurationPaths, []menuAction{
+		{"Language / 语言", "语言 / Language", m.language},
+		{"Device configuration file", "设备配置文件", m.selectConfig},
+		{"Supply configuration file (account setup / run in this terminal / diagnostics)", "供给配置文件（选择账号 / 本终端运行 / 诊断）", m.selectEgress},
 		{"Restore default paths", "恢复默认路径", func() error {
 			m.configPath = defaultConfigPath()
 			m.egressPath = defaultEgressPath(m.configPath)
@@ -20,21 +23,28 @@ func (m *managementMenu) options() error {
 			m.refreshServiceTarget()
 			return m.back()
 		}},
-		{"Run existing configuration in foreground", "按现有配置前台运行", m.foreground},
+		{"Account detection options", "账号检测选项", func() error { return m.setupOptions(false) }},
 	})
 }
 
 func (m *managementMenu) configurationPaths() {
-	m.field("Device configuration", "设备配置", m.configPath)
-	m.field("Supply configuration", "供给配置", m.egressPath)
-	if m.egressPath != defaultEgressPath(m.configPath) {
-		m.field("Start / status use", "启动 / 运行状态使用", defaultEgressPath(m.configPath))
+	m.fields(m.configurationPathRows()...)
+}
+
+func (m *managementMenu) configurationPathRows() [][3]string {
+	rows := [][3]string{
+		{"Device configuration", "设备配置", shownPath(m.configPath)},
+		{"Supply configuration", "供给配置", shownPath(m.egressPath)},
 	}
+	if m.egressPath != defaultEgressPath(m.configPath) {
+		rows = append(rows, [3]string{"Start / status use", "启动 / 运行状态使用", shownPath(defaultEgressPath(m.configPath))})
+	}
+	return rows
 }
 
 func (m *managementMenu) pathInput(current string) (string, bool, error) {
 	m.field("Current path", "当前路径", current)
-	value, err := m.rawLine(m.text("Path (Enter keeps current; 0 cancels): ", "路径（回车保持当前；0 取消）："))
+	value, err := m.rawLine("  " + m.text("Path (Enter keeps current; 0 cancels): ", "路径（回车保持当前；0 取消）："))
 	if err != nil {
 		return "", false, err
 	}
@@ -69,7 +79,7 @@ func (m *managementMenu) selectConfig() error {
 
 func (m *managementMenu) selectEgress() error {
 	if m.setupTargetFixed {
-		m.field("Supply file fixed by this start action", "本次启动固定使用的供给配置", m.egressPath)
+		m.field("Supply file fixed by this start action", "本次启动固定使用的供给配置", shownPath(m.egressPath))
 		return m.back()
 	}
 	m.note("Used by account setup, direct foreground run and diagnostics. Start Bee and status use egress.json beside the device file.", "用于账号配置、直接前台运行和诊断。启动 Bee 与运行状态使用设备文件旁的 egress.json。")

@@ -2,7 +2,7 @@
 // ordinary browser (`BEE_DEV_CONFIG=... npm run dev`). It reads Bee through
 // the dev server's /__bee bridge and keeps settings in localStorage, so the
 // window can be worked on against the mock Bee without building the app.
-import { BeeError, type Overview, type PlatformState, type Settings, type Shell, type Snapshot, type UpdateState } from "./bee";
+import { BeeError, type Overview, type PlatformState, type Review, type Settings, type Shell, type Snapshot, type UpdateState } from "./bee";
 import { copyText } from "./tauriShell";
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -33,8 +33,10 @@ async function read(): Promise<Snapshot> {
         }
       }
     }
+    let review: Review | null = null;
+    if (overview.binding === "paired") review = await call<Review>("GET", "/v1/review").catch(() => null);
     // A Bee run from the command line is one the app did not start.
-    return { service: overview.mode === "cli" ? "external" : "running", overview, platforms, tray: "good", summary: "" };
+    return { service: overview.mode === "cli" ? "external" : "running", overview, platforms, tray: "good", summary: "", review };
   } catch {
     return { service: "stopped", overview: null, platforms: {}, tray: "off", summary: "" };
   }

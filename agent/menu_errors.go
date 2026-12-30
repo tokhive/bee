@@ -41,7 +41,7 @@ var menuProblemsZH = map[string]problem{
 	"BEE-OAUTH-ACCOUNT":              {"授权的账号不能用于共享", "请用订阅了 ChatGPT 或 Claude 的账号授权；详情说明了缺少什么。"},
 	"BEE-OAUTH-UPSTREAM":             {"连不上 OpenAI 或 Anthropic，授权没能完成", "检查网络、HTTPS_PROXY 或供给配置中的 connect_proxy，然后重新授权。"},
 	"BEE-OAUTH-STORE":                {"授权成功但没能保存", "确认设备配置所在目录属于运行 Bee 的用户，且其中的 accounts 目录不是链接，然后重新授权。"},
-	"BEE-CONFIG-NOT-FOUND":           {"尚未找到供给配置文件", "选择「供给账号 → 重新选择供给账号」。"},
+	"BEE-CONFIG-NOT-FOUND":           {"尚未找到供给配置文件", "进入「供给账号」，选择平台后「开始供给」，或添加 API Key。"},
 	"BEE-CONFIG-NOT-REGULAR":         {"供给配置不是普通文件", "使用文件本身的路径，不能使用目录或符号链接。"},
 	"BEE-CONFIG-PERMISSIONS":         {"其他用户可以读取或修改供给配置", "对下方文件运行 chmod 600，仅允许运行 Bee 的用户访问。"},
 	"BEE-CONFIG-UNREADABLE":          {"无法读取供给配置", "检查文件所有者和读取权限。"},
@@ -62,8 +62,10 @@ var menuProblemsZH = map[string]problem{
 	"BEE-CONFIG-CAPABILITIES-SOURCE": {"capabilities 需要官方 Codex 账号来源", "添加 codex，或移除 capabilities；Claude 使用 claude.capabilities。"},
 	"BEE-CONFIG-CAPABILITIES-URL":    {"capabilities.local_url 不是本地 HTTP 地址", "移除 local_url，该选项仅用于本地测试。"},
 	"BEE-CONFIG-CLAUDE-STORE":        {"claude.store 配置值无效", "macOS 使用 keychain，Linux 使用 file，或重新选择供给账号。"},
+	"BEE-CONFIG-BUSY":                {"另一个 Bee 命令正在修改供给配置", "等它完成后重试。"},
+	"BEE-CONFIG-CHANGED":             {"保存前供给配置已被修改，因此没有覆盖", "重新选择一次，以当前配置为准。"},
 	"BEE-SETUP-MANUAL":               {"现有供给配置包含菜单无法管理的设置", "手动修改配置，或通过 bee setup --egress-config 在其他位置创建配置。"},
-	"BEE-SETUP-NEEDED":               {"尚未配置供给账号", "选择「供给账号 → 重新选择供给账号」，保存后重启 Bee。"},
+	"BEE-SETUP-NEEDED":               {"尚未配置供给账号", "进入「供给账号」，选择平台后「开始供给」，然后重启 Bee。"},
 }
 
 func (m *managementMenu) catalogProblem(code string) (problem, bool) {
@@ -76,7 +78,15 @@ func (m *managementMenu) catalogProblem(code string) (problem, bool) {
 }
 
 func (m *managementMenu) reportError(err error) {
-	// Keep wrappers visible as context, without painting an entire error chain red.
+	if errors.Is(err, ErrAlreadyRunning) {
+		m.ui.status(m.out, "✗", "31", "Another Bee is already running with this device configuration.", "已有一个 Bee 在用这份设备配置运行。")
+		m.note("It is the background service or Bee running in another terminal; see Status.", "它是后台服务，或在另一个终端运行的 Bee；可在「运行状态」查看。")
+		m.next(m.text("Press Ctrl+C in that terminal, or stop it under Background service, then try again.", "在那个终端按 Ctrl+C，或在「后台服务」中停止它，然后重试。"))
+		return
+	}
+	// Keep wrappers visible as context, without painting an entire error chain
+	// red: what they add goes with the technical details, under the error.
+	var context []string
 	for {
 		if _, ok := err.(*codedError); ok {
 			break
@@ -85,46 +95,55 @@ func (m *managementMenu) reportError(err error) {
 			break
 		}
 		child := errors.Unwrap(err)
-		if child == nil {
+		// Only a wrapper that puts words in front is context; one that adds
+		// them after (an error, then a hint) is reported whole, once.
+		if child == nil || !strings.HasSuffix(err.Error(), child.Error()) {
 			break
 		}
-		prefix := strings.TrimSuffix(err.Error(), child.Error())
-		if prefix != "" {
-			m.details(strings.TrimSuffix(prefix, ": "))
+		if prefix := strings.TrimSuffix(strings.TrimSuffix(err.Error(), child.Error()), ": "); prefix != "" {
+			context = append(context, prefix)
 		}
 		err = child
 	}
+	where := strings.Join(context, "\n")
 	switch e := err.(type) {
 	case *apiFailure:
 		p, ok := m.apiProblem(e)
 		if !ok {
-			p = problem{m.text("Hive request failed", "Hive 请求失败"), m.text("Check the response code below.", "请根据下方响应码排查。")}
+			p = problem{m.text("Hive request failed", "Hive 请求失败"), m.text("Check the response above.", "请根据上面的响应信息排查。")}
 		}
-		m.ui.status(m.out, "❌", "31", p.cause, p.cause)
+		m.ui.status(m.out, "✗", "31", p.cause, p.cause)
 		m.field("Response", "响应信息", fmt.Sprintf("HTTP %d · %s", e.Status, e.Code))
+		m.details(where)
 		m.next(p.fix)
 	case *codedError:
 		p, ok := m.catalogProblem(e.code)
 		if !ok {
-			m.unknownError(err)
+			m.unknownError(err, where)
 			return
 		}
-		m.ui.status(m.out, "❌", "31", p.cause, p.cause)
+		m.ui.status(m.out, "✗", "31", p.cause, p.cause)
 		m.field("Error code", "错误标识", e.code)
 		if e.cause != nil {
+			m.details(where)
 			m.reportCause(e.cause)
 		} else {
-			m.details(e.detail)
+			m.details(strings.Trim(where+"\n"+e.detail, "\n"))
 		}
 		m.next(p.fix)
 	case *credentialError:
 		m.reportCause(e)
+		m.details(where)
 	default:
-		m.unknownError(err)
+		m.unknownError(err, where)
 	}
 }
-func (m *managementMenu) unknownError(err error) {
-	m.ui.status(m.out, "❌", "31", "This operation could not be completed.", "本次操作未完成。")
+func (m *managementMenu) unknownError(err error, where string) {
+	m.ui.status(m.out, "✗", "31", "This operation could not be completed.", "本次操作未完成。")
+	if where != "" {
+		m.details(where + "\n" + err.Error())
+		return
+	}
 	m.details(err.Error())
 }
 
@@ -210,7 +229,7 @@ func (m *managementMenu) serviceNotice(err error) {
 		return
 	}
 	if errors.Is(err, errServiceUnavailable) {
-		m.ui.status(m.out, "ℹ️", "36", "No supported managed system service is available.", "当前没有可用的受管理系统服务。")
+		m.ui.status(m.out, "i", "36", "No supported managed system service is available.", "当前没有可用的受管理系统服务。")
 		m.next(m.text("Run install.sh on Linux, or choose Start Bee for foreground operation.", "在 Linux 上运行安装脚本配置服务，或选择「启动 Bee」使用前台运行。"))
 		m.details(err.Error())
 		return

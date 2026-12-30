@@ -13,11 +13,12 @@ import (
 
 // antigravityStore is the file holding the Antigravity sign-in: mode 0600 in
 // a 0700 directory beside the device configuration, like the credential an
-// imported account keeps under accounts/.
-type antigravityStore struct{ path string }
+// imported account keeps under accounts/. directory is that configuration
+// directory, where Bee keeps the rest of its state for the account.
+type antigravityStore struct{ path, directory string }
 
 func antigravityStoreIn(configDirectory string) antigravityStore {
-	return antigravityStore{path: filepath.Join(configDirectory, "accounts", "antigravity", "credentials.json")}
+	return antigravityStore{path: filepath.Join(configDirectory, "accounts", "antigravity", "credentials.json"), directory: configDirectory}
 }
 
 func (s antigravityStore) read() (antigravityCredential, error) {

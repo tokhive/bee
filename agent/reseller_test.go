@@ -31,7 +31,7 @@ func writeKey(t *testing.T, content string, mode os.FileMode) string {
 
 func TestResellerKeyFileRules(t *testing.T) {
 	good := &resellerSource{Reseller: "wokey", KeyFile: writeKey(t, "sk-reseller-key\n", 0600)}
-	if err := good.validate(); err != nil {
+	if err := good.validate(true); err != nil {
 		t.Fatal(err)
 	}
 	if key, _ := good.key(); key != "sk-reseller-key" {
@@ -45,7 +45,7 @@ func TestResellerKeyFileRules(t *testing.T) {
 		"empty":              {Reseller: "wokey", KeyFile: writeKey(t, "\n", 0600)},
 		"missing":            {Reseller: "wokey", KeyFile: filepath.Join(t.TempDir(), "absent")},
 	} {
-		err := source.validate()
+		err := source.validate(true)
 		if err == nil {
 			t.Errorf("%s: accepted", name)
 			continue

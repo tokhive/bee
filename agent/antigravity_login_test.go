@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tokhive/bee/beewire"
 	"golang.org/x/oauth2"
 )
 
@@ -50,15 +52,23 @@ func newAntigravityLogin(t *testing.T) *antigravityLoginFixture {
 			return 200, `{"id":"` + antigravityTestUser + `","email":"provider@example.test","verified_email":true}`
 		},
 		googleProd + "loadCodeAssist": func(r *http.Request, body string) (int, string) {
-			if r.Header.Get("Authorization") != "Bearer "+antigravityTestAccess || r.Header.Get("Content-Type") != "application/json" || !strings.HasPrefix(r.Header.Get("User-Agent"), "antigravity/hub/") {
+			if r.Header.Get("Authorization") != "Bearer "+antigravityTestAccess || r.Header.Get("Content-Type") != "application/json" || r.Header.Get("User-Agent") != beewire.AntigravityUserAgent("", "") {
 				t.Error("loadCodeAssist headers", r.Header)
 			}
-			if !strings.Contains(body, `"ideType":"ANTIGRAVITY"`) || !strings.Contains(body, `"ideName":"antigravity"`) {
+			if body != `{"metadata":{"ideType":"ANTIGRAVITY"}}` {
 				t.Error("loadCodeAssist body", body)
 			}
 			return 200, antigravityTestLoad
 		},
 	}}
+	// After storing the sign-in, the login asks for the account's models and
+	// quota as bee run does, where the account's plan is served: daily for
+	// Pro, production for a free account, whose project onboarding names.
+	for call, answer := range antigravityCapabilityGoogle(t, googleDaily).answer {
+		fixture.google.answer[call] = answer
+	}
+	fixture.google.answer[googleProd+"fetchAvailableModels"] = googleAnswer(200, antigravityTestModels)
+	fixture.google.answer[googleProd+"retrieveUserQuotaSummary"] = func(*http.Request, string) (int, string) { return 200, antigravityQuotaNow() }
 	fixture.login = antigravityLogin{store: antigravityStoreIn(t.TempDir()), transport: fixture.google, listen: "127.0.0.1:0", out: fixture.out}
 	fixture.login.open = fixture.browser(t, nil)
 	return fixture
@@ -106,7 +116,7 @@ func assertNoAntigravitySecrets(t *testing.T, text string) {
 
 func TestAntigravityLoginStoresTheSignInGoogleReturns(t *testing.T) {
 	fixture := newAntigravityLogin(t)
-	if err := fixture.login.report(context.Background()); err != nil {
+	if err := fixture.login.reported(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	query := fixture.link.Query()
@@ -126,12 +136,15 @@ func TestAntigravityLoginStoresTheSignInGoogleReturns(t *testing.T) {
 		t.Fatalf("stored sign-in is not what Google returned: plan=%s tier=%s project=%s expires=%s", stored.Plan, stored.Tier, stored.ProjectID, stored.ExpiresAt)
 	}
 	out := fixture.out.String()
-	if !strings.Contains(out, fixture.link.String()) || !strings.Contains(out, "Signed in to Google as provider@example.test") || !strings.Contains(out, "plan     pro") {
+	if !strings.Contains(out, fixture.link.String()) || !strings.Contains(out, "Signed in to Google as provider@example.test") || !strings.Contains(out, "plan    Google AI Pro") || strings.Contains(out, "g1-pro-tier") || strings.Contains(out, "synthetic-project-1") {
 		t.Fatalf("the person was not shown the address and the result: %s", out)
 	}
 	assertNoAntigravitySecrets(t, out)
-	if fixture.google.count(googleDaily+"loadCodeAssist") != 0 {
-		t.Fatal("an account production answered for was also asked of daily")
+	// Daily is asked once: by the check of the account's models and quota,
+	// which a Pro account is served from there. The sign-in itself, which
+	// production answered, did not fall through to it.
+	if fixture.google.count(googleDaily+"loadCodeAssist") != 1 {
+		t.Fatal("an account production answered for was also asked of daily", fixture.google.count(googleDaily+"loadCodeAssist"))
 	}
 }
 
@@ -145,7 +158,7 @@ func TestAntigravityLoginRefusesAReplyThatIsNotItsOwn(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fixture := newAntigravityLogin(t)
 			fixture.login.open = fixture.browser(t, reply)
-			err := fixture.login.report(context.Background())
+			err := fixture.login.reported(context.Background())
 			if code, _, _, _ := Coded(err); code != "BEE-ANTIGRAVITY-LOGIN" {
 				t.Fatalf("got %v, want BEE-ANTIGRAVITY-LOGIN", err)
 			}
@@ -176,7 +189,7 @@ func TestAntigravityLoginFailsWhenGoogleRefusesTheCode(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fixture := newAntigravityLogin(t)
 			fixture.google.answer[googleTokenURL] = googleAnswer(test.status, test.body)
-			err := fixture.login.report(context.Background())
+			err := fixture.login.reported(context.Background())
 			if code, summary, _, _ := Coded(err); code != "BEE-ANTIGRAVITY-LOGIN" || !strings.Contains(summary, test.want) {
 				t.Fatalf("got %v, want BEE-ANTIGRAVITY-LOGIN naming %q", err, test.want)
 			}
@@ -204,7 +217,7 @@ func TestAntigravityLoginOnboardsAnAccountWithoutAProject(t *testing.T) {
 		}
 		return 200, `{"done":true,"response":{"cloudaicompanionProject":{"id":"onboarded-project-7","name":"Synthetic"}}}`
 	}
-	if err := fixture.login.report(context.Background()); err != nil {
+	if err := fixture.login.reported(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := fixture.login.store.read()
@@ -216,7 +229,7 @@ func TestAntigravityLoginOnboardsAnAccountWithoutAProject(t *testing.T) {
 	fixture = newAntigravityLogin(t)
 	fixture.google.answer[googleProd+"loadCodeAssist"] = googleAnswer(200, `{"currentTier":{"id":"free-tier"}}`)
 	fixture.google.answer[googleProd+"onboardUser"] = googleAnswer(200, `{"done":true,"response":{"cloudaicompanionProject":"current-tier-project"}}`)
-	if err := fixture.login.report(context.Background()); err != nil {
+	if err := fixture.login.reported(context.Background()); err != nil {
 		t.Fatal("an account with no default tier was not onboarded with its own:", err)
 	}
 	if stored, err := fixture.login.store.read(); err != nil || stored.ProjectID != "current-tier-project" {
@@ -226,7 +239,7 @@ func TestAntigravityLoginOnboardsAnAccountWithoutAProject(t *testing.T) {
 	fixture = newAntigravityLogin(t)
 	fixture.google.answer[googleProd+"loadCodeAssist"] = googleAnswer(200, `{"allowedTiers":[{"id":"free-tier","isDefault":true}]}`)
 	fixture.google.answer[googleProd+"onboardUser"] = googleAnswer(200, `{"done":false}`)
-	if code, _, _, _ := Coded(fixture.login.report(context.Background())); code != "BEE-ANTIGRAVITY-PROJECT" || fixture.google.count(googleProd+"onboardUser") != 5 {
+	if code, _, _, _ := Coded(fixture.login.reported(context.Background())); code != "BEE-ANTIGRAVITY-PROJECT" || fixture.google.count(googleProd+"onboardUser") != 5 {
 		t.Fatal("an unfinished onboarding was not given up on after five polls", code, fixture.google.count(googleProd+"onboardUser"))
 	}
 }
@@ -247,7 +260,7 @@ func TestAntigravityLoginRefusesAnAccountThatCannotSupply(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fixture := newAntigravityLogin(t)
 			fixture.google.answer[googleProd+"loadCodeAssist"] = googleAnswer(test.status, test.body)
-			err := fixture.login.report(context.Background())
+			err := fixture.login.reported(context.Background())
 			code, summary, fix, _ := Coded(err)
 			if code != test.code || !strings.Contains(summary, test.detail) || fix == "" {
 				t.Fatalf("got %v, want %s naming %s", err, test.code, test.detail)
@@ -261,7 +274,7 @@ func TestAntigravityLoginRefusesAnAccountThatCannotSupply(t *testing.T) {
 	// An ineligible tier beside a paid one is the account's history, not its standing.
 	fixture := newAntigravityLogin(t)
 	fixture.google.answer[googleProd+"loadCodeAssist"] = googleAnswer(200, `{"cloudaicompanionProject":"synthetic-project-1","paidTier":"g1-ultra-tier","ineligibleTiers":[{"reasonCode":"INELIGIBLE_ACCOUNT"}]}`)
-	if err := fixture.login.report(context.Background()); err != nil {
+	if err := fixture.login.reported(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if stored, _ := fixture.login.store.read(); stored.Plan != "ultra" {
@@ -270,19 +283,58 @@ func TestAntigravityLoginRefusesAnAccountThatCannotSupply(t *testing.T) {
 }
 
 func TestAntigravityAccountCallsFallThroughToDaily(t *testing.T) {
-	for _, status := range []int{0, 404, 408, 429, 500, 503} {
+	for _, status := range []int{0, 404, 408, 500, 503} {
 		fixture := newAntigravityLogin(t)
 		fixture.google.answer[googleProd+"loadCodeAssist"] = googleAnswer(status, `{"error":{"code":503}}`)
 		fixture.google.answer[googleDaily+"loadCodeAssist"] = googleAnswer(200, antigravityTestLoad)
-		if err := fixture.login.report(context.Background()); err != nil {
+		if err := fixture.login.reported(context.Background()); err != nil {
 			t.Fatalf("production answering %d was not followed by daily: %v", status, err)
+		}
+		// Daily is asked twice: by the sign-in falling through, and by the
+		// check of the account's models and quota after it.
+		if fixture.google.count(googleProd+"loadCodeAssist") != 1 || fixture.google.count(googleDaily+"loadCodeAssist") != 2 {
+			t.Fatalf("production answering %d: each endpoint was not asked once: %v", status, fixture.google.calls)
 		}
 	}
 	// What production refuses for the account itself is not asked of daily.
 	fixture := newAntigravityLogin(t)
 	fixture.google.answer[googleProd+"loadCodeAssist"] = googleAnswer(401, `{"error":{"code":401,"message":"Invalid bearer token"}}`)
-	if code, _, _, _ := Coded(fixture.login.report(context.Background())); code != "BEE-ANTIGRAVITY-UPSTREAM" || fixture.google.count(googleDaily+"loadCodeAssist") != 0 {
+	if code, _, _, _ := Coded(fixture.login.reported(context.Background())); code != "BEE-ANTIGRAVITY-UPSTREAM" || fixture.google.count(googleDaily+"loadCodeAssist") != 0 {
 		t.Fatal("a refusal was retried on the other endpoint", code)
+	}
+}
+
+// A rate limit is Google asking to be left alone, so the call is not repeated
+// on its other endpoint, and the wait it named reaches the caller.
+func TestAntigravityRateLimitIsNotTakenToDaily(t *testing.T) {
+	limited := `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"39s"}]}}`
+	// Daily has no answer here: a request to it would fail the test by itself.
+	google := &googleFake{t: t, answer: map[string]func(*http.Request, string) (int, string){
+		googleProd + "loadCodeAssist": googleAnswer(429, limited),
+	}}
+	var loaded map[string]any
+	err := antigravityAnywhere(context.Background(), google, antigravityTestAccess)(antigravityLoadCodeAssist, map[string]any{}, &loaded)
+	var failure *antigravityFailure
+	if !errors.As(err, &failure) || failure.status != 429 || failure.retry != 39*time.Second || failure.elsewhere() {
+		t.Fatalf("a rate limit did not come back as the failure Google gave: %v", err)
+	}
+	if len(google.calls) != 1 || google.calls[0] != googleProd+"loadCodeAssist" {
+		t.Fatalf("a rate limit was followed by another request: %v", google.calls)
+	}
+
+	// A sign-in that meets one ends there, and stores nothing.
+	fixture := newAntigravityLogin(t)
+	fixture.google.answer[googleProd+"loadCodeAssist"] = googleAnswer(429, limited)
+	fixture.google.answer[googleDaily+"loadCodeAssist"] = googleAnswer(200, antigravityTestLoad)
+	err = fixture.login.reported(context.Background())
+	if code, summary, _, _ := Coded(err); code != "BEE-ANTIGRAVITY-UPSTREAM" || !strings.Contains(summary, "HTTP 429") {
+		t.Fatalf("got %v, want BEE-ANTIGRAVITY-UPSTREAM naming HTTP 429", err)
+	}
+	if fixture.google.count(googleProd+"loadCodeAssist") != 1 || fixture.google.count(googleDaily+"loadCodeAssist") != 0 {
+		t.Fatalf("a rate-limited sign-in asked again: %v", fixture.google.calls)
+	}
+	if _, err := fixture.login.store.read(); !errors.Is(err, errAntigravityMissing) {
+		t.Fatal("a rate-limited sign-in was stored")
 	}
 }
 
@@ -306,7 +358,7 @@ func TestAntigravityLoginReadsThePastedAddressWhenNoBrowserReturns(t *testing.T)
 				fixture.link, _ = url.Parse(shown)
 				return paste(state.FindStringSubmatch(shown)[1]), nil
 			}
-			if err := fixture.login.report(context.Background()); err != nil {
+			if err := fixture.login.reported(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			if fixture.link.Query().Get("redirect_uri") != antigravityRedirect {
@@ -327,10 +379,65 @@ func TestAntigravityLoginReadsThePastedAddressWhenNoBrowserReturns(t *testing.T)
 			fixture := newAntigravityLogin(t)
 			fixture.login.manual, fixture.login.open = true, nil
 			fixture.login.paste = func() (string, error) { return pasted, nil }
-			if code, _, _, _ := Coded(fixture.login.report(context.Background())); code != "BEE-ANTIGRAVITY-LOGIN" || len(fixture.google.calls) != 0 {
+			if code, _, _, _ := Coded(fixture.login.reported(context.Background())); code != "BEE-ANTIGRAVITY-LOGIN" || len(fixture.google.calls) != 0 {
 				t.Fatal("unusable paste accepted", code)
 			}
 		})
+	}
+}
+
+func TestAntigravityLoginTakesAPasteWhileWaitingForTheBrowser(t *testing.T) {
+	fixture := newAntigravityLogin(t)
+	typed, typing := io.Pipe()
+	defer typing.Close()
+	fixture.login.typed = terminalLines(typed)
+	// The browser runs on another machine: its return never reaches this one.
+	fixture.login.open = func(address string) error {
+		fixture.link, _ = url.Parse(address)
+		query := fixture.link.Query()
+		go func() {
+			io.WriteString(typing, "\nhello\n"+query.Get("redirect_uri")+"?state=other&code=synthetic-code\n")
+			io.WriteString(typing, query.Get("redirect_uri")+"?state="+query.Get("state")+"&code=synthetic-code\n")
+		}()
+		return nil
+	}
+	if err := fixture.login.reported(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := fixture.login.store.read(); err != nil || stored.UserID != antigravityTestUser {
+		t.Fatal("pasted sign-in not stored", err)
+	}
+	if out := fixture.out.String(); !strings.Contains(out, "paste it here") || strings.Count(out, "Bee cannot use what was pasted") != 1 || strings.Count(out, "Paste the whole address the browser ends on") != 1 {
+		t.Fatalf("output %s", out)
+	}
+	assertNoAntigravitySecrets(t, fixture.out.String())
+}
+
+func TestAntigravityLoginStillTakesTheBrowserWhenTheTerminalIsClosed(t *testing.T) {
+	fixture := newAntigravityLogin(t)
+	fixture.login.typed = terminalLines(strings.NewReader(""))
+	if err := fixture.login.reported(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNoLocalBrowser(t *testing.T) {
+	for _, tc := range []struct {
+		goos string
+		env  map[string]string
+		want bool
+	}{
+		{"darwin", nil, false},
+		{"windows", nil, false},
+		{"darwin", map[string]string{"SSH_CONNECTION": "10.0.0.2 51000 10.0.0.1 22"}, true},
+		{"linux", map[string]string{"SSH_TTY": "/dev/pts/0", "DISPLAY": ":0"}, true},
+		{"linux", nil, true},
+		{"linux", map[string]string{"DISPLAY": ":0"}, false},
+		{"freebsd", map[string]string{"WAYLAND_DISPLAY": "wayland-0"}, false},
+	} {
+		if got := noLocalBrowser(func(key string) string { return tc.env[key] }, tc.goos); got != tc.want {
+			t.Errorf("%s %v: %v", tc.goos, tc.env, got)
+		}
 	}
 }
 
@@ -348,7 +455,7 @@ func TestAntigravityLoginFallsBackToPasteWhenThePortIsTaken(t *testing.T) {
 		fixture.link, _ = url.Parse(opened)
 		return antigravityRedirect + "?code=synthetic-code&state=" + fixture.link.Query().Get("state"), nil
 	}
-	if err := fixture.login.report(context.Background()); err != nil {
+	if err := fixture.login.reported(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(fixture.out.String(), taken.Addr().String()+" is in use") || fixture.link.Query().Get("redirect_uri") != antigravityRedirect {
@@ -361,7 +468,7 @@ func TestAntigravityLoginEndsWhenNothingComesBack(t *testing.T) {
 	fixture.login.open = nil
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	if code, _, _, _ := Coded(fixture.login.report(ctx)); code != "BEE-ANTIGRAVITY-LOGIN" {
+	if code, _, _, _ := Coded(fixture.login.reported(ctx)); code != "BEE-ANTIGRAVITY-LOGIN" {
 		t.Fatal("a sign-in nobody finished did not end", code)
 	}
 }
@@ -373,7 +480,7 @@ func TestAntigravityLoginReplacesAnotherAccountUnderTheLock(t *testing.T) {
 	if err := fixture.login.store.write(earlier); err != nil {
 		t.Fatal(err)
 	}
-	if err := fixture.login.report(context.Background()); err != nil {
+	if err := fixture.login.reported(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if stored, _ := fixture.login.store.read(); stored.UserID != antigravityTestUser || !strings.Contains(fixture.out.String(), "different account") {
@@ -391,5 +498,130 @@ func TestAntigravityOAuthClientSecretCanBeReplaced(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_OAUTH_CLIENT_SECRET", "synthetic-replacement")
 	if config := antigravityOAuth(antigravityRedirect); config.ClientSecret != "synthetic-replacement" || config.Endpoint.TokenURL != googleTokenURL || config.RedirectURL != antigravityRedirect {
 		t.Fatal("the environment did not replace the client secret")
+	}
+}
+
+// reported runs the sign-in for the tests that look only at its error.
+func (l antigravityLogin) reported(ctx context.Context) error {
+	_, err := l.report(ctx)
+	return err
+}
+
+func TestAntigravityLoginAsksBeforeReplacingAnotherAccount(t *testing.T) {
+	for _, tc := range []struct {
+		name, typed string
+		replaced    bool
+	}{
+		{"yes", "maybe\ny\n", true},
+		{"no", "n\n", false},
+		{"enter", "\n", false},
+		{"end of input", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newAntigravityLogin(t)
+			earlier := antigravitySample(time.Now().Add(time.Hour))
+			earlier.UserID, earlier.Email = "998877665544332211009", "earlier@example.test"
+			if err := fixture.login.store.write(earlier); err != nil {
+				t.Fatal(err)
+			}
+			lines := terminalLines(strings.NewReader(tc.typed))
+			// The browser comes back by itself, and the answer is typed once
+			// the question is asked.
+			fixture.login.replace = fixture.login.askReplace(context.Background(), lines)
+			supply, err := fixture.login.report(context.Background())
+			if err != nil || supply != antigravityNotSupplied {
+				t.Fatal(supply, err)
+			}
+			out := fixture.out.String()
+			if !strings.Contains(out, "earlier@example.test is stored already") || !strings.Contains(out, "Replace it? [y/N]") {
+				t.Fatalf("not asked: %s", out)
+			}
+			stored, _ := fixture.login.store.read()
+			if replaced := stored.UserID == antigravityTestUser; replaced != tc.replaced {
+				t.Fatalf("replaced %v: %s", replaced, out)
+			}
+			if !tc.replaced && (stored.UserID != earlier.UserID || !strings.Contains(out, "Kept earlier@example.test; nothing was changed.")) {
+				t.Fatalf("kept account not reported: %s", out)
+			}
+			if tc.replaced && strings.Contains(out, "This is a different account") {
+				t.Fatalf("notice repeated after the question: %s", out)
+			}
+		})
+	}
+}
+
+func TestAntigravityLoginAsksNothingForTheSameAccount(t *testing.T) {
+	fixture := newAntigravityLogin(t)
+	earlier := antigravitySample(time.Now().Add(time.Hour))
+	earlier.UserID = antigravityTestUser
+	if err := fixture.login.store.write(earlier); err != nil {
+		t.Fatal(err)
+	}
+	fixture.login.replace = func(antigravityCredential, antigravityCredential) (bool, error) {
+		t.Fatal("asked to replace the same account")
+		return false, nil
+	}
+	if err := fixture.login.reported(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAntigravityLoginSpeaksTheMenuLanguage(t *testing.T) {
+	fixture := newAntigravityLogin(t)
+	fixture.login.text = func(_, zh string) string { return zh }
+	if err := fixture.login.reported(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	out := fixture.out.String()
+	for _, want := range []string{"Google 授权页上显示的应用是 Antigravity", "在浏览器中打开以下地址", "正在等待浏览器中的登录完成", "已登录 Google 账号 provider@example.test", "方案"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in %s", want, out)
+		}
+	}
+	for _, english := range []string{"Open this address", "Waiting for", "Signed in", "Next:", "tier", "project"} {
+		if strings.Contains(out, english) {
+			t.Errorf("English %q left in %s", english, out)
+		}
+	}
+}
+
+// A sign-in Google accepts can still be refused Antigravity until its owner
+// verifies the account. The login asks once, as bee run would, and shows the
+// address to verify at on a line of its own; the sign-in stays stored.
+func TestAntigravityLoginShowsWhereToVerifyTheAccount(t *testing.T) {
+	const link = "https://accounts.google.com/v3/signin/continue?plt=synthetic&sarp=1&scc=1"
+	for name, test := range map[string]struct {
+		status   int
+		body     string
+		want     []string
+		withheld string
+	}{
+		"ready":        {200, "", []string{"checked Google lists 7 models for this account"}, "verify"},
+		"verification": {403, `{"error":{"code":403,"message":"Verify your account to continue.","status":"PERMISSION_DENIED","details":[{"reason":"VALIDATION_REQUIRED","metadata":{"validation_url":"` + link + `"}}]}}`, []string{"Google asks you to verify this account before it can take work.", "\n  " + link + "\n", "signed in to provider@example.test", "bee account-status --platform google --capabilities"}, "checked Google lists"},
+		"suspension":   {403, `{"error":{"code":403,"message":"Gemini has been disabled in this account for violation of Terms of Service.","status":"PERMISSION_DENIED","details":[{"reason":"TOS_VIOLATION","metadata":{"appeal_url":"https://support.google.com/accounts/troubleshooter/2402620?ref=synthetic"}}]}}`, []string{"Google has disabled Antigravity for this account", "Google's appeal: https://support.google.com/accounts/troubleshooter/2402620?ref=synthetic"}, "checked Google lists"},
+		"unavailable":  {500, `{"error":{"code":500,"status":"INTERNAL"}}`, []string{"Could not check the account's models and quota with Google yet", "bee account-status --platform google --capabilities checks it again."}, "checked Google lists"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newAntigravityLogin(t)
+			if test.status != 200 {
+				fixture.google.answer[googleDaily+"retrieveUserQuotaSummary"] = googleAnswer(test.status, test.body)
+			}
+			if _, err := fixture.login.report(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			output := fixture.out.String()
+			for _, want := range test.want {
+				if !strings.Contains(output, want) {
+					t.Errorf("output lacks %q:\n%s", want, output)
+				}
+			}
+			if strings.Contains(output, test.withheld) {
+				t.Errorf("output says %q:\n%s", test.withheld, output)
+			}
+			if _, err := fixture.login.store.read(); err != nil {
+				t.Fatal("the sign-in was not kept", err)
+			}
+			assertNoAntigravitySecrets(t, output)
+		})
 	}
 }

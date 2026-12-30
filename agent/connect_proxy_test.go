@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -16,6 +17,16 @@ import (
 
 // A Bee that names only connect_proxy sends its own official-host HTTPS there
 // too; one that sets HTTPS_PROXY keeps the process's proxy for them.
+// transportProxy is the proxy one of Bee's official transports sends a request
+// through: net/http's own, or the one that writes OpenAI requests as Codex
+// does.
+func transportProxy(transport http.RoundTripper, req *http.Request) (*url.URL, error) {
+	if wire, ok := transport.(*codexWireTransport); ok {
+		return wire.proxy(req.URL)
+	}
+	return transport.(*http.Transport).Proxy(req)
+}
+
 func TestConnectProxyCarriesOfficialRequestsWithoutHTTPSProxy(t *testing.T) {
 	var mu sync.Mutex
 	var connects []string
@@ -58,7 +69,7 @@ func TestConnectProxyCarriesOfficialRequestsWithoutHTTPSProxy(t *testing.T) {
 			t.Fatalf("proxy saw %q", connects)
 		}
 		local, _ := http.NewRequest("GET", "http://127.0.0.1:1/", nil)
-		if u, _ := cfg.Capabilities.transport.(*http.Transport).Proxy(local); u != nil {
+		if u, _ := transportProxy(cfg.Capabilities.transport, local); u != nil {
 			t.Fatal("loopback fixture sent through the proxy")
 		}
 	})
@@ -71,7 +82,7 @@ func TestConnectProxyCarriesOfficialRequestsWithoutHTTPSProxy(t *testing.T) {
 		}
 		req, _ := http.NewRequest("GET", "https://chatgpt.com/", nil)
 		for _, transport := range []http.RoundTripper{cfg.Codex.transport, cfg.Claude.transport, cfg.Capabilities.transport} {
-			proxy, err := transport.(*http.Transport).Proxy(req)
+			proxy, err := transportProxy(transport, req)
 			if err != nil || proxy == nil || proxy.Host != "127.0.0.1:9" {
 				t.Fatal("HTTPS_PROXY overridden by connect_proxy")
 			}

@@ -91,8 +91,9 @@ func TestMenuStartUnavailableRunsForegroundWithoutAnotherPrompt(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer unlock()
+			m.inUse = func() bool { return false }
 			err = m.starts()
-			if err == nil || errors.Is(err, io.EOF) || !strings.Contains(out.String(), "运行日志（原文）") {
+			if !errors.Is(err, ErrAlreadyRunning) || !strings.Contains(out.String(), "正在启动 Bee") {
 				t.Fatalf("foreground not attempted: %v\n%s", err, out)
 			}
 			if strings.Contains(out.String(), "仅保持在线") || strings.Contains(out.String(), "现在启动前台 Bee？") {

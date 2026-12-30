@@ -109,9 +109,30 @@ func platformUpstreams(platform string) []string {
 // field it does not touch. A configuration left with no account source and no
 // target is removed, since an empty one cannot be read back.
 func editEgress(ctx context.Context, path string, edit func(fields map[string]json.RawMessage, targets []string) []string) error {
+	// A key file that cannot be read keeps no other source from being
+	// added or removed.
+	return editEgressVerified(path, func() error { _, err := readEgressKeysLater(path); return err }, func(map[string]json.RawMessage) error { return nil }, edit)
+}
+
+// editEgressVerified is editEgress with check deciding whether the
+// configuration there now may be rewritten, and verify deciding as well, on
+// the very fields that edit then changes: a program that does not take
+// lockEgress, such as an editor, may have replaced the file since check read
+// it. None of the three may change the egress configuration themselves.
+func editEgressVerified(path string, check func() error, verify func(fields map[string]json.RawMessage) error, edit func(fields map[string]json.RawMessage, targets []string) []string) error {
+	unlock, err := lockEgress(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return editEgressLocked(path, check, verify, edit)
+}
+
+// editEgressLocked is editEgressVerified for a caller that holds lockEgress.
+func editEgressLocked(path string, check func() error, verify func(fields map[string]json.RawMessage) error, edit func(fields map[string]json.RawMessage, targets []string) []string) error {
 	fields := map[string]json.RawMessage{}
 	if _, err := os.Lstat(path); err == nil {
-		if _, err := readEgress(ctx, path); err != nil {
+		if err := check(); err != nil {
 			return err
 		}
 		raw, err := os.ReadFile(path)
@@ -122,6 +143,9 @@ func editEgress(ctx context.Context, path string, edit func(fields map[string]js
 			return err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := verify(fields); err != nil {
 		return err
 	}
 	var targets []string
@@ -183,7 +207,14 @@ func addEgressSource(ctx context.Context, path, platform string, source any) err
 
 // removeEgressSource drops a platform's account source and its upstream.
 func removeEgressSource(ctx context.Context, path, platform string) error {
-	return editEgress(ctx, path, func(fields map[string]json.RawMessage, targets []string) []string {
+	return removeEgressSourceVerified(path, platform, func(map[string]json.RawMessage) error { return nil })
+}
+
+// removeEgressSourceVerified is removeEgressSource with verify deciding, on
+// the fields about to change, whether to.
+func removeEgressSourceVerified(path, platform string, verify func(fields map[string]json.RawMessage) error) error {
+	check := func() error { _, err := readEgressKeysLater(path); return err }
+	return editEgressVerified(path, check, verify, func(fields map[string]json.RawMessage, targets []string) []string {
 		switch platform {
 		case "openai":
 			delete(fields, "codex")
@@ -194,8 +225,29 @@ func removeEgressSource(ctx context.Context, path, platform string) error {
 			delete(fields, "antigravity")
 		}
 		upstreams := platformUpstreams(platform)
+		// A Claude API key reaches the same host as a Claude subscription.
+		upstreams = slices.DeleteFunc(upstreams, func(t string) bool { return slices.Contains(keyUpstreamsOf(fields), t) })
 		return slices.DeleteFunc(targets, func(t string) bool { return slices.Contains(upstreams, t) })
 	})
+}
+
+// keyUpstreamsOf is keyUpstreams for an egress file still in raw fields.
+func keyUpstreamsOf(fields map[string]json.RawMessage) []string {
+	var targets []string
+	for field, platform := range map[string]*officialAPIPlatform{"openai_api": &openaiAPI, "claude_api": &claudeAPI, "gemini_api": &geminiAPI, "vertex_api": &vertexAPI, "zhipu_api": &zhipuAPI, "zhipu_coding": &zhipuCoding, "kimi_api": &kimiAPI, "kimi_coding": &kimiCoding, "deepseek_api": &deepseekAPI} {
+		if _, ok := fields[field]; ok {
+			targets = append(targets, platform.target)
+		}
+	}
+	if raw, ok := fields["reseller"]; ok {
+		var reseller struct {
+			Reseller string `json:"reseller"`
+		}
+		if json.Unmarshal(raw, &reseller) == nil {
+			targets = append(targets, resellerEndpoints[reseller.Reseller].target)
+		}
+	}
+	return targets
 }
 
 // maskEmail keeps the first character and the domain, for log lines.

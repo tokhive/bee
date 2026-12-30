@@ -153,7 +153,8 @@ func TestSetupChinesePerAccountChoice(t *testing.T) {
 	if cfg["claude"] != nil || cfg["codex"] == nil {
 		t.Fatalf("wrong per-account consent: %v", cfg)
 	}
-	for _, want := range []string{"Claude Code 登录位置", "供给：openai", "跳过：claude", "请输入 yes 或 no"} {
+	// The supplied platforms are a line of their own, indented once like Skipped.
+	for _, want := range []string{"Claude Code 登录位置", "\n  供给：openai\n", "\n  跳过：claude", "请输入 yes 或 no"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %s: %s", want, out)
 		}
@@ -187,10 +188,25 @@ func TestInstallUIDisplayModes(t *testing.T) {
 				t.Fatal(err)
 			}
 			var out bytes.Buffer
-			ui.status(&out, "✅", "32", "Done", "完成")
-			if strings.Contains(out.String(), "✅") != tc.icon || strings.Contains(out.String(), "\x1b[") != tc.color {
+			ui.status(&out, "✓", "32", "Done", "完成")
+			if strings.Contains(out.String(), "✓") != tc.icon || strings.Contains(out.String(), "\x1b[") != tc.color {
 				t.Fatalf("wrong display mode: %q", out.String())
 			}
 		})
+	}
+}
+
+func TestInstallStatusLinesUpWithIndentedText(t *testing.T) {
+	ui := installUI{terminal: true, color: true, lang: "en"}
+	var out bytes.Buffer
+	ui.status(&out, "✓", "32", "Paired\nDevice: d1", "")
+	ui.status(&out, "✓", "1;32", "Running", "")
+	want := "\x1b[32m✓\x1b[0m Paired\n  Device: d1\n" + "\x1b[1;32m✓\x1b[0m \x1b[1mRunning\x1b[0m\n"
+	if out.String() != want {
+		t.Fatalf("%q", out.String())
+	}
+	// The mark and its space take the two columns indented text starts after.
+	if displayWidth("✓ ") != 2 || displayWidth("✗ ") != 2 {
+		t.Fatal("status marks must be one column wide")
 	}
 }

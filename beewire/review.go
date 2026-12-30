@@ -32,6 +32,19 @@ const (
 	AgentReviewAgy    = "agy"
 )
 
+// Agent task kinds: what a task asks the CLI to do. Hive writes each kind's
+// prompt and output schema, so the Bee runs every kind the same way and only
+// the shape of the result differs: a review's is its Comments, any other
+// kind's is Output.
+const (
+	// AgentTaskReview is a pull request review.
+	AgentTaskReview = "review"
+	// AgentTaskSecurity is a step of a security scan of a pull request
+	// (hive docs/plans/security-scan.md): finding candidate vulnerabilities,
+	// or checking the ones found.
+	AgentTaskSecurity = "security"
+)
+
 // AgentReviewSwitch turns review tasks on or off for the Provider. It is set
 // separately from every platform's supply switch: sharing Claude supply does
 // not take review tasks, and taking review tasks does not share Claude
@@ -46,10 +59,15 @@ type AgentReviewSwitch struct {
 //
 // Executors are the CLIs this Bee can run tasks with. A Bee from before agy
 // support sends none, which Hive reads as claude alone.
+//
+// Kinds are the task kinds this Bee runs. A Bee from before task kinds sends
+// none, which Hive reads as AgentTaskReview alone: it would drop any other
+// kind's result.
 type AgentReviewClaim struct {
 	Running       []string `json:"running"`
 	ClaudeVersion string   `json:"claude_version"`
 	Executors     []string `json:"executors,omitempty"`
+	Kinds         []string `json:"kinds,omitempty"`
 }
 
 // AgentReviewClaimResponse carries the task the Bee now holds, or none.
@@ -69,6 +87,9 @@ type AgentReviewClaimResponse struct {
 // them to claude as they are.
 type AgentReviewTask struct {
 	ID string `json:"id"`
+	// Kind is what the task is for, AgentTaskReview when empty. The result
+	// of any other kind is AgentReviewResult.Output.
+	Kind string `json:"kind,omitempty"`
 	// Executor is the CLI to run, AgentReviewClaude when empty.
 	Executor     string          `json:"executor,omitempty"`
 	Repository   string          `json:"repository"`
@@ -144,12 +165,15 @@ const (
 )
 
 // AgentReviewResult ends a task. Usage is everything claude used, whatever
-// the outcome.
+// the outcome. A completed review carries its findings as Comments; a
+// completed task of another kind carries Output, the structured output as
+// the CLI returned it under the task's Schema, for Hive to read.
 type AgentReviewResult struct {
 	Outcome  string                      `json:"outcome"`
 	Error    string                      `json:"error,omitempty"`
 	Usage    map[string]AgentReviewUsage `json:"usage"`
 	Comments []AgentReviewComment        `json:"comments,omitempty"`
+	Output   json.RawMessage             `json:"output,omitempty"`
 }
 
 // AgentReviewComment is one finding, in the shape Hive posts to GitHub.
@@ -162,4 +186,78 @@ type AgentReviewComment struct {
 	EndLine        int    `json:"end_line"`
 	Category       string `json:"category,omitempty"`
 	Severity       string `json:"severity,omitempty"`
+}
+
+// AgentReviewExecutorState values a Bee reports for each coding-agent CLI it
+// checks or runs.
+const (
+	AgentReviewStateReady     = "ready"
+	AgentReviewStatePaused    = "paused"
+	AgentReviewStateNotReady  = "not_ready"
+	AgentReviewStateBlocked   = "blocked"
+	AgentReviewStateMissing   = "missing"
+	AgentReviewStateUnchecked = "unchecked"
+)
+
+// AgentReviewStatusReport is what a Bee periodically reports to Hive about
+// its headless coding-agent CLIs (claude, agy): whether each is ready,
+// paused, not_ready, blocked or missing, its CLI version, why it cannot take
+// tasks, and its observed quota windows.
+type AgentReviewStatusReport struct {
+	Executors   []AgentReviewExecutorStatus `json:"executors"`
+	Kinds       []string                    `json:"kinds,omitempty"`
+	Concurrency int                         `json:"concurrency,omitempty"`
+	ObservedAt  time.Time                   `json:"observed_at"`
+}
+
+// AgentReviewExecutorStatus is one review CLI's current readiness and quota
+// on a Bee.
+type AgentReviewExecutorStatus struct {
+	Executor    string        `json:"executor"`
+	State       string        `json:"state"`
+	Version     string        `json:"version,omitempty"`
+	Reason      string        `json:"reason,omitempty"`
+	Fix         string        `json:"fix,omitempty"`
+	PausedUntil *time.Time    `json:"paused_until,omitempty"`
+	Windows     []QuotaWindow `json:"windows,omitempty"`
+	ObservedAt  *time.Time    `json:"observed_at,omitempty"`
+}
+
+// Valid reports whether r is a well-formed review status report.
+func (r AgentReviewStatusReport) Valid() bool {
+	if r.ObservedAt.IsZero() || len(r.Executors) > 8 || len(r.Kinds) > 8 {
+		return false
+	}
+	if r.Concurrency < 0 || r.Concurrency > 64 {
+		return false
+	}
+	for _, kind := range r.Kinds {
+		if kind != AgentTaskReview && kind != AgentTaskSecurity {
+			return false
+		}
+	}
+	seen := map[string]bool{}
+	for _, e := range r.Executors {
+		if (e.Executor != AgentReviewClaude && e.Executor != AgentReviewAgy) || seen[e.Executor] {
+			return false
+		}
+		seen[e.Executor] = true
+		switch e.State {
+		case AgentReviewStateReady, AgentReviewStatePaused, AgentReviewStateNotReady, AgentReviewStateBlocked, AgentReviewStateMissing, AgentReviewStateUnchecked:
+		default:
+			return false
+		}
+		if len(e.Version) > 64 || len(e.Reason) > 1000 || len(e.Fix) > 1000 || len(e.Windows) > 16 {
+			return false
+		}
+		for _, w := range e.Windows {
+			if w.Seconds <= 0 || w.ResetAt.IsZero() || len(w.Scope) > 64 {
+				return false
+			}
+			if w.UsedPercent != nil && (*w.UsedPercent < 0 || *w.UsedPercent > 10000) {
+				return false
+			}
+		}
+	}
+	return true
 }

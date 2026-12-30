@@ -31,7 +31,7 @@ const notHere = { available: false, problem: { code: "BEE-CLAUDE-SOURCE", messag
 
 describe("adding an OpenAI or Claude account in the browser", () => {
   it("Claude: the browser is chosen when Claude Code is not signed in here, and a pasted code finishes it", async () => {
-    const shell = await show(snapshot({ overview: overview({ accounts: [codex] }), platforms: { openai: platform("sharing") } }), (method, path, body) => {
+    const shell = await show(snapshot({ overview: overview({ accounts: [codex] }), platforms: { openai: platform("ready") } }), (method, path, body) => {
       if (path === "/v1/platforms/claude/login") return { platform: "claude", ...notHere };
       if (method === "POST" && path === "/v1/platforms/claude/authorize") return pending("claude");
       if (method === "GET" && path.endsWith("/auth_1")) return pending("claude");
@@ -70,7 +70,7 @@ describe("adding an OpenAI or Claude account in the browser", () => {
   });
 
   it("OpenAI: when its one port is taken, the address the browser stops on is pasted", async () => {
-    await show(snapshot({ overview: overview({ accounts: [claude] }), platforms: { claude: platform("sharing") } }), (method, path) => {
+    await show(snapshot({ overview: overview({ accounts: [claude] }), platforms: { claude: platform("ready") } }), (method, path) => {
       if (path === "/v1/platforms/openai/login") return { platform: "openai", available: false, problem: { code: "BEE-SETUP-CODEX-NOT-FOUND", message: "" } };
       if (method === "POST" && path === "/v1/platforms/openai/authorize") return pending("openai", { manual: true });
       if (method === "GET" && path.endsWith("/auth_1")) return pending("openai", { manual: true });
@@ -84,7 +84,7 @@ describe("adding an OpenAI or Claude account in the browser", () => {
 
   it("a sign-in that cannot be shared says why, and can be tried again", async () => {
     let starts = 0;
-    const shell = await show(snapshot({ overview: overview({ accounts: [claude] }), platforms: { claude: platform("sharing") } }), (method, path) => {
+    const shell = await show(snapshot({ overview: overview({ accounts: [claude] }), platforms: { claude: platform("ready") } }), (method, path) => {
       if (path === "/v1/platforms/openai/login") return { platform: "openai", available: false };
       if (method === "POST" && path === "/v1/platforms/openai/authorize") return pending("openai", { id: `auth_${++starts}` });
       if (method === "GET" && path.endsWith("/auth_1")) return pending("openai", { status: "failed", problem: { code: "BEE-OAUTH-ACCOUNT", message: "" } });
@@ -108,7 +108,7 @@ describe("signing an OpenAI or Claude account in again", () => {
   it("an account Bee signed in to in the browser is signed in again there, keeping it", async () => {
     let polls = 0;
     const shell = await show(
-      snapshot({ overview: overview({ accounts: [claude, oauthCodex] }), platforms: { claude: platform("sharing"), openai: platform("action", "codex_authorization_rejected") } }),
+      snapshot({ overview: overview({ accounts: [claude, oauthCodex] }), platforms: { claude: platform("ready"), openai: platform("rejected", "codex_authorization_rejected") } }),
       (method, path) => {
         if (method === "POST" && path === "/v1/platforms/openai/authorize") return pending("openai", { account_id: "acc_codex" });
         if (method === "GET" && path.endsWith("/auth_1")) {
@@ -131,7 +131,7 @@ describe("signing an OpenAI or Claude account in again", () => {
 
   it("an account read from the official client offers the browser instead", async () => {
     const shell = await show(
-      snapshot({ platforms: { claude: platform("action", "claude_authorization_rejected"), openai: platform("sharing") } }),
+      snapshot({ platforms: { claude: platform("rejected", "claude_authorization_rejected"), openai: platform("ready") } }),
       (method, path) => {
         if (method === "POST" && path === "/v1/platforms/claude/authorize") return pending("claude", { account_id: "acc_claude" });
         if (method === "GET" && path.endsWith("/auth_1")) return pending("claude", { status: "failed", problem: { code: "BEE-OAUTH-OTHER-ACCOUNT", message: "" } });
@@ -151,7 +151,7 @@ describe("signing an OpenAI or Claude account in again", () => {
   });
 
   it("an imported account can be signed in again in the browser, or imported again", async () => {
-    await show(snapshot({ platforms: { claude: platform("sharing"), openai: platform("action", "codex_authorization_rejected") } }));
+    await show(snapshot({ platforms: { claude: platform("ready"), openai: platform("rejected", "codex_authorization_rejected") } }));
     const row = await screen.findByRole("article", { name: /OpenAI/ });
     expect(within(row).getAllByRole("button", { name: "重新授权" }).length).toBeGreaterThan(0);
     expect(within(row).getByRole("button", { name: "重新导入凭证文件" })).toBeInTheDocument();

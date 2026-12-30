@@ -32,6 +32,13 @@ configuration (`tokhive/bee.json` in the user configuration directory, or
   Windows by closing the pipe on its standard input) so it can tell Hive and
   finish its requests, killing it only after 15 seconds.
 
+An app opened from the Finder or Dock gets only `/usr/bin:/bin:/usr/sbin:/sbin`
+as `PATH`, so before the first start the shell asks the login shell once
+(`$SHELL -ilc`, three seconds at most, zsh, bash and other POSIX shells only)
+for its `PATH` and adds the directories missing from its own to the `bee` it
+starts. Bee needs them to find `claude` and `agy` for PR review; it also looks
+in their usual install directories itself.
+
 On Windows the control interface is a named pipe instead of a socket (see the
 main README); the shell uses a pipe only when the process serving it runs as
 the same user.
@@ -49,8 +56,9 @@ the running one.
 The app keeps its preferences in `settings.json` in its config directory
 (`~/Library/Application Support/ai.tokhive.bee` on macOS): start at login, keep
 in tray, notifications, language (`system`, `zh` or `en`), colour mode
-(`system`, `light` or `dark`), keeping the computer awake and whether the
-sidebar is collapsed. The window reads and changes them with the
+(`system`, `light` or `dark`), keeping the computer awake, whether the
+sidebar is collapsed and the Claude Code and Antigravity CLI paths chosen for
+PR review. The window reads and changes them with the
 `get_settings` and `set_settings` commands.
 
 - **Start at login** is on by default: a release enables the login item the
@@ -58,8 +66,9 @@ sidebar is collapsed. The window reads and changes them with the
   Development builds never touch login items unless the setting is changed.
 - **Notifications** are raised only for what the person must handle (a sign-in
   to renew, an account switch to confirm, an account used elsewhere, a TokHive
-  restriction, a revoked device, or a background service stopped for over a
-  minute), never for what clears by itself, and the same problem at most once a
+  restriction, a revoked device, a background service stopped for over a
+  minute, or, while PR review is on, a review CLI refused by a setting or not
+  ready), never for what clears by itself, and the same problem at most once a
   day, also across restarts (`notifications.json`). Their words come from Bee's
   `/v1/explanations`.
 - **Keep the computer awake** is off by default. On, the app holds a macOS
@@ -72,10 +81,10 @@ sidebar is collapsed. The window reads and changes them with the
 
 ## Window and menus
 
-The window has a sidebar with four pages: the dashboard, shared accounts, logs
-and settings. On macOS the title bar is drawn over the window (the traffic
+The window has a sidebar with five pages: the dashboard, shared accounts, PR
+review, logs and settings. On macOS the title bar is drawn over the window (the traffic
 lights sit on the sidebar), and the app's menu bar has the pages as View items
-(⌘1 to ⌘4), Refresh (⌘R, reads Bee again), Settings (⌘,), the usual Edit and
+(⌘1 to ⌘5), Refresh (⌘R, reads Bee again), Settings (⌘,), the usual Edit and
 Window items and Quit (⌘Q, which stops the app's own Bee as quitting from the
 Dock does). Other systems have no menu bar.
 
@@ -105,6 +114,26 @@ failure is told in a notification. With no account it offers to add one, and
 without TokHive the lines only say the account is not connected. Then come
 Open Bee, Settings… and Quit Bee. The words change in place, so an open menu
 follows the states.
+
+## PR review
+
+The PR review page is Agent mode PR review (`GET` and `PUT /v1/review`). Its
+switch is kept by TokHive for the whole TokHive account, so it turns reviews
+on or off for every Bee linked to it; turning it on first asks, saying that a
+review downloads the buyer's repository, uses the quota of the account the
+CLI is signed in to here, and applies to every Bee of the account. The page
+lists Claude Code and the Antigravity CLI as Bee found them (path, version,
+ready, not found, refused by a setting or not ready, with the reason and the
+fix), says when the shared Claude account is the one Claude Code reviews with,
+and lists the reviews in progress, read again every 10 seconds while the page
+is shown. *Choose path…* keeps a CLI's path in the app's settings and restarts
+the app's Bee with `BEE_CLAUDE_BIN` or `BEE_AGY_BIN`; *Find automatically*
+clears it. A Bee started elsewhere takes those variables from its own
+starter. The sidebar marks the page while reviews are on and a CLI needs the
+person, and counts the reviews in progress; quitting says how many it stops,
+which TokHive takes back once their heartbeat lapses. The desktop proxy
+(`connect_proxy`) is passed to the review CLIs as `HTTPS_PROXY` unless Bee's
+own environment already sets one.
 
 ## Logs
 
@@ -168,7 +197,16 @@ imported), `switched` (the official client changed accounts), `inuse`,
 `restricted`, `opfail` (pause, resume, remove and switch fail; switching
 TokHive account cannot release the accounts), `orphan` (TokHive holds an
 OpenAI account this computer has no sign-in for), `reconnect`,
-`replaced`, `invalid` and `cli` (a Bee run from the command line). A Google
+`replaced`, `invalid` and `cli` (a Bee run from the command line). Each
+account shows the status `bee status` and docs.tokhive.ai/provider/account-status
+give it; besides the ones above, `busy`, `throttled`, `unsupported`, `pending`,
+`replacing`, `blocked` (a reason this Bee does not know), `unverified` and
+`appeal` (Google asks to verify the account, or has suspended it) show the
+rest. `unsubmitted` has credentials Bee read but could not hand to TokHive. PR review
+is off with Claude Code ready in every scenario; `review` turns it on with a
+review in progress, `reviewblocked` with Claude Code refused by a setting and
+`reviewpaused` held back by Claude's usage limit (`opfail` also makes the
+switch fail). A Google
 account signs in in the browser, and so can an OpenAI or Claude one: the
 sign-in finishes six seconds after it starts. `nogoogle` has no Google account
 yet, and `noclients` no account and no official client signed in here, so the
@@ -184,7 +222,9 @@ cannot be reached, and `statsold` is a Hive too old to give them
 answers `/v1/explanations` with Bee's own catalog. An import is judged by the
 file's name: `auth.json` or `.credentials.json` imports, a name containing
 `expired` or `scope` fails as such, and any other name is not a credential
-file. Stop the mock to see the background service stopped.
+file. A Kimi Code key added or replaced in the mock shows Extra Usage off, on or
+capped when it starts with `off`, `on` or `cap`, and a spent quota with `low`. Stop the
+mock to see the background service stopped.
 
 The window also runs in an ordinary browser against the mock, which is quicker
 for working on pages: the dev server forwards `/__bee/v1/...` to the control
@@ -298,7 +338,15 @@ The [Windows workflow](../.github/workflows/desktop-windows.yml) runs on every
 change to Bee or the app: it tests the control pipe and the shell on
 Windows, including a test that starts the bundled `bee`, reaches it over its
 pipe and asks it to stop, and keeps an unsigned development installer as the
-`windows-x64` artifact. Windows releases are not published yet.
+`windows-x64` artifact. It then installs that build, starts it, installs a
+newer one over it and uninstalls it (`scripts/test-windows-installer.sh`), and
+cross-compiles the ARM installer.
+
+An installer cannot replace `bee.exe` while it runs. For an update the app stops
+its own Bee before it hands over to the installer. For an installer or
+uninstaller someone opens while the app runs,
+[`installer-hooks.nsh`](src-tauri/windows/installer-hooks.nsh) closes the app and
+waits for its Bee to finish.
 
 ## Updates
 
@@ -306,11 +354,14 @@ The app updates itself with the Tauri updater. It checks 30 seconds after it
 starts and then daily, and Settings → About checks on request; a found update
 marks the settings button and is installed from About, which downloads it,
 replaces the app and restarts it (stopping and restarting the app's own `bee`,
-and showing the window even when the app had started at login).
+and showing the window even when the app had started at login). On Windows the
+download is the installer, which shows its progress and starts the new version.
 
 Installed apps read the manifest at
 `https://github.com/tokhive/bee/releases/download/desktop-latest/latest.json`
-(`plugins.updater` in `src-tauri/tauri.conf.json`). The updater accepts an
+(`plugins.updater` in `src-tauri/tauri.conf.json`), and on Windows
+`latest-windows.json` in the same place (`src-tauri/tauri.windows.conf.json`), so
+that a release of one system never depends on the other's. The updater accepts an
 archive only with a valid signature by the update key for the very version the
 manifest announces (`requireSignedVersion`), so neither a tampered archive nor
 an older release under a newer number installs. A build without a public key
@@ -353,25 +404,49 @@ publish such a build.
 
 ## Release
 
-A desktop release has the version of the command-line release whose commit it
-is built from: tag `desktop-vX.Y.Z` on the commit of `vX.Y.Z`. When only the
-app needs a fix, both get a new version.
+The app is released with the command line, in the same release and with the
+same version: one tag `vX.Y.Z`. When only the app needs a fix, both get a new
+version. A pre-release tag such as `v0.2.0-rc.1` releases the command line only.
 
-Pushing the tag runs the [desktop release workflow](../.github/workflows/desktop-release.yml):
-it builds, signs and notarises both architectures and runs
-`scripts/publish-macos.sh`, which creates the release `desktop-vX.Y.Z` with
-the dmgs and update archives, never marked *Latest* (that stays the
-command-line release, which `install.sh` downloads), and only then replaces
-`latest.json` in the release `desktop-latest`. Without Actions, do the same by
-hand on a Mac with the certificate, notary profile and update key:
+Pushing the tag runs the [release workflow](../.github/workflows/release.yml).
+Alongside GoReleaser it builds, signs and notarises both macOS architectures;
+once the release exists, `scripts/publish-macos.sh` uploads the dmgs and update
+archives to it, adds a section on the app to its notes, and only then replaces
+`latest.json` in the release `desktop-latest`. In the same way it builds both
+Windows installers, and `scripts/publish-windows.sh` uploads them, adds their
+section and points `latest-windows.json` at the newest release that has them.
+Neither system waits for the other. If
+an app's jobs fail, the release is already out without that app: fix the cause
+(a secret, say) and re-run the failed jobs, or publish by hand, for macOS on a
+Mac with the certificate, notary profile and update key:
 
 ```sh
-git tag desktop-v0.1.0 v0.1.0^{commit} && git push origin desktop-v0.1.0
 for arch in arm64 x64; do BEE_VERSION=0.1.0 BEE_SIGN_IDENTITY=... BEE_NOTARY_PROFILE=bee-notary TAURI_SIGNING_PRIVATE_KEY_PATH=... sh scripts/package-macos.sh $arch; done
 BEE_VERSION=0.1.0 sh scripts/publish-macos.sh
 ```
 
-The publish script refuses dmgs without a notarisation ticket. Notes in a file
+and for Windows with the update key (see [Package for Windows](#package-for-windows)
+for building elsewhere than on Windows):
+
+```sh
+for arch in x64 arm64; do BEE_VERSION=0.1.0 TAURI_SIGNING_PRIVATE_KEY_PATH=... sh scripts/package-windows.sh $arch; done
+BEE_VERSION=0.1.0 sh scripts/publish-windows.sh
+```
+
+Once a release has all its Windows files the script never replaces them, since
+installed apps check them against the published signatures: re-running only the
+failed jobs is fine, and a rebuild needs a new version. If the manifest itself is
+missing or old, `sh scripts/publish-windows.sh offer` writes it again from the
+releases; `latest-windows.previous.json` beside it is the one before, which the app
+falls back to. The script also refuses installers that are not signed with the app's
+update key.
+
+The Windows installers are not code-signed yet, and the release notes say so.
+Once there is a certificate, set the repository variable
+`BEE_WINDOWS_SIGN_COMMAND` to the signing command and add a step to the release
+workflow that makes the certificate or signing service available to it.
+
+The macOS publish script refuses dmgs without a notarisation ticket. Notes in a file
 named by `BEE_RELEASE_NOTES` go into the release and are shown in About with
 the update.
 

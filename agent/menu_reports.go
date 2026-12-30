@@ -4,37 +4,42 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/tokhive/bee/beewire"
 )
 
 func (m *managementMenu) status() error {
 	m.page(m.text("Status", "运行状态"))
-	m.field("Version", "程序版本", versionLine())
-	m.field("Configuration", "设备配置", m.configPath)
+	rows := [][3]string{{"Version", "程序版本", versionLine()}, {"Configuration", "设备配置", shownPath(m.configPath)}}
 	state, e := m.serviceState()
+	if e == nil {
+		rows = append(rows, m.serviceRows(state)...)
+	}
+	m.fields(rows...)
 	if e != nil {
 		m.serviceNotice(e)
-	} else {
-		m.printServiceState(state)
 	}
 	device, e := m.readDevice()
 	if e != nil {
 		return e
 	}
-	m.field("Hive", "市场地址", device.Hive)
+	hive := [3]string{"Hive", "市场地址", device.Hive}
+	fmt.Fprintln(m.out)
 	var identity beewire.Identity
 	if e = callState(m.ctx, httpClient(), device, "/api/bee/identity", "GET", nil, &identity); e != nil {
+		m.fields(hive)
 		m.note("Account readiness could not be queried because device verification failed.", "设备验证失败，账号接单状态暂时无法查询。")
 		return e
 	}
-	m.ui.status(m.out, "✅", "32", "Device pairing verified", "设备配对有效")
-	m.field("Device", "设备名称", identity.Name)
-	m.field("Owner", "所属账号", identity.OwnerEmail)
+	m.ui.status(m.out, "✓", "32", "Device pairing verified", "设备配对有效")
+	m.fields(hive, [3]string{"Device", "设备名称", identity.Name}, [3]string{"Owner", "所属账号", identity.OwnerEmail})
+	// Status reads the supply file Start Bee uses, whatever this session chose.
 	egressPath := defaultEgressPath(m.configPath)
-	m.field("Supply configuration for status", "状态查询使用的供给配置", egressPath)
+	fmt.Fprintln(m.out)
+	m.field("Supply configuration", "供给配置", shownPath(egressPath))
 	if !fileExists(egressPath) {
-		fmt.Fprintln(m.out, m.text("No supplied accounts selected; choose Manage accounts.", "尚未选择供给账号，请进入账号管理。"))
+		m.note("Nothing is supplied yet; choose Supplied accounts.", "尚未选择供给账号，请进入「供给账号」。")
 		return nil
 	}
 	cfg, e := readEgress(m.ctx, egressPath)
@@ -42,6 +47,7 @@ func (m *managementMenu) status() error {
 		return e
 	}
 	for _, p := range configuredPlatforms(cfg) {
+		fmt.Fprintln(m.out)
 		a, err := readPlatformAccount(m.ctx, device, p)
 		if err != nil {
 			m.field("Platform", "供给平台", platformName(p))
@@ -53,30 +59,79 @@ func (m *managementMenu) status() error {
 			m.reportError(e)
 		}
 	}
+	// The API keys in the same file, each with what Hive says of it.
+	views, e := cliKeyFiles(m.configPath).views()
+	if e != nil {
+		fmt.Fprintln(m.out)
+		m.reportError(e)
+		return nil
+	}
+	keySupplies(m.ctx, httpClient(), device, views)
+	run := m.localRun()
+	for _, view := range views {
+		fmt.Fprintln(m.out)
+		m.printKeyStatus(view, run)
+	}
 	return nil
 }
+
+// keyName names an API key: its kind, the name given to it and its end.
+func (m *managementMenu) keyName(view apiKeyView) string {
+	label := apiKeyKindLabels[view.Kind]
+	name := m.text(label.en, label.zh)
+	if view.Name != "" {
+		name += " · " + view.Name
+	}
+	if view.Last4 != "" {
+		name += " · …" + view.Last4
+	}
+	return name
+}
+
+// printKeyStatus shows an API key the way Status shows a platform: whether
+// it takes work, why not and what to do, then the models it supplies.
+func (m *managementMenu) printKeyStatus(view apiKeyView, run localRun) {
+	icon, color, state := m.keyState(view)
+	name := m.keyName(view)
+	m.ui.status(m.out, icon, color, name+": "+state, name+"："+state)
+	var rows [][3]string
+	if view.Supply == nil || !view.Supply.Ready || view.Problem != nil {
+		rows = m.keyRows(view, true, run)[1:]
+	}
+	m.fields(append(rows, [3]string{"Models supplied", "共享模型", strings.Join(view.Models, ", ")})...)
+}
 func (m *managementMenu) showPlatform(device localState, p string) error {
-	var supply beewire.PlatformSupply
-	if e := callState(m.ctx, httpClient(), device, "/api/bee/platforms/"+p, "GET", nil, &supply); e != nil {
+	supply, e := m.platformSupply(device, p)
+	if e != nil {
 		return e
 	}
-	if supply.Platform != p {
-		return fmt.Errorf("Hive platform=%q; expected %q", supply.Platform, p)
+	m.printSupply(p, supply)
+	return nil
+}
+func (m *managementMenu) platformSupply(device localState, p string) (beewire.PlatformSupply, error) {
+	var supply beewire.PlatformSupply
+	if e := callState(m.ctx, httpClient(), device, "/api/bee/platforms/"+p, "GET", nil, &supply); e != nil {
+		return supply, e
 	}
+	if supply.Platform != p {
+		return supply, fmt.Errorf("Hive platform=%q; expected %q", supply.Platform, p)
+	}
+	return supply, nil
+}
+func (m *managementMenu) printSupply(p string, supply beewire.PlatformSupply) {
 	ready := m.text("not taking work", "暂不可接单")
 	if supply.Ready {
 		ready = m.text("taking new work", "可以接收新任务")
 	}
-	icon, color := "⚠️", "33"
+	icon, color := "!", "33"
 	if supply.Ready {
-		icon, color = "✅", "32"
+		icon, color = "✓", "32"
 	}
 	m.ui.status(m.out, icon, color, platformName(p)+": "+ready, platformName(p)+"："+ready)
 	m.field("Manually paused", "手动暂停", m.yesNo(supply.Paused))
 	for _, r := range supply.Reasons {
 		fmt.Fprintf(m.out, "  %s %s\n", m.reason(r), m.styled("90", "["+r+"]"))
 	}
-	return nil
 }
 func (m *managementMenu) reason(r string) string {
 	if m.ui.lang == "zh" {
@@ -87,6 +142,8 @@ func (m *managementMenu) reason(r string) string {
 			"codex_confirmation_required": "OpenAI 账号已变更，等待确认", "claude_confirmation_required": "Claude 账号已变更，等待确认",
 			"antigravity_account_in_use": "Google 账号已归属其他 Provider", "antigravity_authorization_rejected": "Google 拒绝了 Antigravity 授权",
 			"antigravity_source_unavailable": "等待 Antigravity 登录恢复", "antigravity_confirmation_required": "Google 账号已变更，等待确认",
+			"codex_account_released": "管理员已将 OpenAI 账号从你名下释放", "claude_account_released": "管理员已将 Claude 账号从你名下释放",
+			"antigravity_account_released": "管理员已将 Google 账号从你名下释放",
 		}[r]; ok {
 			return zh
 		}
@@ -116,14 +173,14 @@ func (m *managementMenu) diagnostics() error {
 		if c.Platform != "" {
 			name += " · " + platformName(c.Platform)
 		}
-		icon, color := "✅", "32"
+		icon, color := "✓", "32"
 		switch c.Status {
 		case "warn":
-			icon, color = "⚠️", "33"
+			icon, color = "!", "33"
 		case "fail":
-			icon, color = "❌", "31"
+			icon, color = "✗", "31"
 		case "skip":
-			icon, color = "·", "90"
+			icon, color = "-", "90"
 		}
 		heading := name + " · " + labels[c.Status]
 		m.ui.status(m.out, icon, color, heading, heading)
@@ -182,15 +239,17 @@ func (m *managementMenu) reasonFix(reason string, admin bool) string {
 	}
 	switch reason {
 	case "codex_account_in_use", "claude_account_in_use", "antigravity_account_in_use":
-		return "请换用其他账号，或请原 Provider 确认换走账号；断开或暂停 Bee 不会释放归属。"
+		return "请换用其他账号，或请对方在自己的 Bee 中删除账号（bee remove-account），或在其 Bee 离线时到 TokHive 控制台“设备”页释放账号；断开或暂停 Bee 不会释放归属。"
+	case "codex_account_released", "claude_account_released", "antigravity_account_released":
+		return "管理员释放后你不能再登记这个账号，请换用其他账号；如有疑问请发邮件到 hello@tokhive.ai。"
 	case "manually_paused":
-		return "选择「供给账号 → 恢复接单」。"
+		return "选择「供给账号 → 对应平台 → 暂停 / 恢复接单」。"
 	case "offline":
 		return "启动 Bee，并检查与 Hive 的连接。"
 	case "not_configured":
-		return "选择供给账号并重启 Bee；已配置时，请向管理员确认市场是否开放该平台。"
+		return "在「供给账号」中开始供给该平台并重启 Bee；已供给时，请向管理员确认市场是否开放该平台。"
 	case "codex_confirmation_required", "claude_confirmation_required", "antigravity_confirmation_required":
-		return "选择「供给账号 → 确认账号变更」，检查待确认的账号。"
+		return "选择「供给账号 → 对应平台 → 确认账号变更」，检查待确认的账号。"
 	case "antigravity_authorization_rejected", "antigravity_source_unavailable":
 		return "运行 bee antigravity-login 重新登录 Google 账号，等待 Bee 同步。"
 	case "codex_authorization_rejected", "codex_source_unavailable":

@@ -33,6 +33,12 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+# Only the signer at the end gets the update key, not the builds before it.
+update_key=${TAURI_SIGNING_PRIVATE_KEY:-}
+update_key_path=${TAURI_SIGNING_PRIVATE_KEY_PATH:-}
+update_key_password=${TAURI_SIGNING_PRIVATE_KEY_PASSWORD-unset}
+unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PATH TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+
 case "${1:-x64}" in
   x64) triple=x86_64-pc-windows-msvc arch=x64 platform=windows-x86_64 ;;
   arm64) triple=aarch64-pc-windows-msvc arch=arm64 platform=windows-aarch64 ;;
@@ -95,8 +101,13 @@ cp "$bundle/$installer" "$out/"
 
 # Signed here rather than by the bundler, so the signature names the version
 # it was signed for, which the app's updater requires (requireSignedVersion).
-if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}${TAURI_SIGNING_PRIVATE_KEY_PATH:-}" ]; then
-  npm run --silent tauri -- signer sign --app-version "$version" "$out/$installer" >/dev/null
+if [ -n "$update_key$update_key_path" ]; then
+  (
+    if [ -n "$update_key" ]; then export TAURI_SIGNING_PRIVATE_KEY="$update_key"; fi
+    if [ -n "$update_key_path" ]; then export TAURI_SIGNING_PRIVATE_KEY_PATH="$update_key_path"; fi
+    if [ "$update_key_password" != unset ]; then export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$update_key_password"; fi
+    npm run --silent tauri -- signer sign --app-version "$version" "$out/$installer" >/dev/null
+  )
   node -e '
     const fs = require("fs");
     const [installer, entry] = process.argv.slice(1);

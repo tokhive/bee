@@ -46,11 +46,33 @@ type antigravitySource struct {
 	}
 	// refreshFailed is the token whose refresh did not succeed and when it may
 	// be tried again, so a task repeated every cycle is not a request to
-	// Google every cycle.
+	// Google every cycle. failures counts that token's refreshes that failed
+	// one after another, which is what lengthens the wait; a refresh that
+	// succeeds or a different token starts the count over.
 	refreshFailed struct {
 		revision string
 		retryAt  time.Time
+		failures int
 	}
+}
+
+// A token refresh that failed is not repeated for antigravityRefreshRetry, and
+// for twice as long after each further failure, up to antigravityRefreshRetryMax:
+// a Google that keeps failing is asked less and less often, not on a short
+// interval for as long as the outage lasts.
+const (
+	antigravityRefreshRetry    = 30 * time.Second
+	antigravityRefreshRetryMax = 10 * time.Minute
+)
+
+// antigravityRefreshBackoff is how long Google is left alone after that many
+// refreshes of one token failed in a row.
+func antigravityRefreshBackoff(failures int) time.Duration {
+	wait := antigravityRefreshRetry
+	for ; failures > 1 && wait < antigravityRefreshRetryMax; failures-- {
+		wait *= 2
+	}
+	return min(wait, antigravityRefreshRetryMax)
 }
 
 func (source *antigravitySource) store() antigravityStore {
@@ -125,6 +147,9 @@ func (source *antigravitySource) synchronize(ctx context.Context, state localSta
 	source.pacer.unsettled()
 	if !known {
 		if readErr := callState(ctx, httpClient(), state, path, "GET", nil, &observed); readErr != nil {
+			if err != nil {
+				return &unreadSourceError{readErr}
+			}
 			return readErr
 		}
 	}
@@ -133,11 +158,11 @@ func (source *antigravitySource) synchronize(ctx context.Context, state localSta
 	}
 	stop := func(reason error) error {
 		if err := callState(ctx, httpClient(), state, path+"/source", "PUT", map[string]string{"lease": lease}, nil); err != nil {
-			return err
+			return sourceStopFailed(reason, err)
 		}
 		source.suspended.reason, source.suspended.lease, source.suspended.at = reason.Error(), lease, time.Now()
 		source.message(out, "source_unavailable", "new Google jobs paused; waiting for the Antigravity sign-in: "+reason.Error())
-		return nil
+		return sourceStopped(reason)
 	}
 	if err != nil {
 		return stop(err)
@@ -155,7 +180,8 @@ func (source *antigravitySource) synchronize(ctx context.Context, state localSta
 		return errors.New("Hive returned an unexpected platform for Google maintenance")
 	}
 	if result.Account.Status == "account_in_use" {
-		source.message(out, "account_in_use", accountStateLabels["account_in_use"]+"; new Google jobs paused")
+		label, _ := accountStateLabel(result.Account)
+		source.message(out, "account_in_use", label+"; new Google jobs paused")
 		return nil
 	}
 	if result.Account.Status == "confirmation_required" {
@@ -192,15 +218,22 @@ func (source *antigravitySource) synchronize(ctx context.Context, state localSta
 				return err
 			}
 			if err != nil {
-				// Google is left alone for a moment whatever it said. Unless
-				// it ended the sign-in nothing was lost: the refresh token is
-				// still good, and the next task repeats the request.
-				source.refreshFailed.revision, source.refreshFailed.retryAt = auth.CredentialRevision, time.Now().Add(30*time.Second)
+				// Google is left alone for a while whatever it said, and for
+				// longer each time the same token fails again. Unless it ended
+				// the sign-in nothing was lost: the refresh token is still
+				// good, and a later task repeats the request.
+				failed := &source.refreshFailed
+				if failed.revision != auth.CredentialRevision {
+					failed.revision, failed.failures = auth.CredentialRevision, 0
+				}
+				failed.failures++
+				failed.retryAt = time.Now().Add(antigravityRefreshBackoff(failed.failures))
 				if errors.Is(err, errAntigravitySignIn) || errors.Is(err, errAntigravityExpired) {
 					return stop(err)
 				}
 				return err
 			}
+			source.refreshFailed.failures = 0
 			slog.Info("google maintenance task completed", "module", "maintenance", "task", task.ID, "kind", task.Kind)
 			auth = credential.metadata()
 		}
@@ -247,16 +280,19 @@ func (source *antigravitySource) synchronize(ctx context.Context, state localSta
 			return stop(errAntigravitySourceChanged)
 		}
 		report := beewire.CapabilityReport{Capabilities: snapshot, Lease: lease, AccountGeneration: result.Account.Generation, AccountFingerprint: auth.AccountFingerprint, CredentialRevision: auth.CredentialRevision}
+		if snapshot.Status != "ready" {
+			report.Capabilities.Notice = source.capabilities.notice
+		}
 		if snapshot.Status == "ready" && !force && source.capabilityRevision == auth.CredentialRevision && source.metadataGeneration == result.Account.Generation && source.metadataLease == lease && !source.metadataReportedAt.IsZero() && source.metadataReportedAt.Equal(snapshot.MetadataObservedAt) {
 			report.ReuseMetadata = true
-			report.Plan, report.Models, report.MetadataObservedAt = "", nil, time.Time{}
+			report.Plan, report.Models, report.MetadataObservedAt, report.ClientVersion, report.ClientBuild = "", nil, time.Time{}, "", ""
 		}
 		if err := callState(ctx, httpClient(), state, "/api/bee/platforms/"+beewire.GooglePlatform+"/capabilities", "POST", report, nil); err != nil {
 			var failure *apiFailure
 			if errors.As(err, &failure) && failure.Code == "capability_metadata_required" {
 				source.metadataReportedAt = time.Time{}
 			}
-			return err
+			return &submittedError{err}
 		}
 		slog.Debug("google capability report accepted", "module", "capabilities", "status", snapshot.Status, "models", len(snapshot.Models))
 		source.lastCapabilitySync = wallNow()

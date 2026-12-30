@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -20,6 +21,31 @@ import (
 	"github.com/tokhive/bee/beewire"
 	"golang.org/x/sys/unix"
 )
+
+func TestHandoffDrainTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		command string
+		want    time.Duration
+	}{
+		{"run_default", "bee\x00run\x00--config\x00/etc/bee.json\x00", defaultDrainTimeout},
+		{"run_separate_flag", "bee\x00run\x00--config\x00/etc/bee.json\x00--drain-timeout\x0010m\x00", 10 * time.Minute},
+		{"run_equals_flag", "bee\x00run\x00--drain-timeout=15s\x00--desktop\x00", 15 * time.Second},
+		{"single_dash", "bee\x00run\x00-drain-timeout\x002m\x00", 2 * time.Minute},
+		{"start_uses_default", "bee\x00start\x00--drain-timeout\x0010m\x00", defaultDrainTimeout},
+		{"menu_uses_default", "bee\x00", defaultDrainTimeout},
+		{"config_value_not_flag", "bee\x00run\x00--config\x00--drain-timeout\x0010m\x00", defaultDrainTimeout},
+		{"after_double_dash", "bee\x00run\x00--\x00--drain-timeout\x0010m\x00", defaultDrainTimeout},
+		{"invalid_value", "bee\x00run\x00--drain-timeout\x00soon\x00", defaultDrainTimeout},
+		{"nonpositive_value", "bee\x00run\x00--drain-timeout\x000s\x00", defaultDrainTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := handoffDrainTimeout([]byte(tc.command)); got != tc.want {
+				t.Fatalf("handoffDrainTimeout(%q) = %s, want %s", tc.command, got, tc.want)
+			}
+		})
+	}
+}
 
 func TestInstallHandoffNative(t *testing.T) {
 	handoffRequireManualTestHost(t)
@@ -86,6 +112,15 @@ func TestInstallHandoffNative(t *testing.T) {
 			status, output := handoffTerminal(t, binary, path, tc.lang, tc.answer)
 			if status != tc.exit {
 				t.Fatalf("exit=%d, expected %d: %s", status, tc.exit, output)
+			}
+			warnings := []string{"immediately", "drain deadline"}
+			if tc.lang == "zh" {
+				warnings = []string{"立即中断", "超时"}
+			}
+			for _, warning := range warnings {
+				if !strings.Contains(output, warning) {
+					t.Fatalf("missing %q in %s", warning, output)
+				}
 			}
 			if tc.exit == 3 {
 				if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
@@ -172,7 +207,11 @@ func TestInstallHandoffNative(t *testing.T) {
 			t.Fatal("cancelled operation stopped Bee", err)
 		}
 		poll := []unix.PollFd{{Fd: int32(process.pidfd), Events: unix.POLLIN}}
-		if _, err := unix.Poll(poll, 100); err != nil {
+		_, err = unix.Poll(poll, 100)
+		for errors.Is(err, unix.EINTR) {
+			_, err = unix.Poll(poll, 100)
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 		if poll[0].Revents != 0 {
@@ -260,6 +299,39 @@ func (r *handoffInput) Read(p []byte) (int, error) {
 		}
 	}
 	return r.Reader.Read(p)
+}
+
+// Signals keep arriving while the handoff polls for Bee's exit; an interrupted
+// poll must be retried, not reported as a failed handoff after SIGTERM was sent.
+func TestInstallHandoffPollSurvivesSignals(t *testing.T) {
+	pidfd, err := unix.PidfdOpen(os.Getpid(), 0)
+	if err != nil {
+		t.Skipf("pidfd_open: %v", err)
+	}
+	defer unix.Close(pidfd)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	thread := unix.Gettid()
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				// The Go runtime ignores a SIGURG it did not ask for.
+				_ = unix.Tgkill(os.Getpid(), thread, unix.SIGURG)
+			}
+		}
+	}()
+	defer func() { close(stop); <-done }()
+	process := &handoffBee{pid: os.Getpid(), pidfd: pidfd}
+	for deadline := time.Now().Add(500 * time.Millisecond); time.Now().Before(deadline); {
+		if exited, err := process.exited(); err != nil || exited {
+			t.Fatalf("exited = %v, %v", exited, err)
+		}
+	}
 }
 
 func TestInstallHandoffUnusedLock(t *testing.T) {

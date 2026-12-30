@@ -3,6 +3,7 @@ package bee
 import (
 	"archive/tar"
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -54,6 +56,7 @@ func (w *reviewWorker) review(ctx context.Context, task beewire.AgentReviewTask)
 	if err != nil {
 		return reviewFailure(nil, "the task's prices are invalid: "+err.Error())
 	}
+	w.track(task.ID, meter)
 	run := newReviewRun(ctx, meter)
 	heartbeat := w.heartbeat(run, task)
 	result := w.prepareAndRun(ctx, run, task)
@@ -78,7 +81,7 @@ func (w *reviewWorker) prepareAndRun(ctx context.Context, run *reviewRun, task b
 	}
 	defer os.RemoveAll(dir)
 	repo := filepath.Join(dir, "repo")
-	if err := downloadRepository(run.ctx, task.ArchiveURL, task.ArchiveLimit, repo); err != nil {
+	if err := downloadRepository(run.ctx, task.ArchiveURL, task.ArchiveLimit, repo, w.proxy); err != nil {
 		return reviewFailure(nil, "could not download the repository: "+err.Error())
 	}
 	if err := removeInstructionFiles(repo); err != nil {
@@ -86,12 +89,12 @@ func (w *reviewWorker) prepareAndRun(ctx context.Context, run *reviewRun, task b
 	}
 	switch task.Executor {
 	case "", beewire.AgentReviewClaude:
-		if w.claude != "" {
-			return w.runClaude(ctx, run, task, repo)
+		if claude := w.cli(beewire.AgentReviewClaude); claude != "" {
+			return w.runClaude(ctx, run, task, repo, claude)
 		}
 	case beewire.AgentReviewAgy:
-		if w.agy != "" {
-			return w.runAgy(ctx, run, task, repo)
+		if agy := w.cli(beewire.AgentReviewAgy); agy != "" {
+			return w.runAgy(ctx, run, task, repo, agy)
 		}
 	}
 	return reviewFailure(nil, "this Bee cannot run the "+task.Executor+" executor")
@@ -187,13 +190,14 @@ func reviewFailure(usage map[string]beewire.AgentReviewUsage, message string) be
 
 // downloadRepository unpacks GitHub's tarball of one commit into dir. The
 // archive's single top-level directory is dropped. Only directories and
-// regular files are written: a link could point outside the checkout.
-func downloadRepository(ctx context.Context, url string, limit int64, dir string) error {
+// regular files are written: a link could point outside the checkout. A
+// proxy variable in the environment is used, else proxy when it is set.
+func downloadRepository(ctx context.Context, url string, limit int64, dir, proxy string) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 5 * time.Minute, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}}
+	client := &http.Client{Timeout: 5 * time.Minute, Transport: &http.Transport{Proxy: reviewDownloadProxy(proxy)}}
 	response, err := client.Do(request)
 	if err != nil {
 		return err
@@ -338,11 +342,11 @@ func reviewArguments(task beewire.AgentReviewTask) []string {
 // cost against the cap, a usage limit, and the result. When run is halted,
 // the result it returns carries the usage so far and review reports the
 // outcome that halted it.
-func (w *reviewWorker) runClaude(ctx context.Context, run *reviewRun, task beewire.AgentReviewTask, repo string) beewire.AgentReviewResult {
+func (w *reviewWorker) runClaude(ctx context.Context, run *reviewRun, task beewire.AgentReviewTask, repo, claude string) beewire.AgentReviewResult {
 	meter := run.meter
-	command := exec.CommandContext(run.ctx, w.claude, reviewArguments(task)...)
+	command := withoutTerminal(exec.CommandContext(run.ctx, claude, reviewArguments(task)...))
 	command.Dir = repo
-	command.Env = reviewEnv(beewire.AgentReviewClaude, os.Environ())
+	command.Env = reviewProxyEnv(reviewEnv(beewire.AgentReviewClaude, os.Environ()), w.proxy)
 	command.Stdin = strings.NewReader(task.Prompt)
 	command.WaitDelay = 5 * time.Second
 	var stderr strings.Builder
@@ -386,7 +390,10 @@ func (w *reviewWorker) runClaude(ctx context.Context, run *reviewRun, task beewi
 				run.halt(beewire.AgentReviewCapReached)
 			}
 		case "rate_limit_event":
-			if info := event.RateLimit; info != nil && info.Status != "" && info.Status != "allowed" && info.ResetsAt > 0 {
+			if window, ok := claudeEventWindow(event.RateLimit); ok {
+				w.observeQuota(beewire.AgentReviewClaude, []beewire.QuotaWindow{window}, time.Now(), false)
+			}
+			if info := event.RateLimit; info.pausesClaude() {
 				w.limited(time.Unix(info.ResetsAt, 0))
 			}
 		case "result":
@@ -423,14 +430,39 @@ func (w *reviewWorker) runClaude(ctx context.Context, run *reviewRun, task beewi
 	if !firstParty {
 		return reviewFailure(usage, "claude did not say it answered from the Claude subscription directly")
 	}
-	if final.IsError || final.Subtype != "success" || final.StructuredOutput == nil {
+	result, ok := reviewCompleted(task, usage, final.StructuredOutput)
+	if final.IsError || final.Subtype != "success" || !ok {
 		message := "claude did not finish the review"
 		if text := strings.TrimSpace(final.Result); text != "" {
 			message += ": " + text
 		}
 		return reviewFailure(usage, message)
 	}
-	return beewire.AgentReviewResult{Outcome: beewire.AgentReviewCompleted, Usage: usage, Comments: final.StructuredOutput.Comments}
+	return result
+}
+
+// reviewCompleted is the result of a task whose CLI finished with structured
+// output: a review's comments, read here, or for any other kind the output
+// as it is, which Hive reads against the schema it sent. It is not ok when
+// the CLI returned no structured output, or a review's is not its comments.
+func reviewCompleted(task beewire.AgentReviewTask, usage map[string]beewire.AgentReviewUsage, structured json.RawMessage) (beewire.AgentReviewResult, bool) {
+	result := beewire.AgentReviewResult{Outcome: beewire.AgentReviewCompleted, Usage: usage}
+	structured = bytes.TrimSpace(structured)
+	if len(structured) == 0 || bytes.Equal(structured, []byte("null")) || !json.Valid(structured) {
+		return result, false
+	}
+	if task.Kind != "" && task.Kind != beewire.AgentTaskReview {
+		result.Output = slices.Clone(structured)
+		return result, true
+	}
+	var findings struct {
+		Comments []beewire.AgentReviewComment `json:"comments"`
+	}
+	if json.Unmarshal(structured, &findings) != nil {
+		return result, false
+	}
+	result.Comments = findings.Comments
+	return result, true
 }
 
 type limitedWriter struct {
@@ -480,18 +512,41 @@ type reviewMessageUsage struct {
 }
 
 type reviewRateLimit struct {
-	Status   string `json:"status"`
-	ResetsAt int64  `json:"resetsAt"`
+	Status        string `json:"status"`
+	ResetsAt      int64  `json:"resetsAt"`
+	RateLimitType string `json:"rateLimitType"`
+	// Utilization is the share of the window used, from 0 to 1
+	// as in Anthropic's rate limit headers. It is kept
+	// raw: only status reports read it, and an odd value must not lose the
+	// limit.
+	Utilization json.RawMessage `json:"utilization"`
+}
+
+// pausesClaude reports whether claude stops taking review tasks until
+// ResetsAt: its limit is reached (rejected), whichever window, or its 5-hour
+// window is near the limit. A warning for a longer window (seven_day and the
+// like) is let through: claude warns there as early as a quarter of the week
+// used, and waiting for that window would hold claude back for days while
+// requests still go through.
+func (info *reviewRateLimit) pausesClaude() bool {
+	if info == nil || info.ResetsAt <= 0 {
+		return false
+	}
+	switch info.Status {
+	case "rejected":
+		return true
+	case "allowed_warning":
+		return info.RateLimitType == "five_hour"
+	}
+	return false
 }
 
 type reviewResultEvent struct {
-	Subtype          string `json:"subtype"`
-	IsError          bool   `json:"is_error"`
-	Result           string `json:"result"`
-	StructuredOutput *struct {
-		Comments []beewire.AgentReviewComment `json:"comments"`
-	} `json:"structured_output"`
-	ModelUsage map[string]struct {
+	Subtype          string          `json:"subtype"`
+	IsError          bool            `json:"is_error"`
+	Result           string          `json:"result"`
+	StructuredOutput json.RawMessage `json:"structured_output"`
+	ModelUsage       map[string]struct {
 		Input         int64  `json:"inputTokens"`
 		Output        int64  `json:"outputTokens"`
 		CacheRead     int64  `json:"cacheReadInputTokens"`

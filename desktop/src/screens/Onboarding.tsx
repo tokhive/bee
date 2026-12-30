@@ -8,7 +8,7 @@ import { BeeGlyph, Callout } from "../components/ui/bits";
 import { Segmented } from "../components/ui/segmented";
 import { toBeeError, type Account, type Handover, type Pairing, type PlatformId } from "../lib/bee";
 import { maskEmail, shortFingerprint } from "../lib/format";
-import { accountsOf, cardStatus } from "../lib/model";
+import { accountsOf, cardStatus, needsPerson, taking } from "../lib/model";
 import { cn, isMac } from "../lib/utils";
 
 export function Flow({ center, children, className }: { center?: boolean; children: React.ReactNode; className?: string }) {
@@ -60,7 +60,7 @@ export function Welcome() {
       </FlowTitle>
       <p className="m-0 max-w-[62ch] text-[15px] text-fg2">{t.welcome.tagline}</p>
       <ul className="m-0 mt-3 flex w-full max-w-[460px] list-none flex-col gap-2 p-0 text-left">
-        {t.welcome.points.map(([title, text]) => (
+        {t.welcome.points(isMac).map(([title, text]) => (
           <li key={title} className="rounded-xl border border-line bg-card px-3.5 py-3">
             <div className="font-semibold">{title}</div>
             <div className="text-[12.5px] text-muted">{text}</div>
@@ -343,9 +343,13 @@ export function Done() {
   const { finishOnboarding } = useNav();
   const account = accountsOf(snapshot?.overview ?? null)[0];
   // Say what is true: the account may still be syncing or need the person.
-  const state = account && snapshot ? cardStatus(account, snapshot, syncingSince[account.platform])?.state : undefined;
+  const status = account && snapshot ? cardStatus(account, snapshot, syncingSince[account.platform]) : null;
   const name = account ? t.platforms[account.platform].name : "";
-  const title = !account ? t.done.bound : state === "sharing" ? t.done.sharing(name) : state === "syncing" || state === undefined ? t.done.syncing(name) : state === "action" || state === "restricted" ? t.done.attention(name) : t.done.added(name);
+  let title = t.done.added(name);
+  if (!account) title = t.done.bound;
+  else if (taking(status?.id)) title = t.done.sharing(name);
+  else if (!status || status.id === "syncing") title = t.done.syncing(name);
+  else if (needsPerson(status) || status.admin) title = t.done.attention(name);
   const owner = maskEmail(snapshot?.overview?.device?.owner_email);
   return (
     <Flow center>

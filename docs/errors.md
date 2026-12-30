@@ -110,6 +110,18 @@ The top-level `capabilities` only enables model and quota reports for Codex, so 
 
 `capabilities.local_url` is not an HTTP address on a loopback IP. The field is only for local test fixtures; remove it for real supply.
 
+### BEE-CONFIG-EGRESS-PORT
+
+`residential.ports` names a port other than 80 or 443. Residential egress is a web proxy, so only those two ports are reachable.
+
+### BEE-CONFIG-EGRESS-PRIVATE
+
+`residential.allow_private` is set. The field exists only for tests: a shipped Bee must not be turned into a LAN proxy.
+
+### BEE-CONFIG-EGRESS-RULE
+
+`residential.rules` has an empty or malformed `suffix`, or a negative `bps`. A rule needs a domain suffix such as `example.com` or `cn` and a rate in bits per second; `bps: 0` refuses that suffix and its subdomains. The longest matching suffix wins.
+
 ### BEE-CONFIG-RESELLER
 
 `reseller.reseller` names an API reseller Bee does not know. The only supported reseller is `wokey`. An API reseller is the market's fallback supply and only a Bee signed in to the platform's administrator account may supply one; see [API resellers](../README.md#api-resellers).
@@ -121,6 +133,14 @@ The reseller key file can't be used. `reseller.key_file` must be an absolute pat
 ### BEE-CONFIG-CLAUDE-STORE
 
 `claude.store` is neither `keychain` nor `file`. Use `"keychain"` on macOS, where Claude Code keeps its login in the Keychain, and `"file"` on Linux, where it keeps it in `.credentials.json` in its configuration directory. Running `bee setup` writes the right value.
+
+### BEE-CONFIG-BUSY
+
+Another Bee command, menu or the desktop app is changing the egress configuration, and did not finish within a few seconds. Nothing was changed; wait for it to finish, then try again. Changes take turns through `egress.json.lock` beside the egress configuration. That file is empty and stays there, and a process that ends releases it, so there is no need to delete it. A Bee that is only running does not hold it.
+
+### BEE-CONFIG-CHANGED
+
+The egress configuration changed after Bee read it and before Bee saved its own change, for example because another menu added an account while `bee setup` or the menu's full account selection was waiting for your answers, or because the file was saved in an editor. To keep that change, Bee did not overwrite the file. Run the command again to start from the configuration as it is now.
 
 ## Setup
 
@@ -216,9 +236,9 @@ The Claude Code login lacks the `user:inference` scope, so it can't be used for 
 
 ## Google (Antigravity) sign-in
 
-A Google account reaches Gemini models, and the Claude models Antigravity offers, through its Antigravity sign-in. No official client keeps that sign-in where Bee could read it, so Bee signs in itself: `bee antigravity-login` opens Google's sign-in page in a browser and stores the result in `accounts/antigravity/credentials.json` beside the device configuration, readable by the user running Bee alone. `bee antigravity-status` shows what is stored without contacting anyone; `--verify` asks Google which account and tier it is, and `--capabilities` reads its Gemini and Claude models and the quota windows of each. The errors below come from those two commands, from `bee setup` and `bee doctor`, and from `bee run` while it supplies the account.
+A Google account reaches Gemini models, and the Claude models Antigravity offers, through its Antigravity sign-in. No official client keeps that sign-in where Bee could read it, so Bee signs in itself: `bee antigravity-login` opens Google's sign-in page in a browser and stores the result in `accounts/antigravity/credentials.json` beside the device configuration, readable by the user running Bee alone. `bee account-status --platform google` shows what is stored without contacting anyone; `--verify` asks Google which account and tier it is, and `--capabilities` reads its Gemini and Claude models and the quota windows of each. The errors below come from `bee antigravity-login` and `bee account-status`, from `bee setup` and `bee doctor`, and from `bee run` while it supplies the account.
 
-When Hive reports why a Google account takes no work, the account reasons are `antigravity_source_unavailable`, `antigravity_confirmation_required`, `antigravity_account_in_use` and `antigravity_authorization_rejected`. They mean what the `codex_` and `claude_` reasons below mean, and the sign-in to renew is this one: run `bee antigravity-login`.
+When Hive reports why a Google account takes no work, the account reasons are `antigravity_source_unavailable`, `antigravity_confirmation_required`, `antigravity_account_in_use`, `antigravity_account_released` and `antigravity_authorization_rejected`. They mean what the `codex_` and `claude_` reasons below mean, and the sign-in to renew is this one: run `bee antigravity-login`.
 
 ### BEE-ANTIGRAVITY-SOURCE
 
@@ -234,7 +254,7 @@ The stored access token has run out. This is a warning while a refresh token is 
 
 ### BEE-ANTIGRAVITY-LOGIN
 
-`bee antigravity-login` did not finish. The detail says where it stopped: the browser never came back, the reply carried a different `state` than the sign-in began with, Google answered with an error such as `access_denied`, or Google did not accept the authorization code. Run the command again. With `--no-browser`, or when port 51121 is in use, paste the whole address the browser was sent to, not only part of it.
+`bee antigravity-login` did not finish. The detail says where it stopped: the browser never came back, the reply carried a different `state` than the sign-in began with, Google answered with an error such as `access_denied`, or Google did not accept the authorization code. Run the command again. When the browser runs on another machine, with `--no-browser`, or when port 51121 is in use, paste the whole address the browser was sent to, not only part of it.
 
 ### BEE-ANTIGRAVITY-OTHER-ACCOUNT
 
@@ -384,7 +404,9 @@ The Codex login switched to a different account, and the change must be confirme
 
 ### `codex_account_in_use`
 
-This OpenAI subscription account is registered to another Provider. New work is paused. Use a different account, or ask the original Provider to confirm a switch to a different account. Disconnecting or pausing Bee does not release ownership; once it is released, a running Bee retries automatically. An existing account switch still needs explicit confirmation.
+This OpenAI subscription account is registered to another Provider. New work is paused. Hive names the holder with a masked email, when it registered the account and whether its Bee is online; `bee status`, `bee account-status` and the desktop app show them. Use a different account, or ask the original Provider to release it: with `bee remove-account --platform openai` on their Bee, by confirming a switch to a different account, or, while their Bee is offline, with **Release account** on the Devices page of the TokHive console. Disconnecting or pausing Bee does not release ownership; once it is released, a running Bee retries automatically. An existing account switch still needs explicit confirmation.
+
+When a TokHive administrator released the account from you, the release bars you from registering it again, whether or not another Provider holds it now: use a different account, or email hello@tokhive.ai if you think the release was a mistake. Clients that ask Hive for detailed reasons see `codex_account_released` then; others see `codex_account_in_use`, and the account's state reads `account_in_use` with `released` set.
 
 ### `codex_authorization_rejected`
 
@@ -400,7 +422,9 @@ The Claude Code login switched to a different account, and the change must be co
 
 ### `claude_account_in_use`
 
-This Claude subscription account is registered to another Provider. New work is paused. Use a different account, or ask the original Provider to confirm a switch to a different account. Disconnecting or pausing Bee does not release ownership; once it is released, a running Bee retries automatically. An existing account switch still needs explicit confirmation.
+This Claude subscription account is registered to another Provider. New work is paused. Hive names the holder with a masked email, when it registered the account and whether its Bee is online; `bee status`, `bee account-status` and the desktop app show them. Use a different account, or ask the original Provider to release it: with `bee remove-account --platform claude` on their Bee, by confirming a switch to a different account, or, while their Bee is offline, with **Release account** on the Devices page of the TokHive console. Disconnecting or pausing Bee does not release ownership; once it is released, a running Bee retries automatically. An existing account switch still needs explicit confirmation.
+
+When a TokHive administrator released the account from you, the release bars you from registering it again, whether or not another Provider holds it now: use a different account, or email hello@tokhive.ai if you think the release was a mistake. Clients that ask Hive for detailed reasons see `claude_account_released` then; others see `claude_account_in_use`, and the account's state reads `account_in_use` with `released` set.
 
 ### `claude_authorization_rejected`
 
@@ -408,11 +432,11 @@ Anthropic rejected the account's authorization. Sign in to Claude Code again.
 
 ### BEE-CONFIG-OPENAI-API
 
-官方 OpenAI API 供给配置无效。`openai_api.models` 必须选择 1–512 个不重复的模型 ID；`local_url` 仅用于全部目标均为 loopback 的本地测试。
+官方 OpenAI API 供给配置无效。`openai_api.models` 必须选择 1–512 个不重复的模型 ID；Key 文件用 `key_file` 写一个，或用 `key_files` 列出 1–16 个不重复的文件（各放一个不同的 Key，共用 `models`），两者不能同时写；`local_url` 仅用于全部目标均为 loopback 的本地测试。
 
 ### BEE-CONFIG-OPENAI-API-KEY
 
-官方 API Key 文件不可读取或内容无效。`openai_api.key_file` 必须是普通文件的绝对路径、仅当前用户可读写（`chmod 600`），内容为单个 Key。Key 不应写入配置文件、日志或命令参数。
+官方 API Key 文件不可读取或内容无效。`openai_api.key_file`（或 `openai_api.key_files` 里的每个文件）必须是普通文件的绝对路径、仅当前用户可读写（`chmod 600`），内容为单个 Key。Key 不应写入配置文件、日志或命令参数。
 
 ### BEE-CONFIG-CLAUDE-API
 
@@ -437,3 +461,43 @@ Vertex AI API 供给配置无效。必须填写 `vertex_api.project`，值为 Ke
 ### BEE-CONFIG-VERTEX-API-KEY
 
 Vertex AI API Key 文件不可读取或内容无效。`vertex_api.key_file` 必须是普通文件的绝对路径、仅当前用户可读写（`chmod 600`），内容为单个 Vertex AI 的 API Key（express mode 的 Key，或绑定了服务账号的 Google Cloud API Key）。Key 不应写入配置文件、日志或命令参数。
+
+### BEE-CONFIG-ZHIPU-API
+
+智谱按量 Key 供给配置无效。`zhipu_api.models` 必须选择 1–512 个不重复的模型 ID；智谱 Key 不接受 `project`。`local_url` 仅用于全部目标均为 loopback 的本地测试。
+
+### BEE-CONFIG-ZHIPU-API-KEY
+
+智谱按量 Key 文件不可读取或内容无效。`zhipu_api.key_file` 必须是普通文件的绝对路径、仅当前用户可读写（`chmod 600`），内容为单个在智谱开放平台"标准 API Key"页面创建的 Key。智谱按 Key 计费，Coding Plan 的 Key 应放在 `zhipu_coding`。Key 不应写入配置文件、日志或命令参数。
+
+### BEE-CONFIG-KIMI-API
+
+Kimi 按量 Key 供给配置无效。`kimi_api.models` 必须选择 1–512 个不重复的模型 ID；Kimi Key 不接受 `project`。`local_url` 仅用于全部目标均为 loopback 的本地测试。
+
+### BEE-CONFIG-KIMI-API-KEY
+
+Kimi 按量 Key 文件不可读取或内容无效。`kimi_api.key_file` 必须是普通文件的绝对路径、仅当前用户可读写（`chmod 600`），内容为单个在 Kimi 开放平台（platform.kimi.com）创建的 Key。Kimi Code 会员的 Key 属于另一个站点，应放在 `kimi_coding`。Key 不应写入配置文件、日志或命令参数。
+
+### BEE-CONFIG-DEEPSEEK-API
+
+DeepSeek Key 供给配置无效。`deepseek_api.models` 必须选择 1–512 个不重复的模型 ID；DeepSeek Key 不接受 `project`。`local_url` 仅用于全部目标均为 loopback 的本地测试。
+
+### BEE-CONFIG-DEEPSEEK-API-KEY
+
+DeepSeek Key 文件不可读取或内容无效。`deepseek_api.key_file` 必须是普通文件的绝对路径、仅当前用户可读写（`chmod 600`），内容为单个在 DeepSeek 开放平台（platform.deepseek.com）创建的 Key。Key 不应写入配置文件、日志或命令参数。
+
+### BEE-CONFIG-KIMI-CODING
+
+Kimi Code 会员 Key 供给配置无效。`kimi_coding.models` 必须选择 1–512 个不重复的模型 ID，写 Kimi Code 自己的名称（如 `k3.1-pro`，不是 `kimi-k3.1-pro`）；Kimi Key 不接受 `project`。`local_url` 仅用于全部目标均为 loopback 的本地测试。
+
+### BEE-CONFIG-KIMI-CODING-KEY
+
+Kimi Code 会员 Key 文件不可读取或内容无效。`kimi_coding.key_file` 必须是普通文件的绝对路径、仅当前用户可读写（`chmod 600`），内容为单个在 Kimi Code 控制台创建的 Key。开放平台（platform.kimi.com）的按量 Key 应放在 `kimi_api`。Key 不应写入配置文件、日志或命令参数。
+
+### BEE-CONFIG-ZHIPU-CODING
+
+智谱 Coding Plan 供给配置无效。`zhipu_coding.models` 必须选择 1–512 个不重复的模型 ID；智谱 Key 不接受 `project`。`local_url` 仅用于全部目标均为 loopback 的本地测试。
+
+### BEE-CONFIG-ZHIPU-CODING-KEY
+
+智谱 Coding Plan Key 文件不可读取或内容无效。`zhipu_coding.key_file` 必须是普通文件的绝对路径、仅当前用户可读写（`chmod 600`），内容为单个 Coding Plan 的 Key。按量计费的 Key 应放在 `zhipu_api`。Key 不应写入配置文件、日志或命令参数。

@@ -28,6 +28,10 @@ type explanation struct {
 	// FixOAuth replaces Fix for an account Bee signed in to in the browser,
 	// which the official client neither holds nor renews.
 	FixOAuth *localized `json:"fix_oauth,omitempty"`
+	// CauseKey and FixKey replace Cause and Fix for an official API key,
+	// which has no sign-in.
+	CauseKey *localized `json:"cause_key,omitempty"`
+	FixKey   *localized `json:"fix_key,omitempty"`
 }
 
 type localized struct {
@@ -90,7 +94,8 @@ func init() {
 		say("Not available on TokHive", "TokHive 暂不支持"),
 		say("TokHive has no account registered for this platform, or does not offer it.", "TokHive 上没有这个平台的账号记录，或者暂不提供这个平台。"),
 		say("If you just added the account, wait a few minutes. Otherwise contact TokHive support.", "如果刚添加账号，请等几分钟；否则请联系 TokHive 客服。"))
-	explain(beewire.ReasonModelUnavailable, categoryAction, actionRelogin,
+	// Signing in again does not change the plan, so there is no button.
+	explain(beewire.ReasonModelUnavailable, categoryAction, "",
 		say("Plan not supported", "套餐暂不支持"),
 		say("None of the models TokHive offers can run on this account's plan.", "TokHive 提供的模型在这个账号的套餐下都用不了。"),
 		say("Check the account's plan in the official app. If it should qualify, contact TokHive support.", "请在官方客户端确认账号的套餐；如果套餐应该支持，请联系 TokHive 客服。"))
@@ -122,10 +127,12 @@ func init() {
 		say("Busy", "正在满负荷工作"),
 		say("This account is already handling as many requests as its plan allows.", "这个账号正在处理的请求已经达到套餐允许的上限。"),
 		say("Nothing to do. It takes new work as current requests finish.", "不用处理，手头请求完成后就会接新的。"))
-	explain(beewire.ReasonAccountNotRegistered, categorySyncing, "",
-		say("Syncing", "正在同步"),
-		say("Bee has not registered this account with TokHive yet.", "Bee 还没把这个账号登记到 TokHive。"),
-		say("Keep Bee running; it usually takes a few minutes.", "请保持 Bee 运行，通常需要几分钟。"))
+	// Expired, as `bee status` and Hive's device page say: Hive has no
+	// account for the platform, so a sign-in is what brings one.
+	explain(beewire.ReasonAccountNotRegistered, categoryAction, actionRelogin,
+		say("No account signed in", "没有登录账号"),
+		say("TokHive has no account from this computer for this platform.", "TokHive 上没有这台电脑在这个平台的账号。"),
+		say("Sign in to the account you share again. Bee registers it by itself.", "请重新登录要共享的账号，Bee 会自动登记。"))
 	explain(beewire.ReasonMarketNotOpen, categoryWaiting, "",
 		say("Not open yet", "暂未开放"),
 		say("TokHive has no model on sale for this platform right now, so there is nothing for this account to serve.", "TokHive 目前没有上架这个平台的模型，所以这个账号暂时没有可接的单。"),
@@ -163,7 +170,11 @@ func init() {
 		explain(p.prefix+"_account_in_use", categoryAction, actionRemoveAccount,
 			say("Used by someone else", "已被他人使用"),
 			say("This "+p.name+" account is already shared from another TokHive account.", "这个 "+p.name+" 账号已被另一个 TokHive 账号使用。"),
-			say("Use a different account, or ask the other person to release it in TokHive.", "你可以换用其他账号，或请对方在 TokHive 中释放它。"))
+			say("Use a different account, or ask the other person to release it: in their Bee, or on the Devices page of the TokHive console while their Bee is offline.", "你可以换用其他账号，或请对方释放它：在对方的 Bee 中删除账号，或在其 Bee 离线时到 TokHive 控制台“设备”页释放。"))
+		explain(p.prefix+"_account_released", categoryAction, actionRemoveAccount,
+			say("Released by TokHive", "已被管理员释放"),
+			say("A TokHive administrator released this "+p.name+" account from you, so you cannot share it again.", "TokHive 管理员已将这个 "+p.name+" 账号从你名下释放，你不能再共享它。"),
+			say("Use a different account. If you think this is a mistake, contact TokHive support.", "请换用其他账号；如果你认为有误，请联系 TokHive 客服。"))
 	}
 	for _, code := range []string{"codex_source_unavailable", "codex_authorization_rejected", "claude_source_unavailable", "claude_authorization_rejected"} {
 		e := explanations[code]
@@ -370,6 +381,35 @@ func init() {
 			say("TokHive ended the linking before it was confirmed.", "绑定在确认前就被 TokHive 结束了。"),
 			say("Start linking again.", "请重新开始绑定。"))
 	}
+}
+
+// What kept Bee from handing a credential to TokHive (submission.go). None of
+// these is a sign-in to renew, so none offers one.
+func init() {
+	title := say("Can't submit", "无法提交凭证")
+	forKeys := func(code string, cause, fix localized) {
+		e := explanations[code]
+		e.CauseKey, e.FixKey = &cause, &fix
+		explanations[code] = e
+	}
+	explain(submissionUntrustedTEE, categoryWaiting, "", title,
+		say("This version of Bee does not trust TokHive's current secure environment yet, so it has not submitted the credential. This has nothing to do with your sign-in.", "这个版本的 Bee 还不信任 TokHive 当前的安全环境，所以没有提交凭证。这和你的登录无关。"),
+		say("Bee retries by itself; you don't need to sign in again. If it stays like this, update Bee. For a test environment, use the matching test build.", "Bee 会自动重试，不用重新登录。如果一直这样，请更新 Bee；连接测试环境时，请使用对应的测试版。"))
+	forKeys(submissionUntrustedTEE,
+		say("This version of Bee does not trust TokHive's current secure environment yet, so it has not submitted the key. This has nothing to do with your key.", "这个版本的 Bee 还不信任 TokHive 当前的安全环境，所以没有提交凭证。这和你的 Key 无关。"),
+		say("Bee retries by itself; you don't need to replace the key. If it stays like this, update Bee. For a test environment, use the matching test build.", "Bee 会自动重试，不用更换 Key。如果一直这样，请更新 Bee；连接测试环境时，请使用对应的测试版。"))
+	explain(submissionUnreachable, categoryWaiting, "", title,
+		say("Bee could not reach TokHive, so it could not confirm that the credential was submitted.", "Bee 暂时连不上 TokHive，无法确认凭证是否已提交。"),
+		say("Bee retries by itself; you don't need to sign in again. If it stays like this, check this computer's network.", "Bee 会自动重试，不用重新登录。如果一直这样，请检查这台电脑的网络。"))
+	forKeys(submissionUnreachable,
+		say("Bee could not reach TokHive, so it could not confirm that the key was submitted.", "Bee 暂时连不上 TokHive，无法确认凭证是否已提交。"),
+		say("Bee retries by itself; you don't need to replace the key. If it stays like this, check this computer's network.", "Bee 会自动重试，不用更换 Key。如果一直这样，请检查这台电脑的网络。"))
+	explain(submissionHiveError, categoryWaiting, "", title,
+		say("TokHive answered with an error while Bee was trying to submit the credential, so Bee could not confirm that it was submitted.", "Bee 准备提交凭证时，TokHive 返回了错误，所以还没有确认提交成功。"),
+		say("Bee retries by itself. If it stays like this, export a diagnostic report and contact TokHive support.", "Bee 会自动重试。如果一直这样，请导出诊断报告并联系 TokHive 客服。"))
+	explain(submissionFailed, categoryWaiting, "", title,
+		say("Something went wrong while Bee was submitting the credential.", "Bee 提交凭证时出错。"),
+		say("Bee retries by itself. If it stays like this, export a diagnostic report and contact TokHive support.", "Bee 会自动重试。如果一直这样，请导出诊断报告并联系 TokHive 客服。"))
 }
 
 // explainCode returns the explanation for code, or a general one for a code

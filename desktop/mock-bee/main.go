@@ -31,6 +31,7 @@ import (
 	"time"
 
 	bee "github.com/tokhive/bee/agent"
+	"github.com/tokhive/bee/beewire"
 )
 
 type device struct {
@@ -90,15 +91,19 @@ type window struct {
 }
 
 type platformState struct {
+	// Status is what a real Bee gives: beewire.SupplyStatusOf over the supply,
+	// or "unsubmitted" when Bee could not hand over the credential.
+	Status  beewire.SupplyStatus `json:"status"`
 	Sharing struct {
 		State  string `json:"state"`
 		Reason string `json:"reason,omitempty"`
 	} `json:"sharing"`
 	Supply struct {
-		Platform string   `json:"platform"`
-		Paused   bool     `json:"paused"`
-		Ready    bool     `json:"ready"`
-		Reasons  []string `json:"reasons"`
+		Platform string                `json:"platform"`
+		Paused   bool                  `json:"paused"`
+		Ready    bool                  `json:"ready"`
+		Reasons  []string              `json:"reasons"`
+		Notice   *beewire.SupplyNotice `json:"notice,omitempty"`
 	} `json:"supply"`
 	Capabilities struct {
 		Status     string    `json:"status"`
@@ -107,6 +112,7 @@ type platformState struct {
 		ObservedAt time.Time `json:"observed_at"`
 		Windows    []window  `json:"windows"`
 	} `json:"capabilities"`
+	SubmissionProblem *problem `json:"submission_problem,omitempty"`
 }
 
 type login struct {
@@ -133,6 +139,8 @@ type world struct {
 	connection                   string
 	problem                      *problem
 	accounts                     []account
+	// apiKeys are the official API keys the app shows (see apikeys.go).
+	apiKeys []apiKey
 	// logins are the official clients' sign-ins on this machine.
 	logins map[string]login
 	// pairWith is how a pairing ends: "confirm" a few seconds after it
@@ -151,9 +159,46 @@ type world struct {
 	// this computer has no sign-in for.
 	hiveOnly []hiveAccount
 	// state maps a platform to its sharing state and reason.
-	state  map[string][2]string
-	paused map[string]bool
-	quota  map[string][]window
+	state map[string][2]string
+	// notice maps a platform to what the upstream asked of its owner.
+	notice map[string]*beewire.SupplyNotice
+	// unsubmitted maps a platform to what kept Bee from handing Hive its
+	// credential.
+	unsubmitted map[string]*problem
+	paused      map[string]bool
+	quota       map[string][]window
+	// review is GET /v1/review for a paired Bee.
+	review review
+}
+
+// review is Agent mode PR review as GET /v1/review answers it.
+type review struct {
+	Enabled     bool             `json:"enabled"`
+	Available   bool             `json:"available"`
+	Executors   []reviewExecutor `json:"executors"`
+	Running     []reviewTask     `json:"running"`
+	Concurrency int              `json:"concurrency"`
+	PausedUntil *time.Time       `json:"paused_until,omitempty"`
+}
+
+type reviewExecutor struct {
+	Executor string   `json:"executor"`
+	State    string   `json:"state"`
+	Path     string   `json:"path,omitempty"`
+	Version  string   `json:"version,omitempty"`
+	Reason   string   `json:"reason,omitempty"`
+	Fix      string   `json:"fix,omitempty"`
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+type reviewTask struct {
+	ID          string    `json:"id"`
+	Executor    string    `json:"executor"`
+	Repository  string    `json:"repository"`
+	PullRequest int       `json:"pull_request"`
+	Model       string    `json:"model"`
+	StartedAt   time.Time `json:"started_at"`
+	CostUSD     string    `json:"cost_usd,omitempty"`
 }
 
 type hiveAccount struct {
@@ -179,20 +224,35 @@ func baseWorld() world {
 			{ID: "acc_openai0001", Platform: "openai", Source: "import", Email: "c.wu@outlook.com", Plan: "plus", Fingerprint: "81d0e7aa" + strings.Repeat("0", 56), AddedAt: added.Add(48 * time.Hour)},
 			{ID: "acc_google0001", Platform: "google", Source: "oauth", Email: "g.zhao@gmail.com", Plan: "pro", Fingerprint: "c41e9b72" + strings.Repeat("0", 56), AddedAt: added.Add(72 * time.Hour)},
 		},
-		state:  map[string][2]string{"claude": {"sharing", ""}, "openai": {"sharing", ""}, "google": {"sharing", ""}},
-		paused: map[string]bool{},
+		apiKeys: baseKeys(),
+		state:   map[string][2]string{"claude": {"sharing", ""}, "openai": {"sharing", ""}, "google": {"sharing", ""}},
+		notice:  map[string]*beewire.SupplyNotice{},
+		paused:  map[string]bool{},
 		quota: map[string][]window{
 			"claude": {{Seconds: 18000, UsedPercent: percent(42), ResetAt: now.Add(2 * time.Hour)}, {Seconds: 604800, UsedPercent: percent(18), ResetAt: now.Add(72 * time.Hour)}, {Scope: "opus", Seconds: 604800, UsedPercent: percent(33), ResetAt: now.Add(72 * time.Hour)}},
 			"openai": {{Seconds: 18000, UsedPercent: percent(10), ResetAt: now.Add(3 * time.Hour)}, {Seconds: 604800, UsedPercent: percent(64), ResetAt: now.Add(96 * time.Hour)}},
 			"google": {{Seconds: 18000, UsedPercent: percent(28), ResetAt: now.Add(4 * time.Hour)}, {Scope: "claude", Seconds: 18000, UsedPercent: percent(71), ResetAt: now.Add(90 * time.Minute)}},
+		},
+		review: review{
+			Available:   true,
+			Concurrency: 2,
+			Executors: []reviewExecutor{
+				{Executor: "claude", State: "ready", Path: "/Users/a/.local/bin/claude", Version: "2.1.3"},
+				{Executor: "agy", State: "missing", Fix: "Install the Antigravity CLI: curl -fsSL https://antigravity.google/cli/install.sh | sh"},
+			},
+			Running: []reviewTask{},
 		},
 	}
 }
 
 var scenarios = map[string]func(*world){
 	"sharing":  func(w *world) {},
-	"unpaired": func(w *world) { w.binding, w.connection, w.accounts = "unpaired", "disconnected", nil },
-	"empty":    func(w *world) { w.accounts, w.stats = nil, "zero" },
+	"unpaired": func(w *world) { w.binding, w.connection, w.accounts, w.apiKeys = "unpaired", "disconnected", nil, nil },
+	"empty":    func(w *world) { w.accounts, w.apiKeys, w.stats = nil, nil, "zero" },
+	// Only official API keys, no subscription account.
+	"keysonly": func(w *world) { w.accounts = nil },
+	// No API key yet, to add the first.
+	"nokeys": func(w *world) { w.apiKeys = nil },
 	"syncing": func(w *world) {
 		w.accounts = w.accounts[:1]
 		w.state["claude"] = [2]string{"syncing", "capabilities_unknown"}
@@ -227,7 +287,32 @@ var scenarios = map[string]func(*world){
 		w.accounts[1].Source = "oauth"
 		w.state["openai"] = [2]string{"action", "codex_authorization_rejected"}
 	},
+	// Credentials Bee read but could not hand over: an OpenAI account and a
+	// Kimi key while this Bee does not trust Hive's secure environment, and a
+	// Claude account while Hive cannot be reached.
+	"unsubmitted": func(w *world) {
+		w.accounts[1].Source = "oauth"
+		w.state["openai"], w.state["claude"] = [2]string{"action", "codex_source_unavailable"}, [2]string{"action", "claude_source_unavailable"}
+		untrusted := &problem{"submission_untrusted_tee", `untrusted TEE release: credentials were not submitted; waiting for a signed TEE release catalog that admits it: TEE inbox attestation: untrusted TEE release: attested image "snp-app:` + strings.Repeat("7b6e22d0", 8) + `" is not one this release trusts`}
+		w.unsubmitted = map[string]*problem{"openai": untrusted, "claude": {"submission_unreachable", "dial tcp: connection refused"}}
+		kimi := keyPrint("kimi")
+		w.apiKeys = []apiKey{{ID: "acc_key0005", Kind: "kimi_coding", Last4: "k1Mi", KeyFingerprint: kimi, Managed: "desktop", Models: []string{"k3"},
+			Supply: supplyOf("kimi_coding", kimi, []string{"k3"}, beewire.ReasonQuotaUnknown, beewire.ReasonOffline), Usage: usageOf("kimi_coding", false), SubmissionProblem: untrusted}}
+	},
 	"restricted": func(w *world) { w.state["openai"] = [2]string{"restricted", "banned"} },
+	// The other statuses of docs.tokhive.ai/provider/account-status.
+	"busy":        func(w *world) { w.state["claude"] = [2]string{"waiting", "concurrency_full"} },
+	"throttled":   func(w *world) { w.state["claude"] = [2]string{"waiting", "rate_limited"} },
+	"unsupported": func(w *world) { w.state["openai"] = [2]string{"action", "model_unavailable"} },
+	"pending":     func(w *world) { w.state["openai"] = [2]string{"restricted", "plan_not_configured"} },
+	"replacing":   func(w *world) { w.state["claude"] = [2]string{"waiting", "device_draining"} },
+	"blocked":     func(w *world) { w.state["claude"] = [2]string{"waiting", "something_new"} },
+	"unverified": func(w *world) {
+		w.notice["google"] = &beewire.SupplyNotice{Reason: "validation_required", URL: "https://accounts.google.com/signin/continue", At: time.Now().UTC()}
+	},
+	"appeal": func(w *world) {
+		w.notice["google"] = &beewire.SupplyNotice{Reason: "terms_of_service", URL: "https://support.google.com/accounts", At: time.Now().UTC()}
+	},
 	"reconnect": func(w *world) {
 		w.connection, w.problem, w.stats = "connecting", &problem{"BEE-HIVE-UNREACHABLE", "Bee cannot connect to Hive"}, "stale"
 	},
@@ -242,6 +327,22 @@ var scenarios = map[string]func(*world){
 	"orphan": func(w *world) {
 		w.accounts = w.accounts[:1]
 		w.hiveOnly = []hiveAccount{{Platform: "openai", AccountFingerprint: "e57087c41b01" + strings.Repeat("0", 52), Status: "source_unavailable"}}
+	},
+	// PR review on, with one review in progress.
+	"review": func(w *world) {
+		w.review.Enabled = true
+		w.review.Running = []reviewTask{{ID: "rt_1", Executor: "claude", Repository: "acme/web", PullRequest: 42, Model: "claude-sonnet-5-5", StartedAt: time.Now().Add(-6 * time.Minute).UTC(), CostUSD: "0.84"}}
+	},
+	// PR review on, but a setting in Claude Code's configuration refuses it.
+	"reviewblocked": func(w *world) {
+		w.review.Enabled = true
+		w.review.Executors[0] = reviewExecutor{Executor: "claude", State: "blocked", Path: "/Users/a/.local/bin/claude", Version: "2.1.3",
+			Reason: "ANTHROPIC_BASE_URL in ~/.claude/settings.json sends Claude Code to another API.", Fix: "Remove ANTHROPIC_BASE_URL from ~/.claude/settings.json."}
+	},
+	// PR review on and held back by Claude's usage limit.
+	"reviewpaused": func(w *world) {
+		until := time.Now().Add(90 * time.Minute).UTC()
+		w.review.Enabled, w.review.PausedUntil = true, &until
 	},
 	"pairexpired": func(w *world) {
 		w.binding, w.connection, w.accounts, w.pairWith = "unpaired", "disconnected", nil, "expire"
@@ -362,6 +463,24 @@ func (m *mock) platform(name string) (platformState, bool) {
 	if state[0] == "syncing" {
 		p.Capabilities.Status, p.Capabilities.Windows = "unknown", []window{}
 	}
+	p.Supply.Notice = m.w.notice[name]
+	supply := beewire.PlatformSupply{Platform: name, Paused: p.Supply.Paused, Ready: p.Supply.Ready, Reasons: p.Supply.Reasons, Notice: p.Supply.Notice}
+	var windows []beewire.QuotaWindow
+	for _, w := range p.Capabilities.Windows {
+		windows = append(windows, beewire.QuotaWindow(w))
+	}
+	p.Status = beewire.SupplyStatusOf(supply, windows, time.Now())
+	if why := m.w.unsubmitted[name]; why != nil && p.Status.ID == "expired" {
+		// A pause stands beside the missing credential, as in a real Bee.
+		rest := supply
+		rest.Reasons = slices.DeleteFunc(slices.Clone(rest.Reasons), func(reason string) bool { return reason == state[1] })
+		if behind := beewire.SupplyStatusOf(rest, windows, time.Now()); behind.ID == "paused" {
+			p.Status = behind
+		} else {
+			p.Status = beewire.SupplyStatus{ID: "unsubmitted", Label: "Unsubmitted", Severity: beewire.SeverityWarning, Reason: why.Code}
+			p.SubmissionProblem = why
+		}
+	}
 	return p, true
 }
 
@@ -457,6 +576,7 @@ func (m *mock) finishAuthorize(a *authorization) {
 
 func (m *mock) handler() http.Handler {
 	mux := http.NewServeMux()
+	m.apiKeyRoutes(mux)
 	mux.HandleFunc("GET /v1/overview", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, m.overview()) })
 	mux.HandleFunc("GET /v1/platforms/{platform}", func(w http.ResponseWriter, r *http.Request) {
 		if p, ok := m.platform(r.PathValue("platform")); ok {
@@ -925,6 +1045,40 @@ func (m *mock) handler() http.Handler {
 			result["hive"] = hive
 		}
 		writeJSON(w, 200, result)
+	})
+	mux.HandleFunc("GET /v1/review", func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.w.binding != "paired" {
+			writeJSON(w, 200, map[string]any{"problem": problem{"not_paired", "this Bee is not paired"}, "available": false, "executors": []any{}, "running": []any{}, "concurrency": 0})
+			return
+		}
+		writeJSON(w, 200, m.w.review)
+	})
+	mux.HandleFunc("PUT /v1/review", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Enabled == nil {
+			refuse(w, 400, "invalid_request", `body must be {"enabled": true} or {"enabled": false}`)
+			return
+		}
+		m.mu.Lock()
+		if m.w.binding != "paired" {
+			m.mu.Unlock()
+			refuse(w, 409, "not_paired", "this Bee is not paired")
+			return
+		}
+		if m.w.failOps {
+			m.mu.Unlock()
+			refuse(w, 502, "review_unconfirmed", "Hive did not confirm the change")
+			return
+		}
+		m.w.review.Enabled = *in.Enabled
+		answer := m.w.review
+		m.mu.Unlock()
+		m.publish("review")
+		writeJSON(w, 200, answer)
 	})
 	mux.HandleFunc("GET /v1/stats/{kind}", m.stats)
 	mux.HandleFunc("GET /v1/explanations", func(w http.ResponseWriter, r *http.Request) {

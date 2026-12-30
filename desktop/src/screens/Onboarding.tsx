@@ -60,7 +60,7 @@ export function Welcome() {
       </FlowTitle>
       <p className="m-0 max-w-[62ch] text-[15px] text-fg2">{t.welcome.tagline}</p>
       <ul className="m-0 mt-3 flex w-full max-w-[460px] list-none flex-col gap-2 p-0 text-left">
-        {t.welcome.points.map(([title, text]) => (
+        {t.welcome.points(isMac).map(([title, text]) => (
           <li key={title} className="rounded-xl border border-line bg-card px-3.5 py-3">
             <div className="font-semibold">{title}</div>
             <div className="text-[12.5px] text-muted">{text}</div>

@@ -54,9 +54,12 @@ node scripts/updater-manifest.mjs --version "$version" --base-url "https://githu
 gh release upload "$tag" --repo "$repo" --clobber $files
 
 heading="## Desktop app for macOS"
+# The macOS and Windows scripts share the notes: whichever comes first adds them.
+notes_marker="<!-- desktop app notes -->"
 body=out/release-notes.md
 gh release view "$tag" --repo "$repo" --json body --jq .body >"$body"
 if ! grep -qxF "$heading" "$body"; then
+  cp "$body" "$body.old"
   {
     echo
     echo "$heading"
@@ -65,8 +68,9 @@ if ! grep -qxF "$heading" "$body"; then
     echo
     echo "- Apple silicon: \`Bee_${version}_aarch64.dmg\`"
     echo "- Intel: \`Bee_${version}_x64.dmg\`"
-    if [ -n "$notes" ]; then
+    if [ -n "$notes" ] && ! grep -qxF "$notes_marker" "$body.old"; then
       echo
+      echo "$notes_marker"
       cat "$notes"
     fi
   } >>"$body"
@@ -76,7 +80,8 @@ fi
 if ! gh release view "$manifest_tag" --repo "$repo" >/dev/null 2>&1; then
   gh release create "$manifest_tag" --repo "$repo" --prerelease --latest=false --target "$commit" \
     --title "Bee desktop: update manifest" \
-    --notes "Holds latest.json, which installed Bee desktop apps read to find updates. Download the app from the Bee releases."
+    --notes "Holds the manifests installed Bee desktop apps read to find updates. Download the app from the Bee releases." ||
+    gh release view "$manifest_tag" --repo "$repo" >/dev/null # the Windows script may have just created it
 fi
 gh release upload "$manifest_tag" --repo "$repo" --clobber out/latest.json
 echo "published the app in $tag; the updater now offers $version"
